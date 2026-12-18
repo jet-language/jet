@@ -26,69 +26,73 @@
 // call, first argument), or REFUSED(effect) with a negative effect
 // (comptime_serve_refuse).
 
-use {
-    alloc
-    int
-    trap
-}
-
 // The outermost serve frame while the image serves the compiler, else 0.
-^serve_root: I64{0}
+^comptime_serve_root: I64{0}
+
+comptime_serving: fn() -> Bool { comptime_serve_root != I64{0} }
 
 // The filter's cookie (FILTER), and whether the compiler admits the calls
 // the code now running makes (ADMIT): the refusal handler then reissues a
 // trapped call with the cookie as its sixth argument, which the filter
 // allows for a file call (JetBackend ComptimeWire.jet
 // x64_comptime_admit_block).
-^serve_cookie: I64{0}
+^comptime_serve_cookie: I64{0}
 
-^admitted: I64{0}
+^comptime_serve_admitted: I64{0}
 
-serve_move: fn(fd: I64, reading: Bool, address: I64, count: I64) {
+// The steps the running CALL has left (its seventh operand). Each turn poll
+// of compile-time code (a loop's iteration, a recursive body's entry)
+// spends one inline (JetIR X64Select.jet ir_x64_armed_poll); once the word
+// is below zero the turn's routine stops the call
+// (comptime_serve_out_of_steps). A step is counted, never timed, so a
+// program's limit gives the same answer on every machine.
+^comptime_serve_steps: I64{0}
+
+comptime_serve_move: fn(fd: I64, reading: Bool, address: I64, count: I64) {
     ^at: I64{0}
     loop at < count {
-        moved: if reading { shared3.host_sys_read(fd, address + at, count - at) } else { shared3.host_sys_write(fd, address + at, count - at) }
+        moved: if reading { host_sys_read(fd, address + at, count - at) } else { host_sys_write(fd, address + at, count - at) }
         if (moved == I64{-4}) { skip }
         // The compiler went away or sent a bad address: nothing is left to serve.
         if (moved <= I64{0}) {
-            shared3.defect_exit(I64{125})
+            trap_defect_exit(I64{125})
             return
         }
         at += moved
     }
 }
 
-serve_receive: fn(address: I64, count: I64) {
-    serve_move(I64{3}, true, address, count)
+comptime_serve_receive: fn(address: I64, count: I64) {
+    comptime_serve_move(I64{3}, true, address, count)
 }
 
-send: fn(address: I64, count: I64) {
-    serve_move(I64{4}, false, address, count)
+comptime_serve_send: fn(address: I64, count: I64) {
+    comptime_serve_move(I64{4}, false, address, count)
 }
 
 // Fills `frame` with `kind` and four words (the rest zero).
-serve_fill: fn(frame: I64, kind: I64, a: I64, b: I64, c: I64, d: I64) {
-    shared3.zero3(frame, I64{64})
-    shared3.store7(frame, kind)
-    shared3.store7(wrapping(frame + I64{8}), a)
-    shared3.store7(wrapping(frame + I64{16}), b)
-    shared3.store7(wrapping(frame + I64{24}), c)
-    shared3.store7(wrapping(frame + I64{32}), d)
+comptime_serve_fill: fn(frame: I64, kind: I64, a: I64, b: I64, c: I64, d: I64) {
+    thread_zero(frame, I64{64})
+    trap_store(frame, kind)
+    trap_store(wrapping(frame + I64{8}), a)
+    trap_store(wrapping(frame + I64{16}), b)
+    trap_store(wrapping(frame + I64{24}), c)
+    trap_store(wrapping(frame + I64{32}), d)
 }
 
-serve_reply: fn(frame: I64, kind: I64, a: I64, b: I64, c: I64, d: I64) {
-    serve_fill(frame, kind, a, b, c, d)
-    send(frame, I64{64})
+comptime_serve_reply: fn(frame: I64, kind: I64, a: I64, b: I64, c: I64, d: I64) {
+    comptime_serve_fill(frame, kind, a, b, c, d)
+    comptime_serve_send(frame, I64{64})
 }
 
 // `length` bytes from the compiler in a scratch buffer, made the runtime
 // value `kind` names (5: a String, 6: an Int from its decimal).
-serve_value: fn(kind: I64, length: I64) -> I64 {
+comptime_serve_value: fn(kind: I64, length: I64) -> I64 {
     size: if (length < I64{8}) { I64{8} } else { length }
-    scratch: alloc.jet_rt_alloc(size, I64{8})
-    serve_receive(scratch, length)
-    value: if (kind == I64{5}) { shared3.rt_text_lossy(scratch, length) } else { int.jet_rt_int_from_static(scratch, length) }
-    alloc.jet_rt_free(scratch, size, I64{8})
+    scratch: jet_rt_alloc(size, I64{8})
+    comptime_serve_receive(scratch, length)
+    value: if (kind == I64{5}) { rt_text_lossy(scratch, length) } else { jet_rt_int_from_static(scratch, length) }
+    jet_rt_free(scratch, size, I64{8})
     value
 }
 
@@ -99,57 +103,57 @@ serve_value: fn(kind: I64, length: I64) -> I64 {
 // nonzero `tracer` is the compiler's process id under `jet debug --build`:
 // that process and its helpers may trace this one (PR_SET_PTRACER), as the
 // system's ptrace scope otherwise lets only an ancestor; 0 sets nothing.
-serve_filter: fn(frame: I64, handler: I64, length: I64, cookie: I64, tracer: I64) {
+comptime_serve_filter: fn(frame: I64, handler: I64, length: I64, cookie: I64, tracer: I64) {
     #Raw("the filter is installed once, on the image's only thread, before any call it traps") {
-        serve_cookie = cookie
+        comptime_serve_cookie = cookie
     }
-    program: alloc.jet_rt_alloc(if (length < I64{8}) { I64{8} } else { length }, I64{8})
-    serve_receive(program, length)
+    program: jet_rt_alloc(if (length < I64{8}) { I64{8} } else { length }, I64{8})
+    comptime_serve_receive(program, length)
     // SA_SIGINFO | SA_RESTORER | SA_ONSTACK; a handler that answered an
     // admitted call returns through the runtime's rt_sigreturn rail, and runs
     // on the thread's alternate stack.
-    installed: shared3.host_sys_rt_sigaction(I64{31}, handler, I64{201326596}, shared3.rt_process_signal_restore_address(), I64{0}, I64{0})
-    private: shared3.host_sys_prctl(I64{38}, I64{1}, I64{0}, I64{0}, I64{0})
+    installed: host_sys_rt_sigaction(I64{31}, handler, I64{201326596}, rt_process_signal_restore_address(), I64{0}, I64{0})
+    private: host_sys_prctl(I64{38}, I64{1}, I64{0}, I64{0}, I64{0})
     // PR_SET_PTRACER, before the filter that would refuse it: a nonzero
     // `tracer` names the compiler under `jet debug --build`, while 0 allows
     // same-UID tracers (PR_SET_PTRACER_ANY = -1) so `jet perf attach` on a
     // running `jet check` can sample its compile-time child under ptrace_scope=1.
     ^traced: I64{0}
     if (tracer != I64{0}) {
-        traced = shared3.host_sys_prctl(I64{1499557217}, tracer, I64{0}, I64{0}, I64{0})
+        traced = host_sys_prctl(I64{1499557217}, tracer, I64{0}, I64{0}, I64{0})
     } else {
-        ^_: shared3.host_sys_prctl(I64{1499557217}, I64{-1}, I64{0}, I64{0}, I64{0})
+        ^_: host_sys_prctl(I64{1499557217}, I64{-1}, I64{0}, I64{0}, I64{0})
     }
-    fprog: alloc.jet_rt_alloc(I64{16}, I64{8})
-    shared3.store7(fprog, length /% I64{8})
-    shared3.store7(wrapping(fprog + I64{8}), program)
+    fprog: jet_rt_alloc(I64{16}, I64{8})
+    trap_store(fprog, length /% I64{8})
+    trap_store(wrapping(fprog + I64{8}), program)
     // SECCOMP_FILTER_FLAG_TSYNC: the runtime's own threads are refused too.
-    filtered: shared3.host_sys_seccomp(I64{1}, I64{1}, fprog)
-    alloc.jet_rt_free(fprog, I64{16}, I64{8})
-    alloc.jet_rt_free(program, if (length < I64{8}) { I64{8} } else { length }, I64{8})
-    serve_reply(frame, I64{1}, installed, private, filtered, traced)
+    filtered: host_sys_seccomp(I64{1}, I64{1}, fprog)
+    jet_rt_free(fprog, I64{16}, I64{8})
+    jet_rt_free(program, if (length < I64{8}) { I64{8} } else { length }, I64{8})
+    comptime_serve_reply(frame, I64{1}, installed, private, filtered, traced)
 }
 
 // Serves commands on `frame` until a RETURN, whose word it returns.
-serve_loop: fn(frame: I64) -> I64 {
+comptime_serve_loop: fn(frame: I64) -> I64 {
     loop {
-        serve_receive(frame, I64{64})
-        kind: shared3.word8(frame)
-        a: shared3.word8(wrapping(frame + I64{8}))
-        b: shared3.word8(wrapping(frame + I64{16}))
-        c: shared3.word8(wrapping(frame + I64{24}))
-        d: shared3.word8(wrapping(frame + I64{32}))
-        e: shared3.word8(wrapping(frame + I64{40}))
-        f: shared3.word8(wrapping(frame + I64{48}))
+        comptime_serve_receive(frame, I64{64})
+        kind: trap_word(frame)
+        a: trap_word(wrapping(frame + I64{8}))
+        b: trap_word(wrapping(frame + I64{16}))
+        c: trap_word(wrapping(frame + I64{24}))
+        d: trap_word(wrapping(frame + I64{32}))
+        e: trap_word(wrapping(frame + I64{40}))
+        f: trap_word(wrapping(frame + I64{48}))
         if (kind == I64{1}) {
             // The compiler calls an entry of this image's table, or a runtime
             // export it resolved, on the word arguments that entry's System V
             // signature takes, with the call's step limit.
-            steps: shared3.word8(wrapping(frame + I64{56}))
+            steps: trap_word(wrapping(frame + I64{56}))
             #Raw("the step word is set on the image's only serving thread, before the call that spends it") {
-                shared3.serve_steps = steps
+                comptime_serve_steps = steps
             }
-            result: shared3.coll_call5(a, b, c, d, e, f)
+            result: coll_call5(a, b, c, d, e, f)
             // The call runs as jet_rt_main's entry (the serve entry's root):
             // a stop it published there rather than served (process.exit,
             // whose status is no stop to serve) ends the child here, as
@@ -157,50 +161,50 @@ serve_loop: fn(frame: I64) -> I64 {
             // error and its code as the exit status; the compiler reports
             // that (JetEval Native.jet jet_eval_native_ended). Answering DONE
             // would hand the compiler the unwound call's garbage word.
-            shared3.call_stopped()
+            main_call_stopped()
             // Output the call buffered is its own effect, made before it answers.
-            shared3.stdout_drain()
-            serve_reply(frame, I64{1}, result, I64{0}, I64{0}, I64{0})
+            host_stdout_drain()
+            comptime_serve_reply(frame, I64{1}, result, I64{0}, I64{0}, I64{0})
             skip
         }
         if (kind == I64{2}) {
-            send(a, b)
+            comptime_serve_send(a, b)
             skip
         }
         if (kind == I64{3}) {
-            serve_receive(a, b)
+            comptime_serve_receive(a, b)
             skip
         }
         if (kind == I64{4}) {
-            serve_reply(frame, I64{1}, alloc.jet_rt_alloc(a, b), I64{0}, I64{0}, I64{0})
+            comptime_serve_reply(frame, I64{1}, jet_rt_alloc(a, b), I64{0}, I64{0}, I64{0})
             skip
         }
         if (kind == I64{5} || kind == I64{6}) {
-            serve_reply(frame, I64{1}, serve_value(kind, a), I64{0}, I64{0}, I64{0})
+            comptime_serve_reply(frame, I64{1}, comptime_serve_value(kind, a), I64{0}, I64{0}, I64{0})
             skip
         }
         if (kind == I64{7}) { return a }
         if (kind == I64{9}) {
-            serve_filter(frame, a, b, c, d)
+            comptime_serve_filter(frame, a, b, c, d)
             skip
         }
         if (kind == I64{10}) {
             // MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, read-write.
-            serve_reply(frame, I64{1}, shared3.map3(a, b, I64{1048610}), I64{0}, I64{0}, I64{0})
+            comptime_serve_reply(frame, I64{1}, trap_map(a, b, I64{1048610}), I64{0}, I64{0}, I64{0})
             skip
         }
         if (kind == I64{11}) {
-            serve_reply(frame, I64{1}, shared3.host_sys_mprotect(a, b, c), I64{0}, I64{0}, I64{0})
+            comptime_serve_reply(frame, I64{1}, host_sys_mprotect(a, b, c), I64{0}, I64{0}, I64{0})
             skip
         }
         if (kind == I64{12}) {
             #Raw("the compiler admits between calls of the one thread it drives; the handler only reads the flag") {
-                admitted = a
+                comptime_serve_admitted = a
             }
             skip
         }
-        if shm_cmd(frame, kind, a, b) { skip }
-        shared3.defect_exit(I64{0})
+        if comptime_serve_shm_cmd(frame, kind, a, b) { skip }
+        trap_defect_exit(I64{0})
         return I64{0}
     }
 }
@@ -208,43 +212,43 @@ serve_loop: fn(frame: I64) -> I64 {
 // The object's entry: `table` holds `count` words, the image's entries in
 // the compiler's order (ComptimeWire.jet). Serves until the compiler's EXIT.
 #Export(c) jet_rt_comptime_serve: fn(table: I64, count: I64) {
-    frame: alloc.jet_rt_alloc(I64{64}, I64{8})
+    frame: jet_rt_alloc(I64{64}, I64{8})
     #Raw("the serve entry runs once, on the image's only thread, before it serves") {
-        serve_root = frame
-        shared3.stop_code = rt_comptime_serve_stop_address()
-        shm = shm_init()
+        comptime_serve_root = frame
+        comptime_serve_stop_code = rt_comptime_serve_stop_address()
+        comptime_serve_shm = comptime_serve_shm_init()
     }
-    serve_reply(frame, I64{0}, count, if (shm != I64{0}) { I64{1} } else { I64{0} }, I64{0}, I64{0})
-    send(table, count * I64{8})
-    ^_: serve_loop(frame)
-    shared3.defect_exit(I64{0})
+    comptime_serve_reply(frame, I64{0}, count, if (comptime_serve_shm != I64{0}) { I64{1} } else { I64{0} }, I64{0}, I64{0})
+    comptime_serve_send(table, count * I64{8})
+    ^_: comptime_serve_loop(frame)
+    trap_defect_exit(I64{0})
 }
 
-^shm: I64{0}
+^comptime_serve_shm: I64{0}
 
 // Maps the shared staging memfd passed on fd 6 and closes fd 6 immediately
 // so seccomp and `#Impure` file opens start cleanly from fd 6.
-shm_init: fn() -> I64 {
-    mapped: shared3.host_sys_mmap(I64{0}, I64{4194304}, I64{3}, I64{1}, I64{6}, I64{0})
-    ^_: shared3.host_sys_close(I64{6})
+comptime_serve_shm_init: fn() -> I64 {
+    mapped: host_sys_mmap(I64{0}, I64{4194304}, I64{3}, I64{1}, I64{6}, I64{0})
+    ^_: host_sys_close(I64{6})
     if (mapped > I64{0}) { mapped } else { I64{0} }
 }
 
 // Handles SHM_TEXT (13), SHM_WRITE (14), and SHM_LOAD (15) from the shared
 // staging window; false for any other frame kind.
-shm_cmd: fn(frame: I64, kind: I64, a: I64, b: I64) -> Bool {
-    if (shm == I64{0}) { return false }
+comptime_serve_shm_cmd: fn(frame: I64, kind: I64, a: I64, b: I64) -> Bool {
+    if (comptime_serve_shm == I64{0}) { return false }
     if (kind == I64{13}) {
-        serve_reply(frame, I64{1}, shared3.rt_text_lossy(shm, a), I64{0}, I64{0}, I64{0})
+        comptime_serve_reply(frame, I64{1}, rt_text_lossy(comptime_serve_shm, a), I64{0}, I64{0}, I64{0})
         return true
     }
     if (kind == I64{14}) {
-        if (b > I64{0}) { shared3.rt_text_bytes_copy(a, shm, b) }
-        serve_reply(frame, I64{1}, I64{0}, I64{0}, I64{0}, I64{0})
+        if (b > I64{0}) { rt_text_bytes_copy(a, comptime_serve_shm, b) }
+        comptime_serve_reply(frame, I64{1}, I64{0}, I64{0}, I64{0}, I64{0})
         return true
     }
     if (kind == I64{15}) {
-        serve_reply(frame, I64{1}, shm_load(a), I64{0}, I64{0}, I64{0})
+        comptime_serve_reply(frame, I64{1}, comptime_serve_shm_load(a), I64{0}, I64{0}, I64{0})
         return true
     }
     false
@@ -253,22 +257,22 @@ shm_cmd: fn(frame: I64, kind: I64, a: I64, b: I64) -> Bool {
 // Loads `count` segments described in the shared staging window (six words per
 // segment: low, map_size, vaddr, file_size, protection, shm_offset); returns 0
 // or the first failing mmap/mprotect result.
-shm_load: fn(count: I64) -> I64 {
+comptime_serve_shm_load: fn(count: I64) -> I64 {
     ^index: I64{0}
     loop index < count {
-        row: wrapping(shm + index * I64{48})
-        low: shared3.word8(row)
-        map_size: shared3.word8(wrapping(row + I64{8}))
-        vaddr: shared3.word8(wrapping(row + I64{16}))
-        file_size: shared3.word8(wrapping(row + I64{24}))
-        protection: shared3.word8(wrapping(row + I64{32}))
-        shm_offset: shared3.word8(wrapping(row + I64{40}))
-        mapped: shared3.map3(low, map_size, I64{1048610})
+        row: wrapping(comptime_serve_shm + index * I64{48})
+        low: trap_word(row)
+        map_size: trap_word(wrapping(row + I64{8}))
+        vaddr: trap_word(wrapping(row + I64{16}))
+        file_size: trap_word(wrapping(row + I64{24}))
+        protection: trap_word(wrapping(row + I64{32}))
+        shm_offset: trap_word(wrapping(row + I64{40}))
+        mapped: trap_map(low, map_size, I64{1048610})
         if (mapped != low) { return mapped }
         if (file_size > I64{0}) {
-            shared3.rt_text_bytes_copy(vaddr, wrapping(shm + shm_offset), file_size)
+            rt_text_bytes_copy(vaddr, wrapping(comptime_serve_shm + shm_offset), file_size)
         }
-        protected: shared3.host_sys_mprotect(low, map_size, protection)
+        protected: host_sys_mprotect(low, map_size, protection)
         if (protected != I64{0}) { return protected }
         index += I64{1}
     }
@@ -278,30 +282,35 @@ shm_load: fn(count: I64) -> I64 {
 // A host route of compile-time code (JetIR ir_host_route): `count` operand
 // words at `operands`, which the compiler reads and answers. The answer is
 // the RETURN word; a `result` area receives an aggregate answer in place.
-serve_request: fn(kind: I64, operands: I64, count: I64, result: I64) -> I64 {
-    if !shared3.comptime_serving() {
-        trap.jet_rt_unreachable(I64{0}, I64{0})
+comptime_serve_request: fn(kind: I64, operands: I64, count: I64, result: I64) -> I64 {
+    if !comptime_serving() {
+        jet_rt_unreachable(I64{0}, I64{0})
         return I64{0}
     }
-    frame: alloc.jet_rt_alloc(I64{64}, I64{8})
-    serve_reply(frame, I64{2}, kind, operands, count, result)
-    word: serve_loop(frame)
-    alloc.jet_rt_free(frame, I64{64}, I64{8})
+    frame: jet_rt_alloc(I64{64}, I64{8})
+    comptime_serve_reply(frame, I64{2}, kind, operands, count, result)
+    word: comptime_serve_loop(frame)
+    jet_rt_free(frame, I64{64}, I64{8})
     word
 }
 
 #Export(c) jet_comptime_host: fn(kind: I64, operands: I64, count: I64) -> I64 {
-    serve_request(kind, operands, count, I64{0})
+    comptime_serve_request(kind, operands, count, I64{0})
 }
 
 #Export(c) jet_comptime_host_into: fn(result: I64, kind: I64, operands: I64, count: I64) -> I64 {
-    ^_: serve_request(kind, operands, count, result)
+    ^_: comptime_serve_request(kind, operands, count, result)
     result
 }
 
 rt_comptime_serve_stop_address: fn() -> I64 {
-    loop { trap.jet_rt_unreachable(I64{0}, I64{0}) }
+    loop { jet_rt_unreachable(I64{0}, I64{0}) }
 }
+
+// jet_rt_comptime_serve_stop while the image serves the compiler, else 0:
+// every runtime stop asks it first (Trap.jet trap_stop), so only the serve
+// entry installs it and a program that never serves links no serve loop.
+^comptime_serve_stop_code: I64{0}
 
 // A runtime stop of served code (Trap.jet): its kind and words go to the
 // compiler, which reads their texts. A shift's and a list position's words
@@ -315,26 +324,26 @@ rt_comptime_serve_stop_address: fn() -> I64 {
 // REFUSED instead, and the child exits as the SIGSYS handler's refusal does.
 #Export(c) jet_rt_comptime_serve_stop: fn(kind: I64, a: I64, b: I64, c: I64, d: I64) -> I64 {
     if (kind == I64{2} || kind == I64{3}) {
-        reason: if (kind == I64{2}) { shared3.shift_reason(d, a, b, c) } else { shared3.list_bounds_reason(a, b) }
-        return jet_rt_comptime_serve_stop(I64{1}, shared3.rt_text_data(reason), shared3.rt_text_len(reason), I64{0}, I64{0})
+        reason: if (kind == I64{2}) { trap_shift_reason(d, a, b, c) } else { trap_list_bounds_reason(a, b) }
+        return jet_rt_comptime_serve_stop(I64{1}, rt_text_data(reason), rt_text_len(reason), I64{0}, I64{0})
     }
     if (kind == COMPTIME_STOP_REFUSED) {
-        refusal: shared3.map_try(I64{4096})
-        if (refusal > I64{0}) { serve_reply(refusal, I64{4}, a, I64{0}, I64{0}, I64{0}) }
-        shared3.defect_exit(I64{0})
+        refusal: alloc_map_try(I64{4096})
+        if (refusal > I64{0}) { comptime_serve_reply(refusal, I64{4}, a, I64{0}, I64{0}, I64{0}) }
+        trap_defect_exit(I64{0})
         return I64{0}
     }
-    shared3.stdout_drain()
-    addrs: alloc.jet_rt_alloc(I64{512}, I64{8})
-    addr_count: shared3.trace_capture_addresses(addrs, I64{64})
-    frame: alloc.jet_rt_alloc(I64{64}, I64{8})
-    serve_fill(frame, I64{3}, kind, a, b, c)
-    shared3.store7(wrapping(frame + I64{40}), d)
-    shared3.store7(wrapping(frame + I64{48}), addrs)
-    shared3.store7(wrapping(frame + I64{56}), addr_count)
-    send(frame, I64{64})
-    ^_: serve_loop(frame)
-    shared3.defect_exit(I64{0})
+    host_stdout_drain()
+    addrs: jet_rt_alloc(I64{512}, I64{8})
+    addr_count: trace_capture_addresses(addrs, I64{64})
+    frame: jet_rt_alloc(I64{64}, I64{8})
+    comptime_serve_fill(frame, I64{3}, kind, a, b, c)
+    trap_store(wrapping(frame + I64{40}), d)
+    trap_store(wrapping(frame + I64{48}), addrs)
+    trap_store(wrapping(frame + I64{56}), addr_count)
+    comptime_serve_send(frame, I64{64})
+    ^_: comptime_serve_loop(frame)
+    trap_defect_exit(I64{0})
     I64{0}
 }
 
@@ -347,45 +356,19 @@ rt_comptime_serve_stop_address: fn() -> I64 {
 // made untracked (trap_map's sentry account allocates); no checked code
 // reaches it before the process exits.
 #Export(c) jet_rt_comptime_refused: fn(info: I64, context: I64) {
-    number: shared3.word8(wrapping(info + I64{24})) & I64{4294967295}
-    first: shared3.word8(wrapping(context + I64{104}))
-    if (admitted != I64{0}) {
-        result: os_seccomp_reissue_i64(number, first, shared3.word8(wrapping(context + I64{112})), shared3.word8(wrapping(context + I64{136})), shared3.word8(wrapping(context + I64{56})), shared3.word8(wrapping(context + I64{40})), serve_cookie)
+    number: trap_word(wrapping(info + I64{24})) & I64{4294967295}
+    first: trap_word(wrapping(context + I64{104}))
+    if (comptime_serve_admitted != I64{0}) {
+        result: os_seccomp_reissue_i64(number, first, trap_word(wrapping(context + I64{112})), trap_word(wrapping(context + I64{136})), trap_word(wrapping(context + I64{56})), trap_word(wrapping(context + I64{40})), comptime_serve_cookie)
         if (result != I64{-4095}) {
-            shared3.store7(wrapping(context + I64{144}), result)
+            trap_store(wrapping(context + I64{144}), result)
             return
         }
     }
-    frame: shared3.map_try(I64{4096})
-    if (frame > I64{0}) { serve_reply(frame, I64{4}, number, first, I64{0}, I64{0}) }
-    shared3.defect_exit(I64{0})
+    frame: alloc_map_try(I64{4096})
+    if (frame > I64{0}) { comptime_serve_reply(frame, I64{4}, number, first, I64{0}, I64{0}) }
+    trap_defect_exit(I64{0})
 }
-
-// The stop kind a refused effect reaches the stop door with. It never leaves
-// the child: the compiler's stop kinds (JetBackend Image/ComptimeWire.jet)
-// are 1, 4, 5 and COMPTIME_STOP_STEPS.
-COMPTIME_STOP_REFUSED: I64{6}
-
-// The stop kind of a call that spent its step limit (JetBackend
-// ComptimeWire.jet X64_COMPTIME_STOP_STEPS); the compiler reports it as the
-// limit's error.
-COMPTIME_STOP_STEPS: I64{7}
-
-shared3: module {
-comptime_serving: fn() -> Bool { serve_root != I64{0} }
-
-// The steps the running CALL has left (its seventh operand). Each turn poll
-// of compile-time code (a loop's iteration, a recursive body's entry)
-// spends one inline (JetIR X64Select.jet ir_x64_armed_poll); once the word
-// is below zero the turn's routine stops the call
-// (comptime_serve_out_of_steps). A step is counted, never timed, so a
-// program's limit gives the same answer on every machine.
-^serve_steps: I64{0}
-
-// jet_rt_comptime_serve_stop while the image serves the compiler, else 0:
-// every runtime stop asks it first (Trap.jet trap_stop), so only the serve
-// entry installs it and a program that never serves links no serve loop.
-^stop_code: I64{0}
 
 // Effects of served code the filter can't refuse by name: the environment,
 // which no system call reads (the child starts with none, so a read would
@@ -400,20 +383,29 @@ COMPTIME_REFUSED_PROCESS: I64{-2}
 // the SIGSYS handler refuses a call: the stop door (Trap.jet trap_stop) hands
 // it to jet_rt_comptime_serve_stop, which sends REFUSED and ends the child.
 // Otherwise returns.
-refuse: fn(refused: I64) {
+comptime_serve_refuse: fn(refused: I64) {
     if !comptime_serving() {
         return
     }
-    stop4(COMPTIME_STOP_REFUSED, refused, I64{0}, I64{0}, I64{0})
+    trap_stop(COMPTIME_STOP_REFUSED, refused, I64{0}, I64{0}, I64{0})
 }
+
+// The stop kind a refused effect reaches the stop door with. It never leaves
+// the child: the compiler's stop kinds (JetBackend Image/ComptimeWire.jet)
+// are 1, 4, 5 and COMPTIME_STOP_STEPS.
+COMPTIME_STOP_REFUSED: I64{6}
+
+// The stop kind of a call that spent its step limit (JetBackend
+// ComptimeWire.jet X64_COMPTIME_STOP_STEPS); the compiler reports it as the
+// limit's error.
+COMPTIME_STOP_STEPS: I64{7}
 
 // While the image serves the compiler, stops the running call, which spent
 // its steps (comptime_serve_steps), as a STOP of COMPTIME_STOP_STEPS; the
 // child serves on. Otherwise returns.
-out_of_steps: fn() {
+comptime_serve_out_of_steps: fn() {
     if !comptime_serving() {
         return
     }
-    stop4(COMPTIME_STOP_STEPS, I64{0}, I64{0}, I64{0}, I64{0})
-}
+    trap_stop(COMPTIME_STOP_STEPS, I64{0}, I64{0}, I64{0}, I64{0})
 }

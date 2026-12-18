@@ -4,39 +4,33 @@
 // (correctly rounded on every tier). Nothing here imports C. Never unfuse
 // mul_add.
 
-use {
-    float_bits
-    int
-    libm
-}
+#Export(c) jet_std_math_ceil: fn(x: Float) -> Float { libm_ceil(x) }
 
-#Export(c) jet_std_math_ceil: fn(x: Float) -> Float { libm.ceil(x) }
+#Export(c) jet_std_math_floor: fn(x: Float) -> Float { libm_floor(x) }
 
-#Export(c) jet_std_math_floor: fn(x: Float) -> Float { libm.floor2(x) }
+#Export(c) jet_std_math_fma: fn(a: Float, b: Float, c: Float) -> Float { libm_fma(a, b, c) }
 
-#Export(c) jet_std_math_fma: fn(a: Float, b: Float, c: Float) -> Float { libm.fma(a, b, c) }
+#Export(c) jet_std_math_fmod: fn(x: Float, y: Float) -> Float { libm_fmod(x, y) }
 
-#Export(c) jet_std_math_fmod: fn(x: Float, y: Float) -> Float { libm.fmod(x, y) }
+#Export(c) jet_std_math_sqrt: fn(x: Float) -> Float { libm_sqrt(x) }
 
-#Export(c) jet_std_math_sqrt: fn(x: Float) -> Float { libm.sqrt(x) }
-
-#Export(c) jet_std_math_trunc: fn(x: Float) -> Float { libm.trunc(x) }
+#Export(c) jet_std_math_trunc: fn(x: Float) -> Float { libm_trunc(x) }
 
 // abs is a sign-bit clear, including -0 and signaling NaN payloads.
 #Export(c) jet_std_math_abs_f64: fn(x: Float) -> Float {
-    float_bits.rt_f64_from_bits(float_bits.rt_f64_bits(x) & I64{9223372036854775807})
+    rt_f64_from_bits(rt_f64_bits(x) & I64{9223372036854775807})
 }
 
 #Export(c) jet_std_math_is_nan: fn(x: Float) -> Bool {
-    (float_bits.rt_f64_bits(x) & I64{9223372036854775807}) > I64{9218868437227405312}
+    (rt_f64_bits(x) & I64{9223372036854775807}) > I64{9218868437227405312}
 }
 
 #Export(c) jet_std_math_is_infinite: fn(x: Float) -> Bool {
-    (float_bits.rt_f64_bits(x) & I64{9223372036854775807}) == I64{9218868437227405312}
+    (rt_f64_bits(x) & I64{9223372036854775807}) == I64{9218868437227405312}
 }
 
 #Export(c) jet_std_math_is_finite: fn(x: Float) -> Bool {
-    (float_bits.rt_f64_bits(x) & I64{9223372036854775807}) < I64{9218868437227405312}
+    (rt_f64_bits(x) & I64{9223372036854775807}) < I64{9218868437227405312}
 }
 
 // partial_cmp: equal zeros; all NaNs equal and after numbers.
@@ -52,11 +46,11 @@ use {
 // Native Word inputs are exact Int carriers. int_word is the existing
 // allocation-free wrapping-u64 projection, matching evaluator wrapping_bits.
 #Export(c) jet_std_math_from_bits: fn(bits: I64) -> Float {
-    raw: if shared3.inline(bits) { bits } else { shared3.word5(bits) }
-    float_bits.rt_f64_from_bits(raw)
+    raw: if int_inline(bits) { bits } else { int_word(bits) }
+    rt_f64_from_bits(raw)
 }
 
-#Export(c) jet_std_math_to_bits: fn(x: Float) -> I64 { int.jet_int_owned_from_i64(float_bits.rt_f64_bits(x)) }
+#Export(c) jet_std_math_to_bits: fn(x: Float) -> I64 { jet_int_owned_from_i64(rt_f64_bits(x)) }
 
 // The F32 bit routes' reference. Core builds its F32 bit pair as one
 // bit-preserving copy (Lower's InlineF32Bits and InlineF32FromBits), so only
@@ -64,7 +58,7 @@ use {
 // crosses widened to Float, which quiets a signaling NaN; the binary64 fields
 // repack exactly otherwise.
 #Export(c) jet_std_math_to_bits_f32: fn(x: Float) -> I64 {
-    bits: float_bits.rt_f64_bits(x)
+    bits: rt_f64_bits(x)
     sign: if (bits < I64{0}) { I64{2147483648} } else { I64{0} }
     exponent: (bits >> I64{52}) & I64{2047}
     fraction: bits & I64{4503599627370495}
@@ -80,15 +74,15 @@ use {
 // The Float holding the F32 of binary32 `bits` (an exact Int carrier whose
 // low 32 bits are read), a NaN payload in the top fraction bits.
 #Export(c) jet_std_math_from_bits_f32: fn(bits: I64) -> Float {
-    raw: (if shared3.inline(bits) { bits } else { shared3.word5(bits) }) & I64{4294967295}
+    raw: (if int_inline(bits) { bits } else { int_word(bits) }) & I64{4294967295}
     sign: if (raw & I64{2147483648} != I64{0}) { I64{-9223372036854775807} - I64{1} } else { I64{0} }
     ^exponent: (raw >> I64{23}) & I64{255}
     ^fraction: raw & I64{8388607}
     if (exponent == I64{255}) {
-        return float_bits.rt_f64_from_bits(sign | I64{9218868437227405312} | fraction << I64{29})
+        return rt_f64_from_bits(sign | I64{9218868437227405312} | fraction << I64{29})
     }
     if (exponent == I64{0}) {
-        if (fraction == I64{0}) { return float_bits.rt_f64_from_bits(sign) }
+        if (fraction == I64{0}) { return rt_f64_from_bits(sign) }
         // A subnormal is a binary64 normal: shift its leading bit into place.
         exponent = I64{1}
         loop {
@@ -98,7 +92,5 @@ use {
         }
         fraction &= I64{8388607}
     }
-    float_bits.rt_f64_from_bits(sign | (exponent + I64{896}) << I64{52} | fraction << I64{29})
+    rt_f64_from_bits(sign | (exponent + I64{896}) << I64{52} | fraction << I64{29})
 }
-
-shared3: module {}

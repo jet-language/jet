@@ -1,5 +1,3 @@
-use alloc
-
 // Native compiler-owned Arena/Bump/Pool/Fixed storage.
 // Lower passes an address-based lazy.drop thunk (or 0), then immediately
 // initializes the returned reservation without a stop/fault point. This
@@ -7,30 +5,41 @@ use alloc
 // Fixed backing is borrowed: its provenance/lifetime is a Lower obligation.
 // The MemRegistry counters are exports of this same unit (an #Import of them
 // conflicts with the export, E1341), so these name the direct calls.
-storage_arena_open: fn() { shared3.via_jet_rt_mem_arena_open() }
+storage_arena_open: fn() { jet_rt_mem_arena_open() }
 
 // Each allocation also counts for the task that made it (Observe.jet).
 storage_arena_alloc: fn(bytes: I64) {
-    shared3.via_jet_rt_mem_arena_alloc(bytes)
-    shared3.task_count(shared3.TASK_ALLOCATIONS, I64{1})
+    jet_rt_mem_arena_alloc(bytes)
+    observe_task_count(OBSERVE_TASK_ALLOCATIONS, I64{1})
 }
 
-storage_arena_reset: fn(count: I64, bytes: I64) { shared3.via_jet_rt_mem_arena_reset(count, bytes) }
+storage_arena_reset: fn(count: I64, bytes: I64) { jet_rt_mem_arena_reset(count, bytes) }
 
-storage_arena_close: fn() { shared3.via_jet_rt_mem_arena_close() }
+storage_arena_close: fn() { jet_rt_mem_arena_close() }
 
-storage_arena_retain: fn(bytes: I64) { shared3.via_jet_rt_mem_arena_retain(bytes) }
+storage_arena_retain: fn(bytes: I64) { jet_rt_mem_arena_retain(bytes) }
 
-storage_arena_release: fn(bytes: I64) { shared3.via_jet_rt_mem_arena_release(bytes) }
+storage_arena_release: fn(bytes: I64) { jet_rt_mem_arena_release(bytes) }
+
+// Arena88: blocks List32@0, current@24, drops List24@32, bytes@56,
+// highwater@64, next-block-size@72, block reservation@80 (ARENA_BLOCKS: the
+// record of the reservation its `#Context(allocator:)` blocks take from, 0
+// until the first; Alloc.jet's arena blocks). Bump72 embeds its RawBlock32@0;
+// Pool72 uses a fixed List40@0 and generation@24, then the same drops/facts.
+// RawBlock32=[data,capacity,alignment,used]; PoolSlot40 appends occupied.
+// DropEntry24=[pointer,drop-thunk,actual-size], including trivial and ZST values.
+// Fixed64=[backing,capacity,used,metadata-start,last-header,count,bytes,highwater].
+// FixedHeader32 lives INSIDE the backing=[previous,value-offset,drop-thunk,size].
+ARENA_BLOCKS: I64{80}
 
 ARENA_BYTES: I64{88}
 
 // `storage_word` borrows an initialized word in a native allocator header,
 // descriptor, drop record, or Fixed metadata span; `storage_put` exclusively
 // owns one aligned writable allocator or Fixed metadata word.
-storage_word: fn(address: I64) -> I64 { shared3.rt_text_word(address) }
+storage_word: fn(address: I64) -> I64 { rt_text_word(address) }
 
-storage_put: fn(address: I64, value: I64) { shared3.rt_text_store(address, value) }
+storage_put: fn(address: I64, value: I64) { rt_text_store(address, value) }
 
 storage_zero: fn(address: I64, bytes: I64) {
     ^offset: I64{0}
@@ -64,11 +73,11 @@ storage_u_max: fn(left: I64, right: I64) -> I64 {
 }
 
 storage_capacity: fn(word: I64) -> I64 {
-    value: shared3.via_jet_int_owned_to_i64(word)
+    value: jet_int_owned_to_i64(word)
     if (value < I64{0}) {
         // The stop is published: an empty store is built and the caller's
         // stop point takes the stop.
-        shared3.native_index_range_stop()
+        trap_native_index_range_stop()
         return I64{0}
     }
     value
@@ -84,10 +93,10 @@ storage_grow: fn(list: I64, stride: I64) {
     }
     if (capacity > I64{9223372036854775807} /% stride /% I64{2}) { panic("capacity overflow") }
     next_capacity: if (capacity < I64{2}) { I64{4} } else { capacity * I64{2} }
-    next_data: alloc.jet_rt_alloc(next_capacity * stride, I64{8})
+    next_data: jet_rt_alloc(next_capacity * stride, I64{8})
     prior: storage_word(wrapping(list + I64{16}))
     storage_copy(prior, next_data, count * stride)
-    if (capacity != I64{0}) { alloc.jet_rt_free(prior, capacity * stride, I64{8}) }
+    if (capacity != I64{0}) { jet_rt_free(prior, capacity * stride, I64{8}) }
     storage_put(wrapping(list + I64{8}), next_capacity)
     storage_put(wrapping(list + I64{16}), next_data)
 }
@@ -95,7 +104,7 @@ storage_grow: fn(list: I64, stride: I64) {
 storage_list_free: fn(list: I64, stride: I64) {
     capacity: storage_word(wrapping(list + I64{8}))
     if (capacity != I64{0}) {
-        alloc.jet_rt_free(storage_word(wrapping(list + I64{16})), capacity * stride, I64{8})
+        jet_rt_free(storage_word(wrapping(list + I64{16})), capacity * stride, I64{8})
     }
 }
 
@@ -103,7 +112,7 @@ storage_drop_at: fn(code: I64, pointer: I64) {
     // `code` is the Lower-generated address-based lazy.drop thunk for the
     // initialized value at `pointer`; its SysV result is Unit and discarded, and
     // no allocator lock is held.
-    ^_: shared3.coll_call1(code, pointer)
+    ^_: coll_call1(code, pointer)
 }
 
 storage_record: fn(handle: I64, pointer: I64, bytes: I64, drop_fn: I64) {
@@ -115,7 +124,7 @@ storage_record: fn(handle: I64, pointer: I64, bytes: I64, drop_fn: I64) {
     storage_put(wrapping(entry + I64{8}), drop_fn)
     storage_put(wrapping(entry + I64{16}), bytes)
     storage_put(drops, count + I64{1})
-    shared3.via_jet_rt_sentry_register_allocation(pointer, bytes)
+    jet_rt_sentry_register_allocation(pointer, bytes)
     storage_arena_alloc(bytes)
     live: storage_saturating_add(storage_word(wrapping(handle + I64{56})), bytes)
     storage_put(wrapping(handle + I64{56}), live)
@@ -135,7 +144,7 @@ storage_reset_entries: fn(handle: I64) {
         pointer: storage_word(entry)
         code: storage_word(wrapping(entry + I64{8}))
         if (code != I64{0}) { storage_drop_at(code, pointer) }
-        shared3.via_jet_rt_sentry_quarantine(pointer, storage_word(wrapping(entry + I64{16})))
+        jet_rt_sentry_quarantine(pointer, storage_word(wrapping(entry + I64{16})))
     }
     // Drops run BEFORE the observation counters update.
     storage_arena_reset(allocations, storage_word(wrapping(handle + I64{56})))
@@ -146,9 +155,9 @@ storage_reset_entries: fn(handle: I64) {
 // alloc_try_reserved primitive is unprobed; using it preserves budget tracking
 // without injecting a second fault during RawBlock.try_new growth.
 storage_heap: fn(bytes: I64, alignment: I64, fallible: Bool) -> I64 {
-    if !fallible { return alloc.jet_rt_alloc(bytes, alignment) }
-    if !shared3.layout_valid(bytes, alignment) { return I64{0} }
-    shared3.try_reserved(bytes, alignment)
+    if !fallible { return jet_rt_alloc(bytes, alignment) }
+    if !alloc_layout_valid(bytes, alignment) { return I64{0} }
+    alloc_try_reserved(bytes, alignment)
 }
 
 storage_block_init: fn(block: I64, bytes: I64, alignment: I64, fallible: Bool) -> Bool {
@@ -169,7 +178,7 @@ storage_block_drop: fn(block: I64) {
     }
     bytes: storage_word(wrapping(block + I64{8}))
     storage_arena_release(bytes)
-    alloc.jet_rt_free(pointer, bytes, storage_word(wrapping(block + I64{16})))
+    jet_rt_free(pointer, bytes, storage_word(wrapping(block + I64{16})))
 }
 
 storage_block_offset: fn(block: I64, bytes: I64, alignment: I64) -> I64 {
@@ -197,9 +206,9 @@ storage_block_reserve: fn(block: I64, offset: I64, bytes: I64) -> I64 {
     capacity: storage_capacity(capacity_word)
     first: if (capacity == I64{0}) { I64{1} } else { capacity }
     storage_arena_open()
-    handle: alloc.jet_rt_alloc(ARENA_BYTES, I64{8})
+    handle: jet_rt_alloc(ARENA_BYTES, I64{8})
     storage_zero(wrapping(handle + I64{24}), wrapping(ARENA_BYTES - I64{24}))
-    data_value: alloc.jet_rt_alloc(I64{32}, I64{8})
+    data_value: jet_rt_alloc(I64{32}, I64{8})
     ^_: storage_block_init(data_value, first, I64{4096}, false)
     storage_put(handle, I64{1})
     storage_put(wrapping(handle + I64{8}), I64{1})
@@ -209,7 +218,7 @@ storage_block_reserve: fn(block: I64, offset: I64, bytes: I64) -> I64 {
 }
 
 storage_arena_reserve: fn(handle: I64, bytes: I64, alignment: I64, drop_fn: I64, fallible: Bool) -> I64 {
-    if fallible && shared3.via_jet_fault_should_fail_allocation() { return I64{0} }
+    if fallible && jet_fault_should_fail_allocation() { return I64{0} }
     ^current: storage_word(wrapping(handle + I64{24}))
     count: storage_word(handle)
     ^data_value: storage_word(wrapping(handle + I64{16}))
@@ -282,8 +291,8 @@ storage_arena_reserve: fn(handle: I64, bytes: I64, alignment: I64, drop_fn: I64,
     }
     storage_list_free(handle, I64{32})
     storage_list_free(wrapping(handle + I64{32}), I64{24})
-    shared3.arena_release(wrapping(handle + shared3.ARENA_BLOCKS))
-    alloc.jet_rt_free(handle, ARENA_BYTES, I64{8})
+    alloc_arena_release(wrapping(handle + ARENA_BLOCKS))
+    jet_rt_free(handle, ARENA_BYTES, I64{8})
 }
 
 #Export(c) jet_bump_new: fn() -> I64 { jet_bump_with_capacity(I64{65536}) }
@@ -292,14 +301,14 @@ storage_arena_reserve: fn(handle: I64, bytes: I64, alignment: I64, drop_fn: I64,
     capacity: storage_capacity(capacity_word)
     first: if (capacity == I64{0}) { I64{1} } else { capacity }
     storage_arena_open()
-    handle: alloc.jet_rt_alloc(I64{72}, I64{8})
+    handle: jet_rt_alloc(I64{72}, I64{8})
     storage_zero(wrapping(handle + I64{32}), I64{40})
     ^_: storage_block_init(handle, first, I64{4096}, false)
     handle
 }
 
 storage_bump_reserve: fn(handle: I64, bytes: I64, alignment: I64, drop_fn: I64, fallible: Bool) -> I64 {
-    if fallible && shared3.via_jet_fault_should_fail_allocation() { return I64{0} }
+    if fallible && jet_fault_should_fail_allocation() { return I64{0} }
     offset: storage_block_offset(handle, bytes, alignment)
     if (offset < I64{0}) {
         if fallible { return I64{0} }
@@ -331,7 +340,7 @@ storage_bump_reserve: fn(handle: I64, bytes: I64, alignment: I64, drop_fn: I64, 
     storage_arena_close()
     storage_block_drop(handle)
     storage_list_free(wrapping(handle + I64{32}), I64{24})
-    alloc.jet_rt_free(handle, I64{72}, I64{8})
+    jet_rt_free(handle, I64{72}, I64{8})
 }
 
 #Export(c) jet_rt_mem_pool_storage_new: fn() -> I64 { jet_pool_with_slots(I64{64}) }
@@ -340,9 +349,9 @@ storage_bump_reserve: fn(handle: I64, bytes: I64, alignment: I64, drop_fn: I64, 
     slots: storage_capacity(slots_word)
     if (slots > I64{9223372036854775807} /% I64{40}) { panic("capacity overflow") }
     storage_arena_open()
-    handle: alloc.jet_rt_alloc(I64{72}, I64{8})
+    handle: jet_rt_alloc(I64{72}, I64{8})
     storage_zero(wrapping(handle + I64{32}), I64{40})
-    data_value: if (slots == I64{0}) { I64{0} } else { alloc.jet_rt_alloc(slots * I64{40}, I64{8}) }
+    data_value: if (slots == I64{0}) { I64{0} } else { jet_rt_alloc(slots * I64{40}, I64{8}) }
     storage_zero(data_value, slots * I64{40})
     storage_put(handle, slots)
     storage_put(wrapping(handle + I64{8}), slots)
@@ -357,16 +366,16 @@ storage_bump_reserve: fn(handle: I64, bytes: I64, alignment: I64, drop_fn: I64, 
 // domain), with a message that names the allocator and its bound: `prefix`,
 // the bound, then `suffix`.
 storage_bound_stop: fn(prefix: I64, bound: I64, suffix: I64) {
-    message: shared3.via_jet_rt_string_builder_new()
-    shared3.via_jet_rt_string_builder_push(message, prefix)
-    shared3.via_jet_rt_string_builder_push_i64(message, bound)
-    shared3.via_jet_rt_string_builder_push(message, suffix)
-    shared3.via_jet_rt_panic_message(shared3.rt_text_data(message), shared3.rt_text_len(message))
-    shared3.via_jet_rt_string_drop(message)
+    message: jet_rt_string_builder_new()
+    jet_rt_string_builder_push(message, prefix)
+    jet_rt_string_builder_push_i64(message, bound)
+    jet_rt_string_builder_push(message, suffix)
+    jet_rt_panic_message(rt_text_data(message), rt_text_len(message))
+    jet_rt_string_drop(message)
 }
 
 storage_pool_reserve: fn(handle: I64, bytes: I64, alignment: I64, drop_fn: I64, fallible: Bool) -> I64 {
-    if fallible && shared3.via_jet_fault_should_fail_allocation() { return I64{0} }
+    if fallible && jet_fault_should_fail_allocation() { return I64{0} }
     required: if (bytes == I64{0}) { I64{1} } else { bytes }
     count: storage_word(handle)
     data_value: storage_word(wrapping(handle + I64{16}))
@@ -392,7 +401,7 @@ storage_pool_reserve: fn(handle: I64, bytes: I64, alignment: I64, drop_fn: I64, 
     selected: if (compatible >= I64{0}) { compatible } else if (empty >= I64{0}) { empty } else { vacant }
     if (selected < I64{0}) {
         if fallible { return I64{0} }
-        storage_bound_stop(shared3.rt_static_text("Pool allocator has no free slot: all "), count, shared3.rt_static_text(" of its slots hold a value"))
+        storage_bound_stop(rt_static_text("Pool allocator has no free slot: all "), count, rt_static_text(" of its slots hold a value"))
         return I64{0}
     }
     slot: data_value + selected * I64{40}
@@ -452,7 +461,7 @@ storage_pool_reserve: fn(handle: I64, bytes: I64, alignment: I64, drop_fn: I64, 
     }
     storage_list_free(handle, I64{40})
     storage_list_free(wrapping(handle + I64{32}), I64{24})
-    alloc.jet_rt_free(handle, I64{72}, I64{8})
+    jet_rt_free(handle, I64{72}, I64{8})
 }
 
 #Export(c) jet_rt_mem_fixed_storage_over: fn(data_value: I64, length: I64) -> I64 {
@@ -461,7 +470,7 @@ storage_pool_reserve: fn(handle: I64, bytes: I64, alignment: I64, drop_fn: I64, 
     if storage_u_less(wrapping(data_value + length), data_value) { panic("Fixed backing range overflow") }
     storage_arena_open()
     storage_arena_retain(length)
-    handle: alloc.jet_rt_alloc(I64{64}, I64{8})
+    handle: jet_rt_alloc(I64{64}, I64{8})
     storage_put(wrapping(handle + I64{16}), I64{0})
     storage_put(wrapping(handle + I64{40}), I64{0})
     storage_put(wrapping(handle + I64{48}), I64{0})
@@ -474,7 +483,7 @@ storage_pool_reserve: fn(handle: I64, bytes: I64, alignment: I64, drop_fn: I64, 
 }
 
 storage_fixed_reserve: fn(handle: I64, bytes: I64, alignment: I64, drop_fn: I64, fallible: Bool) -> I64 {
-    if fallible && shared3.via_jet_fault_should_fail_allocation() { return I64{0} }
+    if fallible && jet_fault_should_fail_allocation() { return I64{0} }
     base: storage_word(handle)
     used: storage_word(wrapping(handle + I64{16}))
     boundary: storage_word(wrapping(handle + I64{24}))
@@ -493,7 +502,7 @@ storage_fixed_reserve: fn(handle: I64, bytes: I64, alignment: I64, drop_fn: I64,
     }
     if (metadata < I64{0} || storage_u_less(metadata, end)) {
         if fallible { return I64{0} }
-        storage_bound_stop(shared3.rt_static_text("Fixed allocator is full: its "), storage_word(wrapping(handle + I64{8})), shared3.rt_static_text("-byte buffer has no room for this value"))
+        storage_bound_stop(rt_static_text("Fixed allocator is full: its "), storage_word(wrapping(handle + I64{8})), rt_static_text("-byte buffer has no room for this value"))
         return I64{0}
     }
     header: wrapping(base + metadata)
@@ -509,7 +518,7 @@ storage_fixed_reserve: fn(handle: I64, bytes: I64, alignment: I64, drop_fn: I64,
     storage_put(wrapping(handle + I64{48}), live)
     storage_put(wrapping(handle + I64{56}), storage_u_max(storage_word(wrapping(handle + I64{56})), live))
     pointer: if (bytes == I64{0}) { alignment } else { base + value_offset }
-    shared3.via_jet_rt_sentry_register_allocation(pointer, bytes)
+    jet_rt_sentry_register_allocation(pointer, bytes)
     storage_arena_alloc(bytes)
     pointer
 }
@@ -533,7 +542,7 @@ storage_fixed_reserve: fn(handle: I64, bytes: I64, alignment: I64, drop_fn: I64,
         bytes: storage_word(wrapping(header + I64{24}))
         pointer: if (bytes == I64{0}) { offset } else { base + offset }
         if (code != I64{0}) { storage_drop_at(code, pointer) }
-        shared3.via_jet_rt_sentry_quarantine(pointer, bytes)
+        jet_rt_sentry_quarantine(pointer, bytes)
         at = previous
     }
     allocations: storage_word(wrapping(handle + I64{40}))
@@ -555,19 +564,5 @@ storage_fixed_reserve: fn(handle: I64, bytes: I64, alignment: I64, drop_fn: I64,
     // observation BEFORE closing the arena.
     storage_arena_release(storage_word(wrapping(handle + I64{8})))
     storage_arena_close()
-    alloc.jet_rt_free(handle, I64{64}, I64{8})
-}
-
-shared3: module {
-// Arena88: blocks List32@0, current@24, drops List24@32, bytes@56,
-// highwater@64, next-block-size@72, block reservation@80 (ARENA_BLOCKS: the
-// record of the reservation its `#Context(allocator:)` blocks take from, 0
-// until the first; Alloc.jet's arena blocks). Bump72 embeds its RawBlock32@0;
-// Pool72 uses a fixed List40@0 and generation@24, then the same drops/facts.
-// RawBlock32=[data,capacity,alignment,used]; PoolSlot40 appends occupied.
-// DropEntry24=[pointer,drop-thunk,actual-size], including trivial and ZST values.
-// Fixed64=[backing,capacity,used,metadata-start,last-header,count,bytes,highwater].
-// FixedHeader32 lives INSIDE the backing=[previous,value-offset,drop-thunk,size].
-ARENA_BLOCKS: I64{80}
-via_jet_rt_handle_drop_jet_arena: fn(handle: I64) { jet_rt_handle_drop_jet_arena(handle) }
+    jet_rt_free(handle, I64{64}, I64{8})
 }

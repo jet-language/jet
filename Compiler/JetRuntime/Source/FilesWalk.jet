@@ -1,11 +1,3 @@
-use {
-    alloc
-    host_spawn
-    int
-    text_mod: text
-    trap
-}
-
 // The walk identities for the Core/Files walk cursor: the queue, policy
 // and error construction stay in Core; this owns only path, matcher and
 // open-directory slots. lifetime: one process table of monotonic keys (from 1,
@@ -59,6 +51,8 @@ WALK_PARENT: I64{3}
 
 WALK_NORMAL: I64{4}
 
+walk_panic: fn(message: I64) { jet_rt_panic_message(rt_text_data(message), rt_text_len(message)) }
+
 ^walk_root: I64{0}
 
 #[Export(c), Startup(4, if_linked: [walk_root])]
@@ -66,9 +60,9 @@ priv jet_rt_walk8_init: fn() {
     if (walk_root != I64{0}) {
         return
     }
-    root: alloc.jet_rt_alloc(I64{24}, I64{8})
-    shared3.zero3(root, I64{24})
-    shared3.sync_store(wrapping(root + I64{8}), I64{1})
+    root: jet_rt_alloc(I64{24}, I64{8})
+    thread_zero(root, I64{24})
+    sync_store(wrapping(root + I64{8}), I64{1})
     walk_root = root
 }
 
@@ -76,104 +70,113 @@ priv jet_rt_walk8_init: fn() {
 // the "live walk context" panic.
 walk_enter: fn(key: I64) -> I64 {
     root: walk_root
-    shared3.mutex_lock(root)
-    ^node: shared3.rt_text_word(wrapping(root + I64{16}))
-    loop node != (I64{0}) && shared3.rt_text_word(wrapping(node + I64{8})) != key {
-        node = shared3.rt_text_word(node)
+    sync_mutex_lock(root)
+    ^node: rt_text_word(wrapping(root + I64{16}))
+    loop node != (I64{0}) && rt_text_word(wrapping(node + I64{8})) != key {
+        node = rt_text_word(node)
     }
-    context: if (node == I64{0}) { I64{0} } else { shared3.rt_text_word(wrapping(node + I64{16})) }
-    if (context != I64{0}) { ^_: shared3.sync_add(wrapping(context + WALK_CONTEXT_REFERENCES), I64{1}) }
-    shared3.mutex_unlock(root)
+    context: if (node == I64{0}) { I64{0} } else { rt_text_word(wrapping(node + I64{16})) }
+    if (context != I64{0}) { ^_: sync_add(wrapping(context + WALK_CONTEXT_REFERENCES), I64{1}) }
+    sync_mutex_unlock(root)
     if (context == I64{0}) {
-        shared3.walk_panic(shared3.rt_static_text("live walk context"))
+        walk_panic(rt_static_text("live walk context"))
         return I64{0}
     }
-    shared3.mutex_lock(context)
+    sync_mutex_lock(context)
     context
 }
 
 walk_release: fn(context: I64) {
-    if (shared3.sync_add(wrapping(context + WALK_CONTEXT_REFERENCES), I64{-1}) != I64{1}) {
+    if (sync_add(wrapping(context + WALK_CONTEXT_REFERENCES), I64{-1}) != I64{1}) {
         return
     }
-    count: shared3.rt_text_word(wrapping(context + WALK_CONTEXT_COUNT))
+    count: rt_text_word(wrapping(context + WALK_CONTEXT_COUNT))
     ^at: I64{0}
     loop at < count {
         walk_slot_clear(walk_slot(context, at))
         at += I64{1}
     }
-    capacity: shared3.rt_text_word(wrapping(context + WALK_CONTEXT_CAPACITY))
+    capacity: rt_text_word(wrapping(context + WALK_CONTEXT_CAPACITY))
     if (capacity != I64{0}) {
-        alloc.jet_rt_free(shared3.rt_text_word(wrapping(context + WALK_CONTEXT_SLOTS)), capacity * WALK_SLOT_BYTES, I64{8})
+        jet_rt_free(rt_text_word(wrapping(context + WALK_CONTEXT_SLOTS)), capacity * WALK_SLOT_BYTES, I64{8})
     }
-    alloc.jet_rt_free(shared3.rt_text_word(wrapping(context + WALK_CONTEXT_ROOT)), shared3.rt_text_word(wrapping(context + WALK_CONTEXT_ROOT_LENGTH)) + I64{1}, I64{1})
-    text_mod.jet_rt_string_drop(wrapping(context + WALK_CONTEXT_IGNORE))
-    alloc.jet_rt_free(context, WALK_CONTEXT_BYTES, I64{8})
+    jet_rt_free(rt_text_word(wrapping(context + WALK_CONTEXT_ROOT)), rt_text_word(wrapping(context + WALK_CONTEXT_ROOT_LENGTH)) + I64{1}, I64{1})
+    jet_rt_string_drop(wrapping(context + WALK_CONTEXT_IGNORE))
+    jet_rt_free(context, WALK_CONTEXT_BYTES, I64{8})
 }
 
 walk_leave: fn(context: I64) {
-    shared3.mutex_unlock(context)
+    sync_mutex_unlock(context)
     walk_release(context)
 }
 
 walk_bytes_new: fn(data_value: I64, length: I64) -> I64 {
-    bytes: alloc.jet_rt_alloc(length + I64{1}, I64{1})
-    shared3.rt_text_bytes_copy(bytes, data_value, length)
-    shared3.rt_text_put(wrapping(bytes + length), I64{0})
+    bytes: jet_rt_alloc(length + I64{1}, I64{1})
+    rt_text_bytes_copy(bytes, data_value, length)
+    rt_text_put(wrapping(bytes + length), I64{0})
     bytes
 }
 
-walk_slot: fn(context: I64, index: I64) -> I64 {
-    shared3.rt_text_word(wrapping(context + WALK_CONTEXT_SLOTS)) + index * WALK_SLOT_BYTES
+walk_has_nul: fn(data_value: I64, length: I64) -> Bool {
+    ^at: I64{0}
+    loop at < length {
+        if (rt_text_byte(wrapping(data_value + at)) == I64{0}) { return true }
+        at += I64{1}
+    }
+    false
 }
 
-walk_slot_data: fn(context: I64, index: I64) -> I64 { shared3.rt_text_word(walk_slot(context, index)) }
+walk_slot: fn(context: I64, index: I64) -> I64 {
+    rt_text_word(wrapping(context + WALK_CONTEXT_SLOTS)) + index * WALK_SLOT_BYTES
+}
+
+walk_slot_data: fn(context: I64, index: I64) -> I64 { rt_text_word(walk_slot(context, index)) }
 
 walk_slot_length: fn(context: I64, index: I64) -> I64 {
-    shared3.rt_text_word(wrapping(walk_slot(context, index) + I64{8}))
+    rt_text_word(wrapping(walk_slot(context, index) + I64{8}))
 }
 
 // Whether `index` is a slot the caller may name: in range and not released.
 // Any other index leaves the context and panics ("live walk slot"), as
 // entries_slot does, so no caller reads outside the slot table.
 walk_live: fn(context: I64, index: I64) -> Bool {
-    if (index >= I64{0} && index < shared3.rt_text_word(wrapping(context + WALK_CONTEXT_COUNT))) {
-        if (shared3.rt_text_word(walk_slot(context, index)) != I64{0}) { return true }
+    if (index >= I64{0} && index < rt_text_word(wrapping(context + WALK_CONTEXT_COUNT))) {
+        if (rt_text_word(walk_slot(context, index)) != I64{0}) { return true }
     }
     walk_leave(context)
-    shared3.walk_panic(shared3.rt_static_text("live walk slot"))
+    walk_panic(rt_static_text("live walk slot"))
     false
 }
 
 // Takes ownership of `bytes` (length+1, NUL-terminated): the first released
 // slot, else a new one.
 walk_slot_push: fn(context: I64, bytes: I64, length: I64) -> I64 {
-    free: shared3.rt_text_word(wrapping(context + WALK_CONTEXT_FREE))
+    free: rt_text_word(wrapping(context + WALK_CONTEXT_FREE))
     if (free != I64{0}) {
         index: free - I64{1}
         slot: walk_slot(context, index)
-        shared3.rt_text_store(wrapping(context + WALK_CONTEXT_FREE), shared3.rt_text_word(wrapping(slot + I64{8})))
-        shared3.rt_text_store(slot, bytes)
-        shared3.rt_text_store(wrapping(slot + I64{8}), length)
+        rt_text_store(wrapping(context + WALK_CONTEXT_FREE), rt_text_word(wrapping(slot + I64{8})))
+        rt_text_store(slot, bytes)
+        rt_text_store(wrapping(slot + I64{8}), length)
         return index
     }
-    count: shared3.rt_text_word(wrapping(context + WALK_CONTEXT_COUNT))
-    capacity: shared3.rt_text_word(wrapping(context + WALK_CONTEXT_CAPACITY))
+    count: rt_text_word(wrapping(context + WALK_CONTEXT_COUNT))
+    capacity: rt_text_word(wrapping(context + WALK_CONTEXT_CAPACITY))
     if (count == capacity) {
         grown: if (capacity == I64{0}) { I64{16} } else { capacity * I64{2} }
-        buf_data: alloc.jet_rt_alloc(grown * WALK_SLOT_BYTES, I64{8})
-        old: shared3.rt_text_word(wrapping(context + WALK_CONTEXT_SLOTS))
-        shared3.coll_copy(old, buf_data, count * WALK_SLOT_BYTES)
-        if (capacity != I64{0}) { alloc.jet_rt_free(old, capacity * WALK_SLOT_BYTES, I64{8}) }
-        shared3.rt_text_store(wrapping(context + WALK_CONTEXT_SLOTS), buf_data)
-        shared3.rt_text_store(wrapping(context + WALK_CONTEXT_CAPACITY), grown)
+        buf_data: jet_rt_alloc(grown * WALK_SLOT_BYTES, I64{8})
+        old: rt_text_word(wrapping(context + WALK_CONTEXT_SLOTS))
+        coll_copy(old, buf_data, count * WALK_SLOT_BYTES)
+        if (capacity != I64{0}) { jet_rt_free(old, capacity * WALK_SLOT_BYTES, I64{8}) }
+        rt_text_store(wrapping(context + WALK_CONTEXT_SLOTS), buf_data)
+        rt_text_store(wrapping(context + WALK_CONTEXT_CAPACITY), grown)
     }
-    slot: wrapping(shared3.rt_text_word(wrapping(context + WALK_CONTEXT_SLOTS)) + count * WALK_SLOT_BYTES)
-    shared3.rt_text_store(slot, bytes)
-    shared3.rt_text_store(wrapping(slot + I64{8}), length)
-    shared3.rt_text_store(wrapping(slot + I64{16}), I64{0})
-    shared3.rt_text_store(wrapping(slot + I64{24}), I64{0})
-    shared3.rt_text_store(wrapping(context + WALK_CONTEXT_COUNT), count + I64{1})
+    slot: wrapping(rt_text_word(wrapping(context + WALK_CONTEXT_SLOTS)) + count * WALK_SLOT_BYTES)
+    rt_text_store(slot, bytes)
+    rt_text_store(wrapping(slot + I64{8}), length)
+    rt_text_store(wrapping(slot + I64{16}), I64{0})
+    rt_text_store(wrapping(slot + I64{24}), I64{0})
+    rt_text_store(wrapping(context + WALK_CONTEXT_COUNT), count + I64{1})
     count
 }
 
@@ -181,42 +184,42 @@ walk_slot_push: fn(context: I64, bytes: I64, length: I64) -> I64 {
 // directory stream, closing the stream's descriptor. A released slot owns
 // nothing.
 walk_slot_clear: fn(slot: I64) {
-    bytes: shared3.rt_text_word(slot)
+    bytes: rt_text_word(slot)
     if (bytes == I64{0}) {
         return
     }
-    alloc.jet_rt_free(bytes, shared3.rt_text_word(wrapping(slot + I64{8})) + I64{1}, I64{1})
-    shared3.rt_text_store(slot, I64{0})
-    shared3.ignore_matcher_drop(shared3.rt_text_word(wrapping(slot + I64{16})))
-    shared3.rt_text_store(wrapping(slot + I64{16}), I64{0})
-    walk_stream_close(shared3.rt_text_word(wrapping(slot + I64{24})))
-    shared3.rt_text_store(wrapping(slot + I64{24}), I64{0})
+    jet_rt_free(bytes, rt_text_word(wrapping(slot + I64{8})) + I64{1}, I64{1})
+    rt_text_store(slot, I64{0})
+    ignore_matcher_drop(rt_text_word(wrapping(slot + I64{16})))
+    rt_text_store(wrapping(slot + I64{16}), I64{0})
+    walk_stream_close(rt_text_word(wrapping(slot + I64{24})))
+    rt_text_store(wrapping(slot + I64{24}), I64{0})
 }
 
 walk_stream_close: fn(stream: I64) {
     if (stream == I64{0}) {
         return
     }
-    ^_: shared3.host_sys_close(shared3.rt_text_word(stream))
-    alloc.jet_rt_free(shared3.rt_text_word(wrapping(stream + I64{8})), shared3.FILES_DIRENT_BYTES, I64{8})
-    alloc.jet_rt_free(stream, WALK_STREAM_BYTES, I64{8})
+    ^_: host_sys_close(rt_text_word(stream))
+    jet_rt_free(rt_text_word(wrapping(stream + I64{8})), FILES_DIRENT_BYTES, I64{8})
+    jet_rt_free(stream, WALK_STREAM_BYTES, I64{8})
 }
 
 // PathBuf.join(name) on raw bytes: a separator only after a non-empty path
 // not already ending in '/', and an absolute name replaces the path.
 walk_join: fn(data_value: I64, length: I64, name: I64, name_length: I64, output: I64) -> I64 {
-    if (name_length > I64{0} && shared3.rt_text_byte(name) == I64{47}) {
-        shared3.rt_text_store(output, walk_bytes_new(name, name_length))
+    if (name_length > I64{0} && rt_text_byte(name) == I64{47}) {
+        rt_text_store(output, walk_bytes_new(name, name_length))
         return name_length
     }
-    separator: length != I64{0} && shared3.rt_text_byte(wrapping(wrapping(data_value + length) - I64{1})) != I64{47}
+    separator: length != I64{0} && rt_text_byte(wrapping(wrapping(data_value + length) - I64{1})) != I64{47}
     total: length + name_length + (if separator { I64{1} } else { I64{0} })
-    bytes: alloc.jet_rt_alloc(total + I64{1}, I64{1})
-    shared3.rt_text_bytes_copy(bytes, data_value, length)
-    if separator { shared3.rt_text_put(wrapping(bytes + length), I64{47}) }
-    shared3.rt_text_bytes_copy(wrapping(wrapping(bytes + total) - name_length), name, name_length)
-    shared3.rt_text_put(wrapping(bytes + total), I64{0})
-    shared3.rt_text_store(output, bytes)
+    bytes: jet_rt_alloc(total + I64{1}, I64{1})
+    rt_text_bytes_copy(bytes, data_value, length)
+    if separator { rt_text_put(wrapping(bytes + length), I64{47}) }
+    rt_text_bytes_copy(wrapping(wrapping(bytes + total) - name_length), name, name_length)
+    rt_text_put(wrapping(bytes + total), I64{0})
+    rt_text_store(output, bytes)
     total
 }
 
@@ -224,51 +227,51 @@ walk_join: fn(data_value: I64, length: I64, name: I64, name_length: I64, output:
 // a leading CurDir only for a relative "." prefix, ParentDir, Normal; empty
 // and other "." parts are skipped.
 walk_components: fn(data_value: I64, length: I64) -> I64 {
-    parts: shared3.files_words_new()
+    parts: files_words_new()
     ^at: I64{0}
-    if (length > I64{0} && shared3.rt_text_byte(data_value) == I64{47}) {
-        shared3.files_words_push(parts, WALK_ROOT)
-        shared3.files_words_push(parts, I64{0})
-        shared3.files_words_push(parts, I64{1})
+    if (length > I64{0} && rt_text_byte(data_value) == I64{47}) {
+        files_words_push(parts, WALK_ROOT)
+        files_words_push(parts, I64{0})
+        files_words_push(parts, I64{1})
         at = I64{1}
-    } else if (length > I64{0} && shared3.rt_text_byte(data_value) == I64{46} && (length == I64{1} || shared3.rt_text_byte(wrapping(data_value + I64{1})) == I64{47})) {
-        shared3.files_words_push(parts, WALK_CUR)
-        shared3.files_words_push(parts, I64{0})
-        shared3.files_words_push(parts, I64{1})
+    } else if (length > I64{0} && rt_text_byte(data_value) == I64{46} && (length == I64{1} || rt_text_byte(wrapping(data_value + I64{1})) == I64{47})) {
+        files_words_push(parts, WALK_CUR)
+        files_words_push(parts, I64{0})
+        files_words_push(parts, I64{1})
         at = I64{1}
     }
     loop at < length {
         ^end: at
-        loop end < length && shared3.rt_text_byte(wrapping(data_value + end)) != (I64{47}) { end += I64{1} }
+        loop end < length && rt_text_byte(wrapping(data_value + end)) != (I64{47}) { end += I64{1} }
         size: end - at
-        dot: size >= I64{1} && shared3.rt_text_byte(wrapping(data_value + at)) == I64{46}
+        dot: size >= I64{1} && rt_text_byte(wrapping(data_value + at)) == I64{46}
         kind: if {
-            (size == I64{2} && dot && shared3.rt_text_byte(wrapping(wrapping(data_value + at) + I64{1})) == I64{46}) -> WALK_PARENT
+            (size == I64{2} && dot && rt_text_byte(wrapping(wrapping(data_value + at) + I64{1})) == I64{46}) -> WALK_PARENT
             (size == I64{0} || (size == I64{1} && dot)) -> I64{0}
             else -> WALK_NORMAL
         }
         if (kind != I64{0}) {
-            shared3.files_words_push(parts, kind)
-            shared3.files_words_push(parts, at)
-            shared3.files_words_push(parts, end)
+            files_words_push(parts, kind)
+            files_words_push(parts, at)
+            files_words_push(parts, end)
         }
         at = end + I64{1}
     }
     parts
 }
 
-walk_component_count: fn(parts: I64) -> I64 { shared3.rt_text_word(wrapping(parts + I64{8})) / I64{3} }
+walk_component_count: fn(parts: I64) -> I64 { rt_text_word(wrapping(parts + I64{8})) / I64{3} }
 
 walk_component_word: fn(parts: I64, index: I64, field: I64) -> I64 {
-    shared3.rt_text_word(wrapping(shared3.rt_text_word(parts) + (index * I64{3} + field) * I64{8}))
+    rt_text_word(wrapping(rt_text_word(parts) + (index * I64{3} + field) * I64{8}))
 }
 
 walk_bytes_compare: fn(left: I64, left_length: I64, right: I64, right_length: I64) -> I64 {
     length: if (left_length < right_length) { left_length } else { right_length }
     ^at: I64{0}
     loop at < length {
-        a: shared3.rt_text_byte(wrapping(left + at))
-        b: shared3.rt_text_byte(wrapping(right + at))
+        a: rt_text_byte(wrapping(left + at))
+        b: rt_text_byte(wrapping(right + at))
         if (a != b) { return if (a < b) { I64{-1} } else { I64{1} } }
         at += I64{1}
     }
@@ -295,15 +298,15 @@ walk_component_compare: fn(left: I64, left_parts: I64, index: I64, right: I64, r
 // that neither starts nor ends with a "" or "." part, so the rest is those
 // bytes as they stand and the components need not be parsed.
 walk_relative: fn(child: I64, child_length: I64, root: I64, root_length: I64) -> I64 {
-    if (root_length > I64{0} && child_length > root_length + I64{1} && shared3.rt_text_byte(wrapping(child + root_length)) == I64{47} && shared3.rt_text_equal_bytes(child, root, root_length)) {
+    if (root_length > I64{0} && child_length > root_length + I64{1} && rt_text_byte(wrapping(child + root_length)) == I64{47} && rt_text_equal_bytes(child, root, root_length)) {
         rest: wrapping(wrapping(child + root_length) + I64{1})
         size: child_length - root_length - I64{1}
-        first: shared3.rt_text_byte(rest)
-        last: shared3.rt_text_byte(wrapping(wrapping(rest + size) - I64{1}))
-        dot_first: first == I64{46} && (size == I64{1} || shared3.rt_text_byte(wrapping(rest + I64{1})) == I64{47})
-        dot_last: last == I64{46} && (size == I64{1} || shared3.rt_text_byte(wrapping(wrapping(rest + size) - I64{2})) == I64{47})
+        first: rt_text_byte(rest)
+        last: rt_text_byte(wrapping(wrapping(rest + size) - I64{1}))
+        dot_first: first == I64{46} && (size == I64{1} || rt_text_byte(wrapping(rest + I64{1})) == I64{47})
+        dot_last: last == I64{46} && (size == I64{1} || rt_text_byte(wrapping(wrapping(rest + size) - I64{2})) == I64{47})
         if (first != I64{47} && last != I64{47} && !dot_first && !dot_last) {
-            return shared3.rt_text_lossy(rest, size)
+            return rt_text_lossy(rest, size)
         }
     }
     child_parts: walk_components(child, child_length)
@@ -318,9 +321,9 @@ walk_relative: fn(child: I64, child_length: I64, root: I64, root_length: I64) ->
     }
     end: if (child_count == I64{0}) { I64{0} } else { walk_component_word(child_parts, child_count - I64{1}, I64{2}) }
     start: if (!matched || root_count == I64{0}) { I64{0} } else if (root_count < child_count) { walk_component_word(child_parts, root_count, I64{1}) } else { end }
-    result: if (!matched) { shared3.rt_text_lossy(child, child_length) } else { shared3.rt_text_lossy(wrapping(child + start), end - start) }
-    shared3.files_words_free(child_parts)
-    shared3.files_words_free(root_parts)
+    result: if (!matched) { rt_text_lossy(child, child_length) } else { rt_text_lossy(wrapping(child + start), end - start) }
+    files_words_free(child_parts)
+    files_words_free(root_parts)
     result
 }
 
@@ -328,7 +331,7 @@ walk_relative: fn(child: I64, child_length: I64, root: I64, root_length: I64) ->
 // start and the end left after it (the separator is consumed).
 walk_back_start: fn(data_value: I64, before: I64, end: I64) -> I64 {
     ^sep: end - I64{1}
-    loop sep >= before && shared3.rt_text_byte(wrapping(data_value + sep)) != (I64{47}) { sep -= I64{1} }
+    loop sep >= before && rt_text_byte(wrapping(data_value + sep)) != (I64{47}) { sep -= I64{1} }
     if (sep < before) { before } else { sep + I64{1} }
 }
 
@@ -340,15 +343,15 @@ walk_back_rest: fn(data_value: I64, before: I64, end: I64) -> I64 {
 walk_back_real: fn(data_value: I64, before: I64, end: I64) -> Bool {
     start: walk_back_start(data_value, before, end)
     size: end - start
-    size > I64{0} && !(size == I64{1} && shared3.rt_text_byte(wrapping(data_value + start)) == I64{46})
+    size > I64{0} && !(size == I64{1} && rt_text_byte(wrapping(data_value + start)) == I64{46})
 }
 
 // Path.parent as a byte-prefix length, or -1 for None: the last real part
 // is removed and then trailing "" / "." parts are trimmed; a lone CurDir
 // leaves "", RootDir has no parent.
 walk_parent_length: fn(data_value: I64, length: I64) -> I64 {
-    has_root: length > I64{0} && shared3.rt_text_byte(data_value) == I64{47}
-    current: !has_root && length > I64{0} && shared3.rt_text_byte(data_value) == I64{46} && (length == I64{1} || shared3.rt_text_byte(wrapping(data_value + I64{1})) == I64{47})
+    has_root: length > I64{0} && rt_text_byte(data_value) == I64{47}
+    current: !has_root && length > I64{0} && rt_text_byte(data_value) == I64{46} && (length == I64{1} || rt_text_byte(wrapping(data_value + I64{1})) == I64{47})
     before: if (has_root || current) { I64{1} } else { I64{0} }
     ^end: length
     ^found: false
@@ -379,123 +382,123 @@ walk_errno_kind: fn(code: I64) -> I64 {
     }
 }
 
-walk_out_flag: fn(out: I64, value: Bool) { shared3.rt_text_store(out, if value { I64{1} } else { I64{0} }) }
+walk_out_flag: fn(out: I64, value: Bool) { rt_text_store(out, if value { I64{1} } else { I64{0} }) }
 
 // (kind: Int, code: Int?, cause: String?) through five caller-zeroed words.
 // `failure`: 0, -errno, or WALK_NUL (std's CString refusal, no OS code).
 walk_out_error: fn(failure: I64, kind: I64, code_tag: I64, code: I64, cause_tag: I64, cause: I64) {
     if (failure == I64{0}) {
-        shared3.rt_text_store(kind, int.jet_int_owned_from_i64(I64{0}))
-        shared3.rt_text_store(code_tag, I64{0})
-        shared3.rt_text_store(cause_tag, I64{0})
+        rt_text_store(kind, jet_int_owned_from_i64(I64{0}))
+        rt_text_store(code_tag, I64{0})
+        rt_text_store(cause_tag, I64{0})
         return
     }
     if (failure == WALK_NUL) {
-        shared3.rt_text_store(kind, int.jet_int_owned_from_i64(I64{1}))
-        shared3.rt_text_store(code_tag, I64{0})
-        shared3.rt_text_store(cause_tag, I64{1})
-        text_mod.jet_rt_string_clone_into(cause, shared3.rt_static_text("file name contained an unexpected NUL byte"))
+        rt_text_store(kind, jet_int_owned_from_i64(I64{1}))
+        rt_text_store(code_tag, I64{0})
+        rt_text_store(cause_tag, I64{1})
+        jet_rt_string_clone_into(cause, rt_static_text("file name contained an unexpected NUL byte"))
         return
     }
     errno: -failure
-    shared3.rt_text_store(kind, int.jet_int_owned_from_i64(walk_errno_kind(errno)))
-    shared3.rt_text_store(code_tag, I64{1})
-    shared3.rt_text_store(code, int.jet_int_owned_from_i64(errno))
-    shared3.rt_text_store(cause_tag, I64{1})
-    text_mod.jet_rt_string_builder_finish_into(cause, shared3.host_errno_cause(errno))
+    rt_text_store(kind, jet_int_owned_from_i64(walk_errno_kind(errno)))
+    rt_text_store(code_tag, I64{1})
+    rt_text_store(code, jet_int_owned_from_i64(errno))
+    rt_text_store(cause_tag, I64{1})
+    jet_rt_string_builder_finish_into(cause, host_errno_cause(errno))
 }
 
 #Export(c) jet_walk8_open: fn(root: I64, ignore: I64, enabled: Bool) -> I64 {
-    context: alloc.jet_rt_alloc(WALK_CONTEXT_BYTES, I64{8})
-    shared3.rt_text_store(context, I64{0})
-    length: shared3.rt_text_len(root)
-    shared3.rt_text_store(wrapping(context + WALK_CONTEXT_ROOT), walk_bytes_new(shared3.rt_text_data(root), length))
-    shared3.rt_text_store(wrapping(context + WALK_CONTEXT_ROOT_LENGTH), length)
-    shared3.rt_text_store(wrapping(context + WALK_CONTEXT_FREE), I64{0})
-    shared3.rt_text_store(wrapping(context + WALK_CONTEXT_SLOTS), I64{0})
-    shared3.rt_text_store(wrapping(context + WALK_CONTEXT_COUNT), I64{0})
-    shared3.rt_text_store(wrapping(context + WALK_CONTEXT_CAPACITY), I64{0})
-    shared3.sync_store(wrapping(context + WALK_CONTEXT_REFERENCES), I64{1})
-    shared3.rt_text_put_inline(wrapping(context + WALK_CONTEXT_IGNORE), I64{0}, I64{0})
-    if enabled { text_mod.jet_rt_string_clone_into(wrapping(context + WALK_CONTEXT_IGNORE), ignore) }
-    ^_: walk_slot_push(context, walk_bytes_new(shared3.rt_text_data(root), length), length)
-    node: alloc.jet_rt_alloc(I64{24}, I64{8})
+    context: jet_rt_alloc(WALK_CONTEXT_BYTES, I64{8})
+    rt_text_store(context, I64{0})
+    length: rt_text_len(root)
+    rt_text_store(wrapping(context + WALK_CONTEXT_ROOT), walk_bytes_new(rt_text_data(root), length))
+    rt_text_store(wrapping(context + WALK_CONTEXT_ROOT_LENGTH), length)
+    rt_text_store(wrapping(context + WALK_CONTEXT_FREE), I64{0})
+    rt_text_store(wrapping(context + WALK_CONTEXT_SLOTS), I64{0})
+    rt_text_store(wrapping(context + WALK_CONTEXT_COUNT), I64{0})
+    rt_text_store(wrapping(context + WALK_CONTEXT_CAPACITY), I64{0})
+    sync_store(wrapping(context + WALK_CONTEXT_REFERENCES), I64{1})
+    rt_text_put_inline(wrapping(context + WALK_CONTEXT_IGNORE), I64{0}, I64{0})
+    if enabled { jet_rt_string_clone_into(wrapping(context + WALK_CONTEXT_IGNORE), ignore) }
+    ^_: walk_slot_push(context, walk_bytes_new(rt_text_data(root), length), length)
+    node: jet_rt_alloc(I64{24}, I64{8})
     root_table: walk_root
-    shared3.mutex_lock(root_table)
-    key: shared3.rt_text_word(wrapping(root_table + I64{8}))
-    shared3.rt_text_store(wrapping(root_table + I64{8}), key + I64{1})
-    shared3.rt_text_store(node, shared3.rt_text_word(wrapping(root_table + I64{16})))
-    shared3.rt_text_store(wrapping(node + I64{8}), key)
-    shared3.rt_text_store(wrapping(node + I64{16}), context)
-    shared3.rt_text_store(wrapping(root_table + I64{16}), node)
-    shared3.mutex_unlock(root_table)
-    int.jet_int_owned_from_i64(key)
+    sync_mutex_lock(root_table)
+    key: rt_text_word(wrapping(root_table + I64{8}))
+    rt_text_store(wrapping(root_table + I64{8}), key + I64{1})
+    rt_text_store(node, rt_text_word(wrapping(root_table + I64{16})))
+    rt_text_store(wrapping(node + I64{8}), key)
+    rt_text_store(wrapping(node + I64{16}), context)
+    rt_text_store(wrapping(root_table + I64{16}), node)
+    sync_mutex_unlock(root_table)
+    jet_int_owned_from_i64(key)
 }
 
 // HashMap.remove: a key that is not live is a no-op; the context itself is
 // freed by whichever of the table and in-flight operations releases it last.
 #Export(c) jet_walk8_close: fn(key_int: I64) {
-    key: shared3.saturated(key_int)
+    key: int_saturated(key_int)
     root: walk_root
-    shared3.mutex_lock(root)
+    sync_mutex_lock(root)
     ^link: root + I64{16}
     ^context: I64{0}
-    loop shared3.rt_text_word(link) != (I64{0}) {
-        node: shared3.rt_text_word(link)
-        if (shared3.rt_text_word(wrapping(node + I64{8})) == key) {
-            context = shared3.rt_text_word(wrapping(node + I64{16}))
-            shared3.rt_text_store(link, shared3.rt_text_word(node))
-            alloc.jet_rt_free(node, I64{24}, I64{8})
+    loop rt_text_word(link) != (I64{0}) {
+        node: rt_text_word(link)
+        if (rt_text_word(wrapping(node + I64{8})) == key) {
+            context = rt_text_word(wrapping(node + I64{16}))
+            rt_text_store(link, rt_text_word(node))
+            jet_rt_free(node, I64{24}, I64{8})
             break
         }
         link = node
     }
-    shared3.mutex_unlock(root)
+    sync_mutex_unlock(root)
     if (context != I64{0}) { walk_release(context) }
 }
 
 // An empty path validates as "." in a new slot.
 #Export(c) jet_walk8_validation_path: fn(key_int: I64, slot_int: I64) -> I64 {
-    key: shared3.saturated(key_int)
-    slot: shared3.saturated(slot_int)
+    key: int_saturated(key_int)
+    slot: int_saturated(slot_int)
     context: walk_enter(key)
     if (context == I64{0}) { return I64{0} }
     if !walk_live(context, slot) { return I64{0} }
     ^result: slot
     if (walk_slot_length(context, slot) == I64{0}) {
-        dot: alloc.jet_rt_alloc(I64{2}, I64{1})
-        shared3.rt_text_put(dot, I64{46})
-        shared3.rt_text_put(wrapping(dot + I64{1}), I64{0})
+        dot: jet_rt_alloc(I64{2}, I64{1})
+        rt_text_put(dot, I64{46})
+        rt_text_put(wrapping(dot + I64{1}), I64{0})
         result = walk_slot_push(context, dot, I64{1})
     }
     walk_leave(context)
-    int.jet_int_owned_from_i64(result)
+    jet_int_owned_from_i64(result)
 }
 
 // Path.ancestors without empty paths, each as a new slot.
 #Export(c) jet_walk8_ancestors: fn(key_int: I64, slot_int: I64, output: I64) -> I64 {
-    key: shared3.saturated(key_int)
-    slot: shared3.saturated(slot_int)
+    key: int_saturated(key_int)
+    slot: int_saturated(slot_int)
     context: walk_enter(key)
     if (context == I64{0}) { return I64{0} }
     if !walk_live(context, slot) { return I64{0} }
     data_value: walk_slot_data(context, slot)
-    keys: shared3.files_words_new()
+    keys: files_words_new()
     ^length: walk_slot_length(context, slot)
     loop length >= (I64{0}) {
         if (length > I64{0}) {
-            shared3.files_words_push(keys, walk_slot_push(context, walk_bytes_new(data_value, length), length))
+            files_words_push(keys, walk_slot_push(context, walk_bytes_new(data_value, length), length))
         }
         length = walk_parent_length(data_value, length)
     }
     walk_leave(context)
-    shared3.files_words_take(keys, output)
+    files_words_take(keys, output)
 }
 
 // symlink_metadata: (directory, symlink, kind, code?, cause?).
 #Export(c) jet_walk8_metadata: fn(key_int: I64, slot_int: I64, directory: I64, symlink: I64, kind: I64, code_tag: I64, code: I64, cause_tag: I64, cause: I64) {
-    key: shared3.saturated(key_int)
-    slot: shared3.saturated(slot_int)
+    key: int_saturated(key_int)
+    slot: int_saturated(slot_int)
     context: walk_enter(key)
     if (context == I64{0}) {
         return
@@ -506,8 +509,8 @@ walk_out_error: fn(failure: I64, kind: I64, code_tag: I64, code: I64, cause_tag:
     data_value: walk_slot_data(context, slot)
     ^failure: WALK_NUL
     ^mode: I64{0}
-    if !shared3.walk_has_nul(data_value, walk_slot_length(context, slot)) {
-        mode = shared3.files_lstat_c(data_value)
+    if !walk_has_nul(data_value, walk_slot_length(context, slot)) {
+        mode = files_lstat_c(data_value)
         failure = if (mode < I64{0}) { mode } else { I64{0} }
     }
     walk_leave(context)
@@ -519,14 +522,14 @@ walk_out_error: fn(failure: I64, kind: I64, code_tag: I64, code: I64, cause_tag:
 
 // Slot `slot`'s shown path, as the String value at `out`.
 #Export(c) jet_walk8_shown_into: fn(out: I64, key_int: I64, slot_int: I64) {
-    key: shared3.saturated(key_int)
-    slot: shared3.saturated(slot_int)
+    key: int_saturated(key_int)
+    slot: int_saturated(slot_int)
     context: walk_enter(key)
     if (context == I64{0} || !walk_live(context, slot)) {
-        shared3.rt_text_put_inline(out, I64{0}, I64{0})
+        rt_text_put_inline(out, I64{0}, I64{0})
         return
     }
-    text_mod.jet_rt_string_from_static_into(out, walk_slot_data(context, slot), walk_slot_length(context, slot))
+    jet_rt_string_from_static_into(out, walk_slot_data(context, slot), walk_slot_length(context, slot))
     walk_leave(context)
 }
 
@@ -534,60 +537,60 @@ walk_out_error: fn(failure: I64, kind: I64, code_tag: I64, code: I64, cause_tag:
 // closing its directory stream if one is open; a later push takes it. The
 // root's slot 0 and a slot already released stay as they are.
 #Export(c) jet_walk8_release: fn(key_int: I64, slot_int: I64) {
-    key: shared3.saturated(key_int)
-    slot: shared3.saturated(slot_int)
+    key: int_saturated(key_int)
+    slot: int_saturated(slot_int)
     context: walk_enter(key)
     if (context == I64{0}) {
         return
     }
-    if (slot > I64{0} && slot < shared3.rt_text_word(wrapping(context + WALK_CONTEXT_COUNT))) {
+    if (slot > I64{0} && slot < rt_text_word(wrapping(context + WALK_CONTEXT_COUNT))) {
         target: walk_slot(context, slot)
-        if (shared3.rt_text_word(target) != I64{0}) {
+        if (rt_text_word(target) != I64{0}) {
             walk_slot_clear(target)
-            shared3.rt_text_store(wrapping(target + I64{8}), shared3.rt_text_word(wrapping(context + WALK_CONTEXT_FREE)))
-            shared3.rt_text_store(wrapping(context + WALK_CONTEXT_FREE), slot + I64{1})
+            rt_text_store(wrapping(target + I64{8}), rt_text_word(wrapping(context + WALK_CONTEXT_FREE)))
+            rt_text_store(wrapping(context + WALK_CONTEXT_FREE), slot + I64{1})
         }
     }
     walk_leave(context)
 }
 
 #Export(c) jet_walk8_matcher_new: fn(key_int: I64) {
-    key: shared3.saturated(key_int)
+    key: int_saturated(key_int)
     context: walk_enter(key)
     if (context == I64{0}) {
         return
     }
     slot: walk_slot(context, I64{0})
-    shared3.ignore_matcher_drop(shared3.rt_text_word(wrapping(slot + I64{16})))
-    shared3.rt_text_store(wrapping(slot + I64{16}), shared3.ignore_matcher_new())
+    ignore_matcher_drop(rt_text_word(wrapping(slot + I64{16})))
+    rt_text_store(wrapping(slot + I64{16}), ignore_matcher_new())
     walk_leave(context)
 }
 
 // std.fs.read: open O_RDONLY|O_CLOEXEC and read to the end, EINTR retried.
 // Returns 0 with the bytes/length/capacity in `output`, or -errno.
 walk_read_file: fn(name: I64, output: I64) -> I64 {
-    resolved: shared3.fd_c_fs_path_bytes(name, shared3.files_c_len(name))
+    resolved: fd_c_fs_path_bytes(name, files_c_len(name))
     ^fd: I64{-4}
     loop {
-        fd = shared3.host_sys_open(resolved, I64{524288}, I64{0})
+        fd = host_sys_open(resolved, I64{524288}, I64{0})
         if (fd != I64{-4}) { break }
     }
-    shared3.fd_c_fs_path_drop(resolved)
+    fd_c_fs_path_drop(resolved)
     if (fd < I64{0}) { return fd }
     ^capacity: I64{8192}
-    ^bytes: alloc.jet_rt_alloc(capacity, I64{1})
+    ^bytes: jet_rt_alloc(capacity, I64{1})
     ^used: I64{0}
     ^failure: I64{0}
     loop {
         if (used == capacity) {
             grown: capacity * I64{2}
-            next_bytes: alloc.jet_rt_alloc(grown, I64{1})
-            shared3.rt_text_bytes_copy(next_bytes, bytes, used)
-            alloc.jet_rt_free(bytes, capacity, I64{1})
+            next_bytes: jet_rt_alloc(grown, I64{1})
+            rt_text_bytes_copy(next_bytes, bytes, used)
+            jet_rt_free(bytes, capacity, I64{1})
             bytes = next_bytes
             capacity = grown
         }
-        count: shared3.host_sys_read(fd, bytes + used, capacity - used)
+        count: host_sys_read(fd, bytes + used, capacity - used)
         if (count == I64{-4}) { skip }
         if (count <= I64{0}) {
             failure = count
@@ -595,22 +598,22 @@ walk_read_file: fn(name: I64, output: I64) -> I64 {
         }
         used += count
     }
-    ^_: shared3.host_sys_close(fd)
+    ^_: host_sys_close(fd)
     if (failure < I64{0}) {
-        alloc.jet_rt_free(bytes, capacity, I64{1})
+        jet_rt_free(bytes, capacity, I64{1})
         return failure
     }
-    shared3.rt_text_store(output, bytes)
-    shared3.rt_text_store(wrapping(output + I64{8}), used)
-    shared3.rt_text_store(wrapping(output + I64{16}), capacity)
+    rt_text_store(output, bytes)
+    rt_text_store(wrapping(output + I64{8}), used)
+    rt_text_store(wrapping(output + I64{16}), capacity)
     I64{0}
 }
 
 // JetFsIgnoreMatcher.with_directory_rules(slot path, filename): a missing or
 // non-regular (including symlink) ignore file keeps the inherited rules.
 #Export(c) jet_walk8_rules: fn(key_int: I64, slot_int: I64, filename: I64, kind: I64, code_tag: I64, code: I64, cause_tag: I64, cause: I64) {
-    key: shared3.saturated(key_int)
-    slot: shared3.saturated(slot_int)
+    key: int_saturated(key_int)
+    slot: int_saturated(slot_int)
     context: walk_enter(key)
     if (context == I64{0}) {
         return
@@ -618,69 +621,69 @@ walk_read_file: fn(name: I64, output: I64) -> I64 {
     if !walk_live(context, slot) {
         return
     }
-    matcher: shared3.rt_text_word(wrapping(walk_slot(context, slot) + I64{16}))
+    matcher: rt_text_word(wrapping(walk_slot(context, slot) + I64{16}))
     if (matcher == I64{0}) {
         walk_leave(context)
-        shared3.walk_panic(shared3.rt_static_text("inherited ignore matcher"))
+        walk_panic(rt_static_text("inherited ignore matcher"))
         return
     }
     data_value: walk_slot_data(context, slot)
     length: walk_slot_length(context, slot)
-    scratch: alloc.jet_rt_alloc(I64{24}, I64{8})
-    path_length: walk_join(data_value, length, shared3.rt_text_data(filename), shared3.rt_text_len(filename), scratch)
-    path: shared3.rt_text_word(scratch)
+    scratch: jet_rt_alloc(I64{24}, I64{8})
+    path_length: walk_join(data_value, length, rt_text_data(filename), rt_text_len(filename), scratch)
+    path: rt_text_word(scratch)
     ^failure: I64{0}
-    if shared3.walk_has_nul(path, path_length) { failure = WALK_NUL } else {
-        mode: shared3.files_lstat_c(path)
+    if walk_has_nul(path, path_length) { failure = WALK_NUL } else {
+        mode: files_lstat_c(path)
         if (mode < I64{0}) {
             if (mode != I64{-2}) { failure = mode }
         } else if ((mode & I64{61440}) == I64{32768}) {
             failure = walk_read_file(path, scratch)
             if (failure == I64{0}) {
-                text: shared3.rt_text_lossy(shared3.rt_text_word(scratch), shared3.rt_text_word(wrapping(scratch + I64{8})))
-                alloc.jet_rt_free(shared3.rt_text_word(scratch), shared3.rt_text_word(wrapping(scratch + I64{16})), I64{1})
-                base: walk_relative(data_value, length, shared3.rt_text_word(wrapping(context + WALK_CONTEXT_ROOT)), shared3.rt_text_word(wrapping(context + WALK_CONTEXT_ROOT_LENGTH)))
+                text: rt_text_lossy(rt_text_word(scratch), rt_text_word(wrapping(scratch + I64{8})))
+                jet_rt_free(rt_text_word(scratch), rt_text_word(wrapping(scratch + I64{16})), I64{1})
+                base: walk_relative(data_value, length, rt_text_word(wrapping(context + WALK_CONTEXT_ROOT)), rt_text_word(wrapping(context + WALK_CONTEXT_ROOT_LENGTH)))
                 ^at: I64{0}
-                loop at < shared3.rt_text_len(base) {
-                    if (shared3.rt_text_byte(wrapping(shared3.rt_text_data(base) + at)) == I64{92}) {
-                        shared3.rt_text_put(wrapping(shared3.rt_text_data(base) + at), I64{47})
+                loop at < rt_text_len(base) {
+                    if (rt_text_byte(wrapping(rt_text_data(base) + at)) == I64{92}) {
+                        rt_text_put(wrapping(rt_text_data(base) + at), I64{47})
                     }
                     at += I64{1}
                 }
-                shared3.rt_text_store(wrapping(walk_slot(context, slot) + I64{16}), shared3.ignore_matcher_extend(matcher, base, text))
-                shared3.ignore_matcher_drop(matcher)
-                text_mod.jet_rt_string_drop(base)
-                text_mod.jet_rt_string_drop(text)
+                rt_text_store(wrapping(walk_slot(context, slot) + I64{16}), ignore_matcher_extend(matcher, base, text))
+                ignore_matcher_drop(matcher)
+                jet_rt_string_drop(base)
+                jet_rt_string_drop(text)
             }
         }
     }
-    alloc.jet_rt_free(path, path_length + I64{1}, I64{1})
-    alloc.jet_rt_free(scratch, I64{24}, I64{8})
+    jet_rt_free(path, path_length + I64{1}, I64{1})
+    jet_rt_free(scratch, I64{24}, I64{8})
     walk_leave(context)
     walk_out_error(failure, kind, code_tag, code, cause_tag, cause)
 }
 
 #Export(c) jet_walk8_ignored: fn(key_int: I64, slot_int: I64, relative: I64, directory: Bool) -> Bool {
-    key: shared3.saturated(key_int)
-    slot: shared3.saturated(slot_int)
+    key: int_saturated(key_int)
+    slot: int_saturated(slot_int)
     context: walk_enter(key)
     if (context == I64{0}) { return false }
     if !walk_live(context, slot) { return false }
-    matcher: shared3.rt_text_word(wrapping(walk_slot(context, slot) + I64{16}))
+    matcher: rt_text_word(wrapping(walk_slot(context, slot) + I64{16}))
     if (matcher == I64{0}) {
         walk_leave(context)
-        shared3.walk_panic(shared3.rt_static_text("inherited ignore matcher"))
+        walk_panic(rt_static_text("inherited ignore matcher"))
         return false
     }
-    result: shared3.ignore_matcher_ignored(matcher, relative, directory)
+    result: ignore_matcher_ignored(matcher, relative, directory)
     walk_leave(context)
     result
 }
 
 #Export(c) jet_walk8_inherit: fn(key_int: I64, child_int: I64, parent_int: I64) {
-    key: shared3.saturated(key_int)
-    child: shared3.saturated(child_int)
-    parent: shared3.saturated(parent_int)
+    key: int_saturated(key_int)
+    child: int_saturated(child_int)
+    parent: int_saturated(parent_int)
     context: walk_enter(key)
     if (context == I64{0}) {
         return
@@ -688,17 +691,17 @@ walk_read_file: fn(name: I64, output: I64) -> I64 {
     if (!walk_live(context, child) || !walk_live(context, parent)) {
         return
     }
-    inherited: shared3.ignore_matcher_retain(shared3.rt_text_word(wrapping(walk_slot(context, parent) + I64{16})))
+    inherited: ignore_matcher_retain(rt_text_word(wrapping(walk_slot(context, parent) + I64{16})))
     target: wrapping(walk_slot(context, child) + I64{16})
-    shared3.ignore_matcher_drop(shared3.rt_text_word(target))
-    shared3.rt_text_store(target, inherited)
+    ignore_matcher_drop(rt_text_word(target))
+    rt_text_store(target, inherited)
     walk_leave(context)
 }
 
 // std.fs.read_dir (opendir: O_RDONLY|O_DIRECTORY|O_CLOEXEC) into the slot.
 #Export(c) jet_walk8_read_dir: fn(key_int: I64, slot_int: I64, kind: I64, code_tag: I64, code: I64, cause_tag: I64, cause: I64) {
-    key: shared3.saturated(key_int)
-    slot: shared3.saturated(slot_int)
+    key: int_saturated(key_int)
+    slot: int_saturated(slot_int)
     context: walk_enter(key)
     if (context == I64{0}) {
         return
@@ -709,21 +712,21 @@ walk_read_file: fn(name: I64, output: I64) -> I64 {
     data_value: walk_slot_data(context, slot)
     data_len: walk_slot_length(context, slot)
     ^failure: WALK_NUL
-    if !shared3.walk_has_nul(data_value, data_len) {
-        resolved: shared3.fd_c_fs_path_bytes(data_value, data_len)
-        fd: shared3.host_sys_open(resolved, shared3.FILES_O_DIRECTORY_CLOEXEC, I64{0})
-        shared3.fd_c_fs_path_drop(resolved)
+    if !walk_has_nul(data_value, data_len) {
+        resolved: fd_c_fs_path_bytes(data_value, data_len)
+        fd: host_sys_open(resolved, FILES_O_DIRECTORY_CLOEXEC, I64{0})
+        fd_c_fs_path_drop(resolved)
         failure = if (fd < I64{0}) { fd } else { I64{0} }
         if (fd >= I64{0}) {
-            stream: alloc.jet_rt_alloc(WALK_STREAM_BYTES, I64{8})
-            shared3.rt_text_store(stream, fd)
-            shared3.rt_text_store(wrapping(stream + I64{8}), alloc.jet_rt_alloc(shared3.FILES_DIRENT_BYTES, I64{8}))
-            shared3.rt_text_store(wrapping(stream + I64{16}), I64{0})
-            shared3.rt_text_store(wrapping(stream + I64{24}), I64{0})
-            shared3.rt_text_store(wrapping(stream + I64{32}), I64{0})
+            stream: jet_rt_alloc(WALK_STREAM_BYTES, I64{8})
+            rt_text_store(stream, fd)
+            rt_text_store(wrapping(stream + I64{8}), jet_rt_alloc(FILES_DIRENT_BYTES, I64{8}))
+            rt_text_store(wrapping(stream + I64{16}), I64{0})
+            rt_text_store(wrapping(stream + I64{24}), I64{0})
+            rt_text_store(wrapping(stream + I64{32}), I64{0})
             target: wrapping(walk_slot(context, slot) + I64{24})
-            walk_stream_close(shared3.rt_text_word(target))
-            shared3.rt_text_store(target, stream)
+            walk_stream_close(rt_text_word(target))
+            rt_text_store(target, stream)
         }
     }
     walk_leave(context)
@@ -734,24 +737,24 @@ walk_read_file: fn(name: I64, output: I64) -> I64 {
 // error ends the stream after it is reported. Returns a dirent64 record,
 // 0 at end, or -errno.
 walk_stream_next: fn(stream: I64) -> I64 {
-    buffer: shared3.rt_text_word(wrapping(stream + I64{8}))
+    buffer: rt_text_word(wrapping(stream + I64{8}))
     loop {
-        position: shared3.rt_text_word(wrapping(stream + I64{24}))
-        if (position >= shared3.rt_text_word(wrapping(stream + I64{16}))) {
-            if (shared3.rt_text_word(wrapping(stream + I64{32})) != I64{0}) { return I64{0} }
-            count: shared3.host_sys_getdents64(shared3.rt_text_word(stream), buffer, shared3.FILES_DIRENT_BYTES)
+        position: rt_text_word(wrapping(stream + I64{24}))
+        if (position >= rt_text_word(wrapping(stream + I64{16}))) {
+            if (rt_text_word(wrapping(stream + I64{32})) != I64{0}) { return I64{0} }
+            count: host_sys_getdents64(rt_text_word(stream), buffer, FILES_DIRENT_BYTES)
             if (count <= I64{0}) {
-                shared3.rt_text_store(wrapping(stream + I64{32}), I64{1})
+                rt_text_store(wrapping(stream + I64{32}), I64{1})
                 if (count == I64{0} || count == I64{-2}) { return I64{0} }
                 return count
             }
-            shared3.rt_text_store(wrapping(stream + I64{16}), count)
-            shared3.rt_text_store(wrapping(stream + I64{24}), I64{0})
+            rt_text_store(wrapping(stream + I64{16}), count)
+            rt_text_store(wrapping(stream + I64{24}), I64{0})
             skip
         }
         record: wrapping(buffer + position)
-        shared3.rt_text_store(wrapping(stream + I64{24}), position + (shared3.rt_text_byte(wrapping(record + I64{16})) | (shared3.rt_text_byte(wrapping(record + I64{17})) << I64{8})))
-        if !shared3.files_dot_entry(wrapping(record + I64{19})) { return record }
+        rt_text_store(wrapping(stream + I64{24}), position + (rt_text_byte(wrapping(record + I64{16})) | (rt_text_byte(wrapping(record + I64{17})) << I64{8})))
+        if !files_dot_entry(wrapping(record + I64{19})) { return record }
     }
 }
 
@@ -762,8 +765,8 @@ walk_stream_next: fn(stream: I64) -> I64 {
 // slot, the one the walk reads it through; any other entry's child is 0,
 // which needs no release.
 #Export(c) jet_walk8_next: fn(key_int: I64, slot_int: I64, end: I64, child: I64, directory: I64, file: I64, path: I64, relative: I64, ignore_file: I64, kind: I64, code_tag: I64, code: I64, cause_tag: I64, cause: I64) {
-    key: shared3.saturated(key_int)
-    slot: shared3.saturated(slot_int)
+    key: int_saturated(key_int)
+    slot: int_saturated(slot_int)
     context: walk_enter(key)
     if (context == I64{0}) {
         return
@@ -772,60 +775,60 @@ walk_stream_next: fn(stream: I64) -> I64 {
         return
     }
     target: wrapping(walk_slot(context, slot) + I64{24})
-    stream: shared3.rt_text_word(target)
+    stream: rt_text_word(target)
     if (stream == I64{0}) {
         walk_leave(context)
-        shared3.walk_panic(shared3.rt_static_text("open walk directory"))
+        walk_panic(rt_static_text("open walk directory"))
         return
     }
     record: walk_stream_next(stream)
     if (record <= I64{0}) {
         if (record == I64{0}) {
             walk_stream_close(stream)
-            shared3.rt_text_store(target, I64{0})
+            rt_text_store(target, I64{0})
         }
         walk_leave(context)
         walk_out_flag(end, record == I64{0})
-        shared3.rt_text_store(child, int.jet_int_owned_from_i64(I64{0}))
+        rt_text_store(child, jet_int_owned_from_i64(I64{0}))
         walk_out_flag(directory, false)
         walk_out_flag(file, false)
-        shared3.rt_text_put_inline(path, I64{0}, I64{0})
-        shared3.rt_text_put_inline(relative, I64{0}, I64{0})
+        rt_text_put_inline(path, I64{0}, I64{0})
+        rt_text_put_inline(relative, I64{0}, I64{0})
         walk_out_flag(ignore_file, false)
         walk_out_error(record, kind, code_tag, code, cause_tag, cause)
         return
     }
     name: wrapping(record + I64{19})
-    name_length: shared3.files_c_len(name)
-    scratch: alloc.jet_rt_alloc(I64{8}, I64{8})
+    name_length: files_c_len(name)
+    scratch: jet_rt_alloc(I64{8}, I64{8})
     child_length: walk_join(walk_slot_data(context, slot), walk_slot_length(context, slot), name, name_length, scratch)
-    child_path: shared3.rt_text_word(scratch)
-    alloc.jet_rt_free(scratch, I64{8}, I64{8})
-    entry_type: shared3.rt_text_byte(wrapping(record + I64{18}))
+    child_path: rt_text_word(scratch)
+    jet_rt_free(scratch, I64{8}, I64{8})
+    entry_type: rt_text_byte(wrapping(record + I64{18}))
     ^mode: if {
         (entry_type == I64{4}) -> I64{16384}
         (entry_type == I64{8}) -> I64{32768}
         (entry_type == I64{1} || entry_type == I64{2} || entry_type == I64{6} || entry_type == I64{10} || entry_type == I64{12}) -> I64{0}
-        else -> shared3.files_lstat_c(child_path)
+        else -> files_lstat_c(child_path)
     }
     if (mode < I64{0}) { mode = I64{0} }
     bits: mode & I64{61440}
-    shown: shared3.rt_text_lossy(child_path, child_length)
-    rest: walk_relative(child_path, child_length, shared3.rt_text_word(wrapping(context + WALK_CONTEXT_ROOT)), shared3.rt_text_word(wrapping(context + WALK_CONTEXT_ROOT_LENGTH)))
+    shown: rt_text_lossy(child_path, child_length)
+    rest: walk_relative(child_path, child_length, rt_text_word(wrapping(context + WALK_CONTEXT_ROOT)), rt_text_word(wrapping(context + WALK_CONTEXT_ROOT_LENGTH)))
     ignore: wrapping(context + WALK_CONTEXT_IGNORE)
-    matches_ignore: shared3.rt_text_len(ignore) != I64{0} && shared3.rt_text_len(ignore) == name_length && shared3.rt_text_equal_bytes(shared3.rt_text_data(ignore), name, name_length)
+    matches_ignore: rt_text_len(ignore) != I64{0} && rt_text_len(ignore) == name_length && rt_text_equal_bytes(rt_text_data(ignore), name, name_length)
     directory_entry: bits == I64{16384}
     ^index: I64{0}
     if directory_entry { index = walk_slot_push(context, child_path, child_length) } else {
-        alloc.jet_rt_free(child_path, child_length + I64{1}, I64{1})
+        jet_rt_free(child_path, child_length + I64{1}, I64{1})
     }
     walk_leave(context)
     walk_out_flag(end, false)
-    shared3.rt_text_store(child, int.jet_int_owned_from_i64(index))
+    rt_text_store(child, jet_int_owned_from_i64(index))
     walk_out_flag(directory, directory_entry)
     walk_out_flag(file, bits == I64{32768})
-    shared3.rt_text_settle(path, shown)
-    shared3.rt_text_settle(relative, rest)
+    rt_text_settle(path, shown)
+    rt_text_settle(relative, rest)
     walk_out_flag(ignore_file, matches_ignore)
     walk_out_error(I64{0}, kind, code_tag, code, cause_tag, cause)
 }
@@ -835,21 +838,21 @@ walk_stream_next: fn(stream: I64) -> I64 {
 // validates as ".".
 path_walk_valid: fn(data_value: I64, length: I64) -> Bool {
     if (length == I64{0}) {
-        dot: alloc.jet_rt_alloc(I64{2}, I64{1})
-        shared3.rt_text_put(dot, I64{46})
-        shared3.rt_text_put(wrapping(dot + I64{1}), I64{0})
+        dot: jet_rt_alloc(I64{2}, I64{1})
+        rt_text_put(dot, I64{46})
+        rt_text_put(wrapping(dot + I64{1}), I64{0})
         valid: path_walk_valid(dot, I64{1})
-        alloc.jet_rt_free(dot, I64{2}, I64{1})
+        jet_rt_free(dot, I64{2}, I64{1})
         return valid
     }
-    if shared3.walk_has_nul(data_value, length) { return false }
+    if walk_has_nul(data_value, length) { return false }
     ^mode: I64{0}
     ^cut: length
     loop cut >= (I64{0}) {
         if (cut > I64{0}) {
             prefix: walk_bytes_new(data_value, cut)
-            current: shared3.files_lstat_c(prefix)
-            alloc.jet_rt_free(prefix, cut + I64{1}, I64{1})
+            current: files_lstat_c(prefix)
+            jet_rt_free(prefix, cut + I64{1}, I64{1})
             if (current < I64{0} || current & I64{61440} == I64{40960}) { return false }
             if (cut == length) { mode = current }
         }
@@ -861,45 +864,45 @@ path_walk_valid: fn(data_value: I64, length: I64) -> Bool {
 // Adds the canonical bytes (owned, length+1) to the byte-ordered visited
 // set; false, freeing them, when the directory was already walked.
 path_walk_visit: fn(seen: I64, sizes: I64, bytes: I64, length: I64) -> Bool {
-    count: shared3.rt_text_word(wrapping(seen + I64{8}))
+    count: rt_text_word(wrapping(seen + I64{8}))
     ^low: I64{0}
     ^high: count
     loop low < high {
         middle: (low + high) / I64{2}
-        order: walk_bytes_compare(shared3.rt_text_word(wrapping(shared3.rt_text_word(seen) + middle * I64{8})), shared3.rt_text_word(wrapping(shared3.rt_text_word(sizes) + middle * I64{8})), bytes, length)
+        order: walk_bytes_compare(rt_text_word(wrapping(rt_text_word(seen) + middle * I64{8})), rt_text_word(wrapping(rt_text_word(sizes) + middle * I64{8})), bytes, length)
         if (order == I64{0}) {
-            alloc.jet_rt_free(bytes, length + I64{1}, I64{1})
+            jet_rt_free(bytes, length + I64{1}, I64{1})
             return false
         }
         if (order < I64{0}) { low = middle + I64{1} } else { high = middle }
     }
-    shared3.files_words_push(seen, bytes)
-    shared3.files_words_push(sizes, length)
+    files_words_push(seen, bytes)
+    files_words_push(sizes, length)
     ^at: count
     loop at > low {
-        shared3.rt_text_store(wrapping(shared3.rt_text_word(seen) + at * I64{8}), shared3.rt_text_word(wrapping(shared3.rt_text_word(seen) + (at - I64{1}) * I64{8})))
-        shared3.rt_text_store(wrapping(shared3.rt_text_word(sizes) + at * I64{8}), shared3.rt_text_word(wrapping(shared3.rt_text_word(sizes) + (at - I64{1}) * I64{8})))
+        rt_text_store(wrapping(rt_text_word(seen) + at * I64{8}), rt_text_word(wrapping(rt_text_word(seen) + (at - I64{1}) * I64{8})))
+        rt_text_store(wrapping(rt_text_word(sizes) + at * I64{8}), rt_text_word(wrapping(rt_text_word(sizes) + (at - I64{1}) * I64{8})))
         at -= I64{1}
     }
-    shared3.rt_text_store(wrapping(shared3.rt_text_word(seen) + low * I64{8}), bytes)
-    shared3.rt_text_store(wrapping(shared3.rt_text_word(sizes) + low * I64{8}), length)
+    rt_text_store(wrapping(rt_text_word(seen) + low * I64{8}), bytes)
+    rt_text_store(wrapping(rt_text_word(sizes) + low * I64{8}), length)
     true
 }
 
 // The canonical (realpath) bytes of a terminated path as an exact owned
 // copy (length+1) with its length in `size`, or 0 when it does not resolve.
 path_walk_canonical: fn(data_value: I64, size: I64) -> I64 {
-    scratch: alloc.jet_rt_alloc(I64{48}, I64{8})
-    resolved: host_spawn.jet_process_path_canonicalize_raw(data_value, scratch, wrapping(scratch + I64{8}), wrapping(scratch + I64{16}))
+    scratch: jet_rt_alloc(I64{48}, I64{8})
+    resolved: jet_process_path_canonicalize_raw(data_value, scratch, wrapping(scratch + I64{8}), wrapping(scratch + I64{16}))
     if (resolved == I64{0}) {
-        alloc.jet_rt_free(scratch, I64{48}, I64{8})
+        jet_rt_free(scratch, I64{48}, I64{8})
         return I64{0}
     }
-    length: shared3.rt_text_word(scratch)
+    length: rt_text_word(scratch)
     result: walk_bytes_new(resolved, length)
-    alloc.jet_rt_free(resolved, shared3.rt_text_word(wrapping(scratch + I64{8})), I64{1})
-    alloc.jet_rt_free(scratch, I64{48}, I64{8})
-    shared3.rt_text_store(size, length)
+    jet_rt_free(resolved, rt_text_word(wrapping(scratch + I64{8})), I64{1})
+    jet_rt_free(scratch, I64{48}, I64{8})
+    rt_text_store(size, length)
     result
 }
 
@@ -910,92 +913,79 @@ path_walk_canonical: fn(data_value: I64, size: I64) -> I64 {
 // path_walk_valid walks nothing. Each entry is the lossy rendering of
 // PathBuf.join(directory, name).
 #Export(c) jet_path_walk: fn(path: I64, output: I64) -> I64 {
-    results: shared3.files_words_new()
-    root: alloc.jet_rt_alloc(shared3.RT_TEXT_VALUE_BYTES, I64{8})
-    shared3.path_handle_render(root, path)
-    root_length: shared3.rt_text_len(root)
-    if !path_walk_valid(shared3.rt_text_data(root), root_length) {
-        text_mod.jet_rt_string_drop(root)
-        alloc.jet_rt_free(root, shared3.RT_TEXT_VALUE_BYTES, I64{8})
-        return shared3.files_words_take(results, output)
+    results: files_words_new()
+    root: jet_rt_alloc(RT_TEXT_VALUE_BYTES, I64{8})
+    path_handle_render(root, path)
+    root_length: rt_text_len(root)
+    if !path_walk_valid(rt_text_data(root), root_length) {
+        jet_rt_string_drop(root)
+        jet_rt_free(root, RT_TEXT_VALUE_BYTES, I64{8})
+        return files_words_take(results, output)
     }
-    stack: shared3.files_words_new()
-    stack_sizes: shared3.files_words_new()
-    shared3.files_words_push(stack, walk_bytes_new(shared3.rt_text_data(root), root_length))
-    shared3.files_words_push(stack_sizes, root_length)
-    text_mod.jet_rt_string_drop(root)
-    alloc.jet_rt_free(root, shared3.RT_TEXT_VALUE_BYTES, I64{8})
-    seen: shared3.files_words_new()
-    seen_sizes: shared3.files_words_new()
-    size: alloc.jet_rt_alloc(I64{8}, I64{8})
-    buffer: alloc.jet_rt_alloc(shared3.FILES_DIRENT_BYTES, I64{8})
-    loop shared3.rt_text_word(wrapping(stack + I64{8})) > (I64{0}) {
-        top: shared3.rt_text_word(wrapping(stack + I64{8})) - I64{1}
-        directory: shared3.rt_text_word(wrapping(shared3.rt_text_word(stack) + top * I64{8}))
-        directory_length: shared3.rt_text_word(wrapping(shared3.rt_text_word(stack_sizes) + top * I64{8}))
-        shared3.rt_text_store(wrapping(stack + I64{8}), top)
-        shared3.rt_text_store(wrapping(stack_sizes + I64{8}), top)
+    stack: files_words_new()
+    stack_sizes: files_words_new()
+    files_words_push(stack, walk_bytes_new(rt_text_data(root), root_length))
+    files_words_push(stack_sizes, root_length)
+    jet_rt_string_drop(root)
+    jet_rt_free(root, RT_TEXT_VALUE_BYTES, I64{8})
+    seen: files_words_new()
+    seen_sizes: files_words_new()
+    size: jet_rt_alloc(I64{8}, I64{8})
+    buffer: jet_rt_alloc(FILES_DIRENT_BYTES, I64{8})
+    loop rt_text_word(wrapping(stack + I64{8})) > (I64{0}) {
+        top: rt_text_word(wrapping(stack + I64{8})) - I64{1}
+        directory: rt_text_word(wrapping(rt_text_word(stack) + top * I64{8}))
+        directory_length: rt_text_word(wrapping(rt_text_word(stack_sizes) + top * I64{8}))
+        rt_text_store(wrapping(stack + I64{8}), top)
+        rt_text_store(wrapping(stack_sizes + I64{8}), top)
         ^fd: I64{-1}
         if path_walk_valid(directory, directory_length) {
-            resolved: shared3.fd_c_fs_path_bytes(directory, directory_length)
+            resolved: fd_c_fs_path_bytes(directory, directory_length)
             canonical: path_walk_canonical(resolved, size)
-            if (canonical != I64{0} && path_walk_visit(seen, seen_sizes, canonical, shared3.rt_text_word(size))) {
-                fd = shared3.host_sys_open(resolved, shared3.FILES_O_DIRECTORY_CLOEXEC, I64{0})
+            if (canonical != I64{0} && path_walk_visit(seen, seen_sizes, canonical, rt_text_word(size))) {
+                fd = host_sys_open(resolved, FILES_O_DIRECTORY_CLOEXEC, I64{0})
             }
-            shared3.fd_c_fs_path_drop(resolved)
+            fd_c_fs_path_drop(resolved)
         }
         loop fd >= (I64{0}) {
-            count: shared3.host_sys_getdents64(fd, buffer, shared3.FILES_DIRENT_BYTES)
+            count: host_sys_getdents64(fd, buffer, FILES_DIRENT_BYTES)
             if (count <= I64{0}) { break }
             ^at: I64{0}
             loop at < count {
                 record: wrapping(buffer + at)
-                at += shared3.rt_text_byte(wrapping(record + I64{16})) | (shared3.rt_text_byte(wrapping(record + I64{17})) << I64{8})
+                at += rt_text_byte(wrapping(record + I64{16})) | (rt_text_byte(wrapping(record + I64{17})) << I64{8})
                 name: wrapping(record + I64{19})
-                if shared3.files_dot_entry(name) { skip }
-                child_length: walk_join(directory, directory_length, name, shared3.files_c_len(name), size)
-                child: shared3.rt_text_word(size)
-                shown: shared3.rt_text_lossy(child, child_length)
-                shared3.files_words_push(results, shared3.path_route_from_text(shown))
-                text_mod.jet_rt_string_drop(shown)
-                entry_type: shared3.rt_text_byte(wrapping(record + I64{18}))
+                if files_dot_entry(name) { skip }
+                child_length: walk_join(directory, directory_length, name, files_c_len(name), size)
+                child: rt_text_word(size)
+                shown: rt_text_lossy(child, child_length)
+                files_words_push(results, path_route_from_text(shown))
+                jet_rt_string_drop(shown)
+                entry_type: rt_text_byte(wrapping(record + I64{18}))
                 ^is_directory: entry_type == I64{4}
                 if (entry_type == I64{0}) {
-                    mode: shared3.files_lstat_c(child)
+                    mode: files_lstat_c(child)
                     is_directory = mode >= I64{0} && mode & I64{61440} == I64{16384}
                 }
                 if is_directory {
-                    shared3.files_words_push(stack, child)
-                    shared3.files_words_push(stack_sizes, child_length)
-                } else { alloc.jet_rt_free(child, child_length + I64{1}, I64{1}) }
+                    files_words_push(stack, child)
+                    files_words_push(stack_sizes, child_length)
+                } else { jet_rt_free(child, child_length + I64{1}, I64{1}) }
             }
         }
-        if (fd >= I64{0}) { ^_: shared3.host_sys_close(fd) }
-        alloc.jet_rt_free(directory, directory_length + I64{1}, I64{1})
+        if (fd >= I64{0}) { ^_: host_sys_close(fd) }
+        jet_rt_free(directory, directory_length + I64{1}, I64{1})
     }
     ^at: I64{0}
-    loop at < shared3.rt_text_word(wrapping(seen + I64{8})) {
-        alloc.jet_rt_free(shared3.rt_text_word(wrapping(shared3.rt_text_word(seen) + at * I64{8})), shared3.rt_text_word(wrapping(shared3.rt_text_word(seen_sizes) + at * I64{8})) + I64{1}, I64{1})
+    loop at < rt_text_word(wrapping(seen + I64{8})) {
+        jet_rt_free(rt_text_word(wrapping(rt_text_word(seen) + at * I64{8})), rt_text_word(wrapping(rt_text_word(seen_sizes) + at * I64{8})) + I64{1}, I64{1})
         at += I64{1}
     }
-    shared3.files_words_free(seen)
-    shared3.files_words_free(seen_sizes)
-    shared3.files_words_free(stack)
-    shared3.files_words_free(stack_sizes)
-    alloc.jet_rt_free(buffer, shared3.FILES_DIRENT_BYTES, I64{8})
-    alloc.jet_rt_free(size, I64{8}, I64{8})
-    shared3.files_words_take(results, output)
-}
-
-shared3: module {
-walk_panic: fn(message: I64) { trap.jet_rt_panic_message(rt_text_data(message), rt_text_len(message)) }
-
-walk_has_nul: fn(data_value: I64, length: I64) -> Bool {
-    ^at: I64{0}
-    loop at < length {
-        if (rt_text_byte(wrapping(data_value + at)) == I64{0}) { return true }
-        at += I64{1}
-    }
-    false
-}
+    files_words_free(seen)
+    files_words_free(seen_sizes)
+    files_words_free(stack)
+    files_words_free(stack_sizes)
+    jet_rt_free(buffer, FILES_DIRENT_BYTES, I64{8})
+    jet_rt_free(size, I64{8}, I64{8})
+    files_words_take(results, output)
 }

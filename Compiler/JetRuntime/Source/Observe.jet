@@ -1,167 +1,263 @@
-use alloc
+// Native task/channel registry. It records only identities and wait/resource
+// facts, never a task payload, channel element or environment. Root176:
+// mutex0/next-task8/next-channel16/tasks24/task-count32/channels40/
+// workers48/queued56/exit-reported64/writer72/event-sequence80/events88/
+// event-tail96/event-count104/values112/value-count120/task-table128/
+// game-sequence136/games144/game-tail152/game-count160 (Game.jet's relay)/
+// event-next-id168 (ObserveLive.jet observe_event_id).
+// Task120: next0/id8/parent16/site24/label32/state40/wait48/deadline-present56/
+// deadline64/canceled72/control80/previous88/open-spans96/arena-allocations104/
+// fiber112. `jet debug` reads the registry from the stopped program, through
+// observe_root's data symbol (JetIR BuildLibrary.jet ir_build_library), and a
+// parked task's stack from its fiber's saved one (JetDebug Native.jet
+// native_task_registers).
+// Channel64: next0/id8/depth16/bounded24/capacity32/send40/recv48/closed56.
+^observe_root: I64{0}
 
-#[Export(c), Startup(4, if_linked: [shared3.root7, shared3.task_key])]
+^observe_task_key: I64{0}
+
+// The live snapshot's channel section (ObserveLive.jet), installed by the
+// first channel.
+^observe_channels_code: I64{0}
+
+#[Export(c), Startup(4, if_linked: [observe_root, observe_task_key])]
 priv jet_rt_observe_init: fn() {
-    if (shared3.root7 != I64{0}) {
+    if (observe_root != I64{0}) {
         return
     }
-    root: alloc.jet_rt_alloc(I64{176}, I64{8})
-    shared3.root7 = root
-    shared3.zero3(shared3.root7, I64{176})
-    shared3.sync_store(wrapping(shared3.root7 + I64{8}), I64{2})
-    shared3.sync_store(wrapping(shared3.root7 + I64{16}), I64{1})
-    shared3.sync_store(wrapping(shared3.root7 + I64{80}), I64{1})
-    shared3.sync_store(wrapping(shared3.root7 + I64{168}), I64{1})
-    shared3.task_key = shared3.via_jet_rt_tls_key_new(I64{0})
+    root: jet_rt_alloc(I64{176}, I64{8})
+    observe_root = root
+    thread_zero(observe_root, I64{176})
+    sync_store(wrapping(observe_root + I64{8}), I64{2})
+    sync_store(wrapping(observe_root + I64{16}), I64{1})
+    sync_store(wrapping(observe_root + I64{80}), I64{1})
+    sync_store(wrapping(observe_root + I64{168}), I64{1})
+    observe_task_key = jet_rt_tls_key_new(I64{0})
+}
+
+observe_current_task: fn() -> I64 {
+    current: jet_rt_tls_get(observe_task_key)
+    if (current == I64{0}) { I64{1} } else { current }
 }
 
 // The most tasks the registry holds; a task registered past it is not
 // observed (its id is 0).
-TASK_CAP: I64{4096}
+OBSERVE_TASK_CAP: I64{4096}
+
+OBSERVE_TASK_BYTES: I64{120}
+
+// The log spans the task has open (RouteALog.jet jet_ring_log_enter and
+// jet_ring_log_close) and the arena allocations it has made (MemStorage.jet
+// storage_arena_alloc): the existing producers' facts, kept per task.
+OBSERVE_TASK_SPANS: I64{96}
+
+OBSERVE_TASK_ALLOCATIONS: I64{104}
 
 // The task table maps an id to its node in O(1) under the registry mutex:
 // open addressing with linear probing over twice the cap's slots, so it is
 // never more than half full. Allocated by the first registration and kept
 // for the process.
-TASK_SLOTS: I64{8192}
+OBSERVE_TASK_SLOTS: I64{8192}
 
-task_slot: fn(table: I64, at: I64) -> I64 { wrapping(table + at * I64{8}) }
+observe_task_slot: fn(table: I64, at: I64) -> I64 { wrapping(table + at * I64{8}) }
 
-task_next_slot: fn(at: I64) -> I64 { (at + I64{1}) & TASK_SLOTS - I64{1} }
+observe_task_next_slot: fn(at: I64) -> I64 { (at + I64{1}) & OBSERVE_TASK_SLOTS - I64{1} }
 
-task_home: fn(id: I64) -> I64 { id & TASK_SLOTS - I64{1} }
+observe_task_home: fn(id: I64) -> I64 { id & OBSERVE_TASK_SLOTS - I64{1} }
 
-task_insert: fn(table: I64, node: I64) {
-    ^at: task_home(shared3.sync_load(wrapping(node + I64{8})))
-    loop shared3.sync_load(task_slot(table, at)) != (I64{0}) { at = task_next_slot(at) }
-    shared3.sync_store(task_slot(table, at), node)
-}
-
-// Removes a present node and shifts later entries of its probe run back
-// into the hole, so every remaining id stays reachable from its home slot.
-task_erase: fn(table: I64, node: I64) {
-    ^hole: task_home(shared3.sync_load(wrapping(node + I64{8})))
-    loop shared3.sync_load(task_slot(table, hole)) != node { hole = task_next_slot(hole) }
-    ^next: task_next_slot(hole)
-    ^entry: shared3.sync_load(task_slot(table, next))
-    loop entry != (I64{0}) {
-        home: task_home(shared3.sync_load(wrapping(entry + I64{8})))
-        // An entry whose home lies cyclically in (hole, next] must stay.
-        stays: if (hole <= next) { (home > hole && home <= next) } else { (home > hole || home <= next) }
-        if !stays {
-            shared3.sync_store(task_slot(table, hole), entry)
-            hole = next
-        }
-        next = task_next_slot(next)
-        entry = shared3.sync_load(task_slot(table, next))
-    }
-    shared3.sync_store(task_slot(table, hole), I64{0})
-}
-
-channel_find: fn(id: I64) -> I64 {
-    ^node: shared3.sync_load(wrapping(shared3.root7 + I64{40}))
+observe_task_find: fn(id: I64) -> I64 {
+    table: sync_load(wrapping(observe_root + I64{128}))
+    if (table == I64{0}) { return I64{0} }
+    ^at: observe_task_home(id)
+    ^node: sync_load(observe_task_slot(table, at))
     loop node != (I64{0}) {
-        if (shared3.sync_load(wrapping(node + I64{8})) == id) { return node }
-        node = shared3.sync_load(node)
+        if (sync_load(wrapping(node + I64{8})) == id) { return node }
+        at = observe_task_next_slot(at)
+        node = sync_load(observe_task_slot(table, at))
     }
     I64{0}
 }
 
+observe_task_insert: fn(table: I64, node: I64) {
+    ^at: observe_task_home(sync_load(wrapping(node + I64{8})))
+    loop sync_load(observe_task_slot(table, at)) != (I64{0}) { at = observe_task_next_slot(at) }
+    sync_store(observe_task_slot(table, at), node)
+}
+
+// Removes a present node and shifts later entries of its probe run back
+// into the hole, so every remaining id stays reachable from its home slot.
+observe_task_erase: fn(table: I64, node: I64) {
+    ^hole: observe_task_home(sync_load(wrapping(node + I64{8})))
+    loop sync_load(observe_task_slot(table, hole)) != node { hole = observe_task_next_slot(hole) }
+    ^next: observe_task_next_slot(hole)
+    ^entry: sync_load(observe_task_slot(table, next))
+    loop entry != (I64{0}) {
+        home: observe_task_home(sync_load(wrapping(entry + I64{8})))
+        // An entry whose home lies cyclically in (hole, next] must stay.
+        stays: if (hole <= next) { (home > hole && home <= next) } else { (home > hole || home <= next) }
+        if !stays {
+            sync_store(observe_task_slot(table, hole), entry)
+            hole = next
+        }
+        next = observe_task_next_slot(next)
+        entry = sync_load(observe_task_slot(table, next))
+    }
+    sync_store(observe_task_slot(table, hole), I64{0})
+}
+
+// Links a filled node at the head of the task list and into the table,
+// with the registry mutex held.
+observe_task_link: fn(node: I64) {
+    ^table: sync_load(wrapping(observe_root + I64{128}))
+    if (table == I64{0}) {
+        table = jet_rt_alloc(OBSERVE_TASK_SLOTS * I64{8}, I64{8})
+        thread_zero(table, OBSERVE_TASK_SLOTS * I64{8})
+        sync_store(wrapping(observe_root + I64{128}), table)
+    }
+    head: sync_load(wrapping(observe_root + I64{24}))
+    sync_store(node, head)
+    if (head != I64{0}) { sync_store(wrapping(head + I64{88}), node) }
+    sync_store(wrapping(observe_root + I64{24}), node)
+    observe_task_insert(table, node)
+    ^_: sync_add(wrapping(observe_root + I64{32}), I64{1})
+}
+
+observe_channel_find: fn(id: I64) -> I64 {
+    ^node: sync_load(wrapping(observe_root + I64{40}))
+    loop node != (I64{0}) {
+        if (sync_load(wrapping(node + I64{8})) == id) { return node }
+        node = sync_load(node)
+    }
+    I64{0}
+}
+
+observe_decimal_unsigned: fn(builder: I64, word: I64) {
+    ^quotient: I64{0}
+    ^remainder: I64{0}
+    if (word < I64{0}) {
+        low: word & I64{9223372036854775807}
+        quotient = low /% I64{10} + I64{922337203685477580}
+        remainder = low % I64{10} + I64{8}
+        if (remainder >= I64{10}) {
+            quotient += I64{1}
+            remainder -= I64{10}
+        }
+    } else {
+        quotient = word /% I64{10}
+        remainder = word % I64{10}
+    }
+    if (quotient != I64{0}) { observe_decimal_unsigned(builder, quotient) }
+    rt_text_push_scalar(builder, I64{48} + remainder)
+}
+
 // The first 160 scalars, including multibyte scalars, not a byte truncation.
-bounded2: fn(value: I64) -> I64 {
+observe_bounded: fn(value: I64) -> I64 {
     if (value == I64{0}) { return I64{0} }
-    data_value: shared3.rt_text_data(value)
-    length: shared3.rt_text_len(value)
+    data_value: rt_text_data(value)
+    length: rt_text_len(value)
     ^at: I64{0}
     ^scalars: I64{0}
     loop at < length && scalars < (I64{160}) {
-        at += shared3.rt_text_width(wrapping(data_value + at))
+        at += rt_text_width(wrapping(data_value + at))
         scalars += I64{1}
     }
-    shared3.rt_text_copy(data_value, at)
+    rt_text_copy(data_value, at)
 }
 
-nonblank: fn(value: I64) -> Bool {
+observe_nonblank: fn(value: I64) -> Bool {
     if (value == I64{0}) { return false }
-    data_value: shared3.rt_text_data(value)
-    length: shared3.rt_text_len(value)
+    data_value: rt_text_data(value)
+    length: rt_text_len(value)
     ^at: I64{0}
     loop at < length {
-        if !shared3.unicode_is_white_space(shared3.rt_text_decode(wrapping(data_value + at))) { return true }
-        at += shared3.rt_text_width(wrapping(data_value + at))
+        if !unicode_is_white_space(rt_text_decode(wrapping(data_value + at))) { return true }
+        at += rt_text_width(wrapping(data_value + at))
     }
     false
 }
 
 // Observe's existing escape contract: quote/slash escaped, all Unicode Cc
 // controls replaced by space, and at most 160 input scalars are rendered.
-escape2: fn(builder: I64, value: I64) {
+observe_escape: fn(builder: I64, value: I64) {
     if (value == I64{0}) {
         return
     }
-    data_value: shared3.rt_text_data(value)
-    length: shared3.rt_text_len(value)
+    data_value: rt_text_data(value)
+    length: rt_text_len(value)
     ^at: I64{0}
     ^scalars: I64{0}
     loop at < length && scalars < (I64{160}) {
-        cp: shared3.rt_text_decode(wrapping(data_value + at))
+        cp: rt_text_decode(wrapping(data_value + at))
         if {
             (cp == I64{34} || cp == I64{92}) -> {
-                shared3.rt_text_push_scalar(builder, I64{92})
-                shared3.rt_text_push_scalar(builder, cp)
+                rt_text_push_scalar(builder, I64{92})
+                rt_text_push_scalar(builder, cp)
             }
             (cp < I64{32} || (cp >= I64{127} && cp <= I64{159})) -> {
-                shared3.rt_text_push_scalar(builder, I64{32})
+                rt_text_push_scalar(builder, I64{32})
             }
-            else -> shared3.rt_text_push_scalar(builder, cp)
+            else -> rt_text_push_scalar(builder, cp)
         }
-        at += shared3.rt_text_width(wrapping(data_value + at))
+        at += rt_text_width(wrapping(data_value + at))
         scalars += I64{1}
     }
 }
 
-task_node_drop: fn(node: I64) {
-    label: shared3.sync_load(wrapping(node + I64{32}))
-    wait: shared3.sync_load(wrapping(node + I64{48}))
-    if (label != I64{0}) { shared3.via_jet_rt_string_drop(label) }
-    if (wait != I64{0}) { shared3.via_jet_rt_string_drop(wait) }
-    shared3.control_drop(shared3.sync_load(wrapping(node + I64{80})))
-    alloc.jet_rt_free(node, shared3.TASK_BYTES, I64{8})
+observe_task_node_drop: fn(node: I64) {
+    label: sync_load(wrapping(node + I64{32}))
+    wait: sync_load(wrapping(node + I64{48}))
+    if (label != I64{0}) { jet_rt_string_drop(label) }
+    if (wait != I64{0}) { jet_rt_string_drop(wait) }
+    scheduler_control_drop(sync_load(wrapping(node + I64{80})))
+    jet_rt_free(node, OBSERVE_TASK_BYTES, I64{8})
+}
+
+// The observe writer's last publication as a process exit step (Main.jet
+// main_observe_exit_code): only a program with an observed task or an
+// observe writer has anything to publish.
+observe_exit_install: fn() {
+    if (main_observe_exit_code == I64{0}) { main_observe_exit_install(rt_observe_exit_address()) }
 }
 
 rt_observe_exit_address: fn() -> I64 {
-    loop { shared3.via_jet_rt_unreachable(I64{0}, I64{0}) }
+    loop { jet_rt_unreachable(I64{0}, I64{0}) }
 }
 
+// 1 once a task registered. Its storage is a guard of the observation start
+// (ObserveLive.jet jet_rt_observe_start_init), which reads it: a program that
+// registers tasks links the start, one that never does links no writer for
+// them.
+^observe_task_linked: I64{0}
+
 #Export(c) jet_rt_observe_task_register: fn(control: I64, site: I64, label: I64) -> I64 {
-    #Raw("an idempotent flag: every writer stores the same 1") { shared3.task_linked = I64{1} }
-    shared3.exit_install()
-    parent: shared3.current_task()
-    id: shared3.sync_add(wrapping(shared3.root7 + I64{8}), I64{1})
-    shared3.mutex_lock(shared3.root7)
-    if (shared3.sync_load(wrapping(shared3.root7 + I64{32})) >= TASK_CAP) {
-        shared3.mutex_unlock(shared3.root7)
+    #Raw("an idempotent flag: every writer stores the same 1") { observe_task_linked = I64{1} }
+    observe_exit_install()
+    parent: observe_current_task()
+    id: sync_add(wrapping(observe_root + I64{8}), I64{1})
+    sync_mutex_lock(observe_root)
+    if (sync_load(wrapping(observe_root + I64{32})) >= OBSERVE_TASK_CAP) {
+        sync_mutex_unlock(observe_root)
         return I64{0}
     }
     // The label, the row and the table are the observation's own blocks.
-    shared3.check_own_enter()
+    alloc_check_own_enter()
     ^text: I64{0}
-    if nonblank(label) { text = bounded2(label) } else {
-        text = shared3.via_jet_rt_string_builder_new()
-        shared3.observe_msg_task_label(text)
-        shared3.decimal_unsigned(text, site)
+    if observe_nonblank(label) { text = observe_bounded(label) } else {
+        text = jet_rt_string_builder_new()
+        observe_msg_task_label(text)
+        observe_decimal_unsigned(text, site)
     }
-    node: alloc.jet_rt_alloc(shared3.TASK_BYTES, I64{8})
-    shared3.zero3(node, shared3.TASK_BYTES)
-    shared3.control_retain(control)
-    shared3.sync_store(wrapping(node + I64{8}), id)
-    shared3.sync_store(wrapping(node + I64{16}), parent)
-    shared3.sync_store(wrapping(node + I64{24}), site)
-    shared3.sync_store(wrapping(node + I64{32}), text)
-    shared3.sync_store(wrapping(node + I64{80}), control)
-    shared3.task_link(node)
-    shared3.check_own_leave()
-    shared3.mutex_unlock(shared3.root7)
+    node: jet_rt_alloc(OBSERVE_TASK_BYTES, I64{8})
+    thread_zero(node, OBSERVE_TASK_BYTES)
+    scheduler_control_retain(control)
+    sync_store(wrapping(node + I64{8}), id)
+    sync_store(wrapping(node + I64{16}), parent)
+    sync_store(wrapping(node + I64{24}), site)
+    sync_store(wrapping(node + I64{32}), text)
+    sync_store(wrapping(node + I64{80}), control)
+    observe_task_link(node)
+    alloc_check_own_leave()
+    sync_mutex_unlock(observe_root)
     id
 }
 
@@ -169,106 +265,152 @@ rt_observe_exit_address: fn() -> I64 {
     if (id == I64{0}) {
         return
     }
-    shared3.via_jet_rt_tls_set(shared3.task_key, id)
-    shared3.mutex_lock(shared3.root7)
-    node: shared3.task_find(id)
+    jet_rt_tls_set(observe_task_key, id)
+    sync_mutex_lock(observe_root)
+    node: observe_task_find(id)
     // The fiber the task entered on (0: none), which runs it to its end.
     if (node != I64{0}) {
-        shared3.sync_store(wrapping(node + I64{40}), I64{1})
-        shared3.sync_store(wrapping(node + I64{112}), shared3.current3())
+        sync_store(wrapping(node + I64{40}), I64{1})
+        sync_store(wrapping(node + I64{112}), fiber_current())
     }
-    shared3.mutex_unlock(shared3.root7)
+    sync_mutex_unlock(observe_root)
 }
 
 #Export(c) jet_rt_observe_task_finish: fn(id: I64) {
     if (id == I64{0}) {
         return
     }
-    shared3.mutex_lock(shared3.root7)
-    node: shared3.task_find(id)
+    sync_mutex_lock(observe_root)
+    node: observe_task_find(id)
     if (node == I64{0}) {
-        shared3.mutex_unlock(shared3.root7)
+        sync_mutex_unlock(observe_root)
         return
     }
-    next: shared3.sync_load(node)
-    previous: shared3.sync_load(wrapping(node + I64{88}))
-    if (previous == I64{0}) { shared3.sync_store(wrapping(shared3.root7 + I64{24}), next) } else {
-        shared3.sync_store(previous, next)
+    next: sync_load(node)
+    previous: sync_load(wrapping(node + I64{88}))
+    if (previous == I64{0}) { sync_store(wrapping(observe_root + I64{24}), next) } else {
+        sync_store(previous, next)
     }
-    if (next != I64{0}) { shared3.sync_store(wrapping(next + I64{88}), previous) }
-    task_erase(shared3.sync_load(wrapping(shared3.root7 + I64{128})), node)
-    ^_: shared3.sync_add(wrapping(shared3.root7 + I64{32}), I64{-1})
-    shared3.mutex_unlock(shared3.root7)
+    if (next != I64{0}) { sync_store(wrapping(next + I64{88}), previous) }
+    observe_task_erase(sync_load(wrapping(observe_root + I64{128})), node)
+    ^_: sync_add(wrapping(observe_root + I64{32}), I64{-1})
+    sync_mutex_unlock(observe_root)
     // Final control cleanup can reenter the registry; never drop it while
     // the registry mutex is held.
-    task_node_drop(node)
+    observe_task_node_drop(node)
 }
 
 #Export(c) jet_rt_observe_task_control: fn(id: I64, state: I64, canceled: I64) {
-    shared3.mutex_lock(shared3.root7)
-    node: shared3.task_find(id)
+    sync_mutex_lock(observe_root)
+    node: observe_task_find(id)
     if (node != I64{0}) {
-        if (state == I64{1} || state == I64{3}) { shared3.sync_store(wrapping(node + I64{40}), state) }
+        if (state == I64{1} || state == I64{3}) { sync_store(wrapping(node + I64{40}), state) }
         if (canceled >= I64{0}) {
-            shared3.sync_store(wrapping(node + I64{72}), if (canceled != I64{0}) { I64{1} } else { I64{0} })
+            sync_store(wrapping(node + I64{72}), if (canceled != I64{0}) { I64{1} } else { I64{0} })
         }
     }
-    shared3.mutex_unlock(shared3.root7)
+    sync_mutex_unlock(observe_root)
+}
+
+// Adds `delta` to the count at `field` of the task running on this thread
+// (the root's when none is). Only a run with an observe writer counts: a
+// count is published nowhere else, and any other run pays one load.
+observe_task_count: fn(field: I64, delta: I64) {
+    if (observe_root == I64{0} || sync_load(wrapping(observe_root + I64{72})) == I64{0}) {
+        return
+    }
+    sync_mutex_lock(observe_root)
+    node: observe_task_find(observe_current_task())
+    if (node != I64{0}) {
+        sync_store(wrapping(node + field), wrapping(sync_load(wrapping(node + field)) + delta))
+    }
+    sync_mutex_unlock(observe_root)
 }
 
 #Export(c) jet_rt_observe_task_wait: fn(state: I64, wait: I64, present: I64, remaining: I64) {
     if (state < I64{0} || state > I64{3}) {
-        shared3.via_jet_rt_unreachable(I64{0}, I64{0})
+        jet_rt_unreachable(I64{0}, I64{0})
         return
     }
-    shared3.mutex_lock(shared3.root7)
-    node: shared3.task_find(shared3.current_task())
+    sync_mutex_lock(observe_root)
+    node: observe_task_find(observe_current_task())
     ^old: I64{0}
     if (node != I64{0}) {
-        old = shared3.sync_load(wrapping(node + I64{48}))
-        shared3.sync_store(wrapping(node + I64{40}), state)
-        shared3.check_own_enter()
-        shared3.sync_store(wrapping(node + I64{48}), bounded2(wait))
-        shared3.check_own_leave()
-        shared3.sync_store(wrapping(node + I64{56}), if (present != I64{0}) { I64{1} } else { I64{0} })
-        shared3.sync_store(wrapping(node + I64{64}), remaining)
+        old = sync_load(wrapping(node + I64{48}))
+        sync_store(wrapping(node + I64{40}), state)
+        alloc_check_own_enter()
+        sync_store(wrapping(node + I64{48}), observe_bounded(wait))
+        alloc_check_own_leave()
+        sync_store(wrapping(node + I64{56}), if (present != I64{0}) { I64{1} } else { I64{0} })
+        sync_store(wrapping(node + I64{64}), remaining)
     }
-    shared3.mutex_unlock(shared3.root7)
-    if (old != I64{0}) { shared3.via_jet_rt_string_drop(old) }
+    sync_mutex_unlock(observe_root)
+    if (old != I64{0}) { jet_rt_string_drop(old) }
 }
 
 #Export(c) jet_rt_observe_task_identity: fn(id: I64) -> I64 {
-    text: shared3.via_jet_rt_string_builder_new()
-    shared3.mutex_lock(shared3.root7)
-    node: shared3.task_find(id)
+    text: jet_rt_string_builder_new()
+    sync_mutex_lock(observe_root)
+    node: observe_task_find(id)
     if {
         (node == I64{0}) -> {
-            shared3.observe_msg_task_fallback(text)
-            shared3.decimal_unsigned(text, id)
+            observe_msg_task_fallback(text)
+            observe_decimal_unsigned(text, id)
         }
         else -> {
-            escape2(text, shared3.sync_load(wrapping(node + I64{32})))
-            shared3.observe_msg_site(text)
-            shared3.decimal_unsigned(text, shared3.sync_load(wrapping(node + I64{24})))
-            shared3.observe_msg_close_site(text)
+            observe_escape(text, sync_load(wrapping(node + I64{32})))
+            observe_msg_site(text)
+            observe_decimal_unsigned(text, sync_load(wrapping(node + I64{24})))
+            observe_msg_close_site(text)
         }
     }
-    shared3.mutex_unlock(shared3.root7)
+    sync_mutex_unlock(observe_root)
     text
 }
 
 #Export(c) jet_rt_observe_has_parked_tasks: fn() -> Bool {
-    shared3.mutex_lock(shared3.root7)
-    ^node: shared3.sync_load(wrapping(shared3.root7 + I64{24}))
+    sync_mutex_lock(observe_root)
+    ^node: sync_load(wrapping(observe_root + I64{24}))
     loop node != (I64{0}) {
-        if (shared3.sync_load(wrapping(node + I64{40})) == I64{2}) {
-            shared3.mutex_unlock(shared3.root7)
+        if (sync_load(wrapping(node + I64{40})) == I64{2}) {
+            sync_mutex_unlock(observe_root)
             return true
         }
-        node = shared3.sync_load(node)
+        node = sync_load(node)
     }
-    shared3.mutex_unlock(shared3.root7)
+    sync_mutex_unlock(observe_root)
     false
+}
+
+observe_cancel_live_tasks: fn() {
+    sync_mutex_lock(observe_root)
+    capacity: sync_load(wrapping(observe_root + I64{32}))
+    if capacity == (I64{0}) {
+        sync_mutex_unlock(observe_root)
+        return
+    }
+    controls: jet_rt_alloc(capacity * I64{8}, I64{8})
+    ^count: I64{0}
+    ^node: sync_load(wrapping(observe_root + I64{24}))
+    loop node != (I64{0}) {
+        control: sync_load(wrapping(node + I64{80}))
+        if sync_load(wrapping(node + I64{8})) != (I64{1}) && control != (I64{0}) {
+            scheduler_control_retain(control)
+            sync_store(wrapping(controls + count * I64{8}), control)
+            count += I64{1}
+        }
+        node = sync_load(node)
+    }
+    sync_mutex_unlock(observe_root)
+    ^at: I64{0}
+    loop at < count {
+        control: sync_load(wrapping(controls + at * I64{8}))
+        // Cancellation reenters Observe, so never call it with the lock held.
+        scheduler_control_cancel(control)
+        scheduler_control_drop(control)
+        at += I64{1}
+    }
+    jet_rt_free(controls, capacity * I64{8}, I64{8})
 }
 
 // Publishes the writer's exit snapshot, once per process run, after
@@ -284,17 +426,17 @@ rt_observe_exit_address: fn() -> I64 {
 // follows.
 #Export(c) jet_rt_observe_exit: fn(stop: I64) -> I64 {
     fault: if (stop > I64{1}) { stop } else { I64{0} }
-    if (fault != I64{0}) { fault_task() }
-    shared3.replay_exit(stop)
+    if (fault != I64{0}) { observe_fault_task() }
+    replay_exit(stop)
     if (stop != I64{0}) {
-        shared3.perf_flight_dump(fault)
+        perf_flight_dump(fault)
         return I64{0}
     }
-    shared3.samples_exit()
-    shared3.perf_flight_end()
-    if shared3.root7 == (I64{0}) { return I64{0} }
-    if shared3.sync_swap(wrapping(shared3.root7 + I64{64}), I64{1}) != (I64{0}) { return I64{0} }
-    shared3.observe_publish_exit()
+    perf_samples_exit()
+    perf_flight_end()
+    if observe_root == (I64{0}) { return I64{0} }
+    if sync_swap(wrapping(observe_root + I64{64}), I64{1}) != (I64{0}) { return I64{0} }
+    observe_publish_exit()
     I64{0}
 }
 
@@ -303,238 +445,85 @@ rt_observe_exit_address: fn() -> I64 {
 // outside every task is task 1), or `Task: none (a runtime thread)`. It
 // writes to fd 2 and reads the registry without its lock, as a debugger
 // reads a stopped program's, since the faulting thread may hold it.
-fault_task: fn() {
-    main: shared3.host_sys_gettid() == shared3.host_sys_getpid()
-    id: shared3.perf_flight_task(shared3.base2(), main)
-    fault_write(shared3.rt_static_text("Task: "))
+observe_fault_task: fn() {
+    main: host_sys_gettid() == host_sys_getpid()
+    id: perf_flight_task(thread_base(), main)
+    observe_fault_write(rt_static_text("Task: "))
     if (id == I64{0}) {
-        fault_write(shared3.rt_static_text("none (a runtime thread)\n"))
+        observe_fault_write(rt_static_text("none (a runtime thread)\n"))
         return
     }
     ^divisor: I64{1}
     loop id /% divisor >= (I64{10}) { divisor *= I64{10} }
     loop divisor > (I64{0}) {
-        shared3.write_word_raw(wrapping(I64{48} + (id /% divisor) % I64{10}), I64{1})
+        trap_write_word_raw(wrapping(I64{48} + (id /% divisor) % I64{10}), I64{1})
         divisor = divisor /% I64{10}
     }
-    node: if (shared3.root7 == I64{0}) { I64{0} } else { shared3.task_find(id) }
-    label: if (node == I64{0}) { I64{0} } else { shared3.sync_load(wrapping(node + I64{32})) }
+    node: if (observe_root == I64{0}) { I64{0} } else { observe_task_find(id) }
+    label: if (node == I64{0}) { I64{0} } else { sync_load(wrapping(node + I64{32})) }
     if (label != I64{0}) {
-        fault_write(shared3.rt_static_text(" ("))
-        fault_write(label)
-        fault_write(shared3.rt_static_text(")"))
+        observe_fault_write(rt_static_text(" ("))
+        observe_fault_write(label)
+        observe_fault_write(rt_static_text(")"))
     }
-    fault_write(shared3.rt_static_text("\n"))
+    observe_fault_write(rt_static_text("\n"))
 }
 
-fault_write: fn(text: I64) {
-    ^_: os_write_i64(I64{2}, shared3.rt_text_data(text), shared3.rt_text_len(text))
+observe_fault_write: fn(text: I64) {
+    ^_: os_write_i64(I64{2}, rt_text_data(text), rt_text_len(text))
 }
 
 #Export(c) jet_rt_observe_pool: fn(workers: I64, queued_delta: I64) {
-    if (workers >= I64{0}) { shared3.sync_store(wrapping(shared3.root7 + I64{48}), workers) }
-    if (queued_delta != I64{0}) { ^_: shared3.sync_add(wrapping(shared3.root7 + I64{56}), queued_delta) }
+    if (workers >= I64{0}) { sync_store(wrapping(observe_root + I64{48}), workers) }
+    if (queued_delta != I64{0}) { ^_: sync_add(wrapping(observe_root + I64{56}), queued_delta) }
 }
 
 #Export(c) jet_rt_observe_channel_new: fn(bounded: I64, capacity: I64) -> I64 {
-    if (shared3.channels_code == I64{0}) {
+    if (observe_channels_code == I64{0}) {
         #Raw("an idempotent install: every writer stores the same code address") {
-            shared3.channels_code = shared3.rt_observe_raw_channels_address()
+            observe_channels_code = rt_observe_raw_channels_address()
         }
     }
-    id: shared3.sync_add(wrapping(shared3.root7 + I64{16}), I64{1})
-    shared3.check_own_enter()
-    node: alloc.jet_rt_alloc(I64{64}, I64{8})
-    shared3.check_own_leave()
-    shared3.zero3(node, I64{64})
-    shared3.sync_store(wrapping(node + I64{8}), id)
-    shared3.sync_store(wrapping(node + I64{24}), if (bounded != I64{0}) { I64{1} } else { I64{0} })
-    shared3.sync_store(wrapping(node + I64{32}), capacity)
-    shared3.mutex_lock(shared3.root7)
-    shared3.sync_store(node, shared3.sync_load(wrapping(shared3.root7 + I64{40})))
-    shared3.sync_store(wrapping(shared3.root7 + I64{40}), node)
-    shared3.mutex_unlock(shared3.root7)
+    id: sync_add(wrapping(observe_root + I64{16}), I64{1})
+    alloc_check_own_enter()
+    node: jet_rt_alloc(I64{64}, I64{8})
+    alloc_check_own_leave()
+    thread_zero(node, I64{64})
+    sync_store(wrapping(node + I64{8}), id)
+    sync_store(wrapping(node + I64{24}), if (bounded != I64{0}) { I64{1} } else { I64{0} })
+    sync_store(wrapping(node + I64{32}), capacity)
+    sync_mutex_lock(observe_root)
+    sync_store(node, sync_load(wrapping(observe_root + I64{40})))
+    sync_store(wrapping(observe_root + I64{40}), node)
+    sync_mutex_unlock(observe_root)
     id
 }
 
 #Export(c) jet_rt_observe_channel_update: fn(id: I64, depth: I64, send_waiters: I64, recv_waiters: I64, closed: I64) {
-    shared3.mutex_lock(shared3.root7)
-    node: channel_find(id)
+    sync_mutex_lock(observe_root)
+    node: observe_channel_find(id)
     if (node != I64{0}) {
-        shared3.sync_store(wrapping(node + I64{16}), depth)
-        shared3.sync_store(wrapping(node + I64{40}), send_waiters)
-        shared3.sync_store(wrapping(node + I64{48}), recv_waiters)
-        shared3.sync_store(wrapping(node + I64{56}), if (closed != I64{0}) { I64{1} } else { I64{0} })
+        sync_store(wrapping(node + I64{16}), depth)
+        sync_store(wrapping(node + I64{40}), send_waiters)
+        sync_store(wrapping(node + I64{48}), recv_waiters)
+        sync_store(wrapping(node + I64{56}), if (closed != I64{0}) { I64{1} } else { I64{0} })
     }
-    shared3.mutex_unlock(shared3.root7)
+    sync_mutex_unlock(observe_root)
 }
 
 #Export(c) jet_rt_observe_channel_drop: fn(id: I64) {
-    shared3.mutex_lock(shared3.root7)
-    ^link: shared3.root7 + I64{40}
-    ^node: shared3.sync_load(link)
+    sync_mutex_lock(observe_root)
+    ^link: observe_root + I64{40}
+    ^node: sync_load(link)
     loop node != (I64{0}) {
-        if (shared3.sync_load(wrapping(node + I64{8})) == id) {
-            shared3.sync_store(link, shared3.sync_load(node))
-            shared3.mutex_unlock(shared3.root7)
-            alloc.jet_rt_free(node, I64{64}, I64{8})
+        if (sync_load(wrapping(node + I64{8})) == id) {
+            sync_store(link, sync_load(node))
+            sync_mutex_unlock(observe_root)
+            jet_rt_free(node, I64{64}, I64{8})
             return
         }
         link = node
-        node = shared3.sync_load(node)
-    }
-    shared3.mutex_unlock(shared3.root7)
-}
-
-shared3: module {
-// Native task/channel registry. It records only identities and wait/resource
-// facts, never a task payload, channel element or environment. Root176:
-// mutex0/next-task8/next-channel16/tasks24/task-count32/channels40/
-// workers48/queued56/exit-reported64/writer72/event-sequence80/events88/
-// event-tail96/event-count104/values112/value-count120/task-table128/
-// game-sequence136/games144/game-tail152/game-count160 (Game.jet's relay)/
-// event-next-id168 (ObserveLive.jet observe_event_id).
-// Task120: next0/id8/parent16/site24/label32/state40/wait48/deadline-present56/
-// deadline64/canceled72/control80/previous88/open-spans96/arena-allocations104/
-// fiber112. `jet debug` reads the registry from the stopped program, through
-// observe_root's data symbol (JetIR BuildLibrary.jet ir_build_library), and a
-// parked task's stack from its fiber's saved one (JetDebug Native.jet
-// native_task_registers).
-// Channel64: next0/id8/depth16/bounded24/capacity32/send40/recv48/closed56.
-^root7: I64{0}
-
-^task_key: I64{0}
-
-// The live snapshot's channel section (ObserveLive.jet), installed by the
-// first channel.
-^channels_code: I64{0}
-
-current_task: fn() -> I64 {
-    current: via_jet_rt_tls_get(task_key)
-    if (current == I64{0}) { I64{1} } else { current }
-}
-
-TASK_BYTES: I64{120}
-
-// The log spans the task has open (RouteALog.jet jet_ring_log_enter and
-// jet_ring_log_close) and the arena allocations it has made (MemStorage.jet
-// storage_arena_alloc): the existing producers' facts, kept per task.
-TASK_SPANS: I64{96}
-
-TASK_ALLOCATIONS: I64{104}
-
-task_find: fn(id: I64) -> I64 {
-    table: sync_load(wrapping(root7 + I64{128}))
-    if (table == I64{0}) { return I64{0} }
-    ^at: task_home(id)
-    ^node: sync_load(task_slot(table, at))
-    loop node != (I64{0}) {
-        if (sync_load(wrapping(node + I64{8})) == id) { return node }
-        at = task_next_slot(at)
-        node = sync_load(task_slot(table, at))
-    }
-    I64{0}
-}
-
-// Links a filled node at the head of the task list and into the table,
-// with the registry mutex held.
-task_link: fn(node: I64) {
-    ^table: sync_load(wrapping(root7 + I64{128}))
-    if (table == I64{0}) {
-        table = alloc.jet_rt_alloc(TASK_SLOTS * I64{8}, I64{8})
-        zero3(table, TASK_SLOTS * I64{8})
-        sync_store(wrapping(root7 + I64{128}), table)
-    }
-    head: sync_load(wrapping(root7 + I64{24}))
-    sync_store(node, head)
-    if (head != I64{0}) { sync_store(wrapping(head + I64{88}), node) }
-    sync_store(wrapping(root7 + I64{24}), node)
-    task_insert(table, node)
-    ^_: sync_add(wrapping(root7 + I64{32}), I64{1})
-}
-
-decimal_unsigned: fn(builder: I64, word: I64) {
-    ^quotient: I64{0}
-    ^remainder: I64{0}
-    if (word < I64{0}) {
-        low: word & I64{9223372036854775807}
-        quotient = low /% I64{10} + I64{922337203685477580}
-        remainder = low % I64{10} + I64{8}
-        if (remainder >= I64{10}) {
-            quotient += I64{1}
-            remainder -= I64{10}
-        }
-    } else {
-        quotient = word /% I64{10}
-        remainder = word % I64{10}
-    }
-    if (quotient != I64{0}) { decimal_unsigned(builder, quotient) }
-    rt_text_push_scalar(builder, I64{48} + remainder)
-}
-
-// The observe writer's last publication as a process exit step (Main.jet
-// main_observe_exit_code): only a program with an observed task or an
-// observe writer has anything to publish.
-exit_install: fn() {
-    if (observe_exit_code == I64{0}) { observe_exit_install2(rt_observe_exit_address()) }
-}
-
-// 1 once a task registered. Its storage is a guard of the observation start
-// (ObserveLive.jet jet_rt_observe_start_init), which reads it: a program that
-// registers tasks links the start, one that never does links no writer for
-// them.
-^task_linked: I64{0}
-
-// Adds `delta` to the count at `field` of the task running on this thread
-// (the root's when none is). Only a run with an observe writer counts: a
-// count is published nowhere else, and any other run pays one load.
-task_count: fn(field: I64, delta: I64) {
-    if (root7 == I64{0} || sync_load(wrapping(root7 + I64{72})) == I64{0}) {
-        return
-    }
-    mutex_lock(root7)
-    node: task_find(current_task())
-    if (node != I64{0}) {
-        sync_store(wrapping(node + field), wrapping(sync_load(wrapping(node + field)) + delta))
-    }
-    mutex_unlock(root7)
-}
-
-cancel_live_tasks: fn() {
-    mutex_lock(root7)
-    capacity: sync_load(wrapping(root7 + I64{32}))
-    if capacity == (I64{0}) {
-        mutex_unlock(root7)
-        return
-    }
-    controls: alloc.jet_rt_alloc(capacity * I64{8}, I64{8})
-    ^count: I64{0}
-    ^node: sync_load(wrapping(root7 + I64{24}))
-    loop node != (I64{0}) {
-        control: sync_load(wrapping(node + I64{80}))
-        if sync_load(wrapping(node + I64{8})) != (I64{1}) && control != (I64{0}) {
-            control_retain(control)
-            sync_store(wrapping(controls + count * I64{8}), control)
-            count += I64{1}
-        }
         node = sync_load(node)
     }
-    mutex_unlock(root7)
-    ^at: I64{0}
-    loop at < count {
-        control: sync_load(wrapping(controls + at * I64{8}))
-        // Cancellation reenters Observe, so never call it with the lock held.
-        control_cancel(control)
-        control_drop(control)
-        at += I64{1}
-    }
-    alloc.jet_rt_free(controls, capacity * I64{8}, I64{8})
-}
-via_jet_rt_observe_task_control: fn(id: I64, state: I64, canceled: I64) { jet_rt_observe_task_control(id, state, canceled) }
-via_jet_rt_observe_task_wait: fn(state: I64, wait: I64, present: I64, remaining: I64) { jet_rt_observe_task_wait(state, wait, present, remaining) }
-via_jet_rt_observe_has_parked_tasks: fn() -> Bool { jet_rt_observe_has_parked_tasks() }
-via_jet_rt_observe_pool: fn(workers: I64, queued_delta: I64) { jet_rt_observe_pool(workers, queued_delta) }
-via_jet_rt_observe_channel_new: fn(bounded: I64, capacity: I64) -> I64 { jet_rt_observe_channel_new(bounded, capacity) }
-via_jet_rt_observe_channel_update: fn(id: I64, depth: I64, send_waiters: I64, recv_waiters: I64, closed: I64) { jet_rt_observe_channel_update(id, depth, send_waiters, recv_waiters, closed) }
-via_jet_rt_observe_channel_drop: fn(id: I64) { jet_rt_observe_channel_drop(id) }
+    sync_mutex_unlock(observe_root)
 }

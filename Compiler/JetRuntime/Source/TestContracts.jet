@@ -1,10 +1,3 @@
-use {
-    alloc
-    host_process
-    prove_journal
-    test_harness
-}
-
 // The contract sites a native test run observed: `jet prove`'s contract
 // evidence. In a test image every checked `#Requires`/`#Ensures` clause reports each
 // hold and each failure with its static site text (IR BuildContracts.jet
@@ -23,18 +16,18 @@ use {
 // The harness main opens the run's records file once, before any test runs;
 // it arms `jet prove`'s authority journal then too (ProveJournal.jet).
 #Export(c) jet_rt_test_contracts_open: fn(path: I64) {
-    prove_journal.rt_prove_journal_open()
+    rt_prove_journal_open()
     if (test_contract_root != I64{0}) {
         return
     }
-    root: alloc.jet_rt_alloc(I64{40}, I64{8})
-    shared3.zero3(root, I64{40})
-    shared3.store7(wrapping(root + I64{8}), shared3.rt_text_cell(shared3.text_clone(path)))
+    root: jet_rt_alloc(I64{40}, I64{8})
+    thread_zero(root, I64{40})
+    trap_store(wrapping(root + I64{8}), rt_text_cell(test_text_clone(path)))
     capacity: I64{64}
-    sites: alloc.jet_rt_alloc(capacity * I64{16}, I64{8})
-    shared3.zero3(sites, capacity * I64{16})
-    shared3.store7(wrapping(root + I64{16}), sites)
-    shared3.store7(wrapping(root + I64{24}), capacity)
+    sites: jet_rt_alloc(capacity * I64{16}, I64{8})
+    thread_zero(sites, capacity * I64{16})
+    trap_store(wrapping(root + I64{16}), sites)
+    trap_store(wrapping(root + I64{24}), capacity)
     #Raw("the harness main opens contracts before any test, so before any other thread observes one") {
         test_contract_root = root
     }
@@ -47,36 +40,36 @@ use {
     if (root == I64{0}) {
         return
     }
-    shared3.mutex_lock(root)
+    sync_mutex_lock(root)
     if held {
         entry: test_contract_entry(root, data_value)
-        if (shared3.word8(wrapping(entry + I64{8})) != I64{0}) {
-            shared3.mutex_unlock(root)
+        if (trap_word(wrapping(entry + I64{8})) != I64{0}) {
+            sync_mutex_unlock(root)
             return
         }
-        shared3.store7(wrapping(entry + I64{8}), I64{1})
+        trap_store(wrapping(entry + I64{8}), I64{1})
     }
-    test_contract_append(shared3.word8(wrapping(root + I64{8})), data_value, length, held)
-    shared3.mutex_unlock(root)
+    test_contract_append(trap_word(wrapping(root + I64{8})), data_value, length, held)
+    sync_mutex_unlock(root)
 }
 
 // The site's [key, seen] pair, inserted unseen when absent; the table doubles
 // before it is half full. The caller holds the lock.
 test_contract_entry: fn(root: I64, key: I64) -> I64 {
-    if ((shared3.word8(wrapping(root + I64{32})) + I64{1}) * I64{2} > shared3.word8(wrapping(root + I64{24}))) {
+    if ((trap_word(wrapping(root + I64{32})) + I64{1}) * I64{2} > trap_word(wrapping(root + I64{24}))) {
         test_contract_grow(root)
     }
-    sites: shared3.word8(wrapping(root + I64{16}))
-    mask: shared3.word8(wrapping(root + I64{24})) - I64{1}
+    sites: trap_word(wrapping(root + I64{16}))
+    mask: trap_word(wrapping(root + I64{24})) - I64{1}
     ^index: test_contract_hash(key) & mask
     loop {
         entry: wrapping(sites + index * I64{16})
-        found: shared3.word8(entry)
+        found: trap_word(entry)
         if (found == key) { return entry }
         if (found == I64{0}) {
-            shared3.store7(entry, key)
-            shared3.store7(wrapping(entry + I64{8}), I64{0})
-            shared3.store7(wrapping(root + I64{32}), shared3.word8(wrapping(root + I64{32})) + I64{1})
+            trap_store(entry, key)
+            trap_store(wrapping(entry + I64{8}), I64{0})
+            trap_store(wrapping(root + I64{32}), trap_word(wrapping(root + I64{32})) + I64{1})
             return entry
         }
         index = (index + I64{1}) & mask
@@ -90,63 +83,61 @@ test_contract_hash: fn(key: I64) -> I64 {
 }
 
 test_contract_grow: fn(root: I64) {
-    old_sites: shared3.word8(wrapping(root + I64{16}))
-    old_capacity: shared3.word8(wrapping(root + I64{24}))
+    old_sites: trap_word(wrapping(root + I64{16}))
+    old_capacity: trap_word(wrapping(root + I64{24}))
     capacity: old_capacity * I64{2}
-    sites: alloc.jet_rt_alloc(capacity * I64{16}, I64{8})
-    shared3.zero3(sites, capacity * I64{16})
+    sites: jet_rt_alloc(capacity * I64{16}, I64{8})
+    thread_zero(sites, capacity * I64{16})
     mask: capacity - I64{1}
     ^at: I64{0}
     loop at < old_capacity {
         old: wrapping(old_sites + at * I64{16})
-        key: shared3.word8(old)
+        key: trap_word(old)
         if (key != I64{0}) {
             ^index: test_contract_hash(key) & mask
             loop {
-                if (shared3.word8(wrapping(sites + index * I64{16})) == I64{0}) { break }
+                if (trap_word(wrapping(sites + index * I64{16})) == I64{0}) { break }
                 index = (index + I64{1}) & mask
             }
             entry: wrapping(sites + index * I64{16})
-            shared3.store7(entry, key)
-            shared3.store7(wrapping(entry + I64{8}), shared3.word8(wrapping(old + I64{8})))
+            trap_store(entry, key)
+            trap_store(wrapping(entry + I64{8}), trap_word(wrapping(old + I64{8})))
         }
         at += I64{1}
     }
-    alloc.jet_rt_free(old_sites, old_capacity * I64{16}, I64{8})
-    shared3.store7(wrapping(root + I64{16}), sites)
-    shared3.store7(wrapping(root + I64{24}), capacity)
+    jet_rt_free(old_sites, old_capacity * I64{16}, I64{8})
+    trap_store(wrapping(root + I64{16}), sites)
+    trap_store(wrapping(root + I64{24}), capacity)
 }
 
 // Appends the site's record; a write failure is a protocol failure (exit
 // 103), as for the harness's own records (BuildTests.jet ir_test_append).
 test_contract_append: fn(path: I64, data_value: I64, length: I64, held: Bool) {
-    head: shared3.rt_static_text("JET_NATIVE_CONTRACT ")
-    head_len: shared3.rt_text_len(head)
+    head: rt_static_text("JET_NATIVE_CONTRACT ")
+    head_len: rt_text_len(head)
     // The head, the held digit, a space, at most 19 length digits, two '\n'.
-    record: shared3.text_new2(head_len + I64{23} + length)
-    out: shared3.word8(record)
-    shared3.copy_bytes(out, shared3.rt_text_data(head), head_len)
+    record: test_text_new(head_len + I64{23} + length)
+    out: trap_word(record)
+    test_copy_bytes(out, rt_text_data(head), head_len)
     ^used: head_len
-    shared3.put3(wrapping(out + used), if held { I64{49} } else { I64{48} })
-    shared3.put3(wrapping(out + used + I64{1}), I64{32})
+    trap_put(wrapping(out + used), if held { I64{49} } else { I64{48} })
+    trap_put(wrapping(out + used + I64{1}), I64{32})
     used += I64{2}
-    used += shared3.decimal_bytes(wrapping(out + used), length)
-    shared3.put3(wrapping(out + used), I64{10})
+    used += test_decimal_bytes(wrapping(out + used), length)
+    trap_put(wrapping(out + used), I64{10})
     used += I64{1}
-    shared3.copy_bytes(wrapping(out + used), data_value, length)
+    test_copy_bytes(wrapping(out + used), data_value, length)
     used += length
-    shared3.put3(wrapping(out + used), I64{10})
+    trap_put(wrapping(out + used), I64{10})
     used += I64{1}
-    shared3.store7(wrapping(record + I64{8}), used)
-    error: alloc.jet_rt_alloc(I64{8}, I64{8})
-    shared3.store7(error, I64{0})
-    if (test_harness.jet_rt_test_append(path, record, error) == I64{0}) {
-        message: shared3.rt_io_error_show(shared3.word8(error))
-        test_harness.jet_rt_test_eprint(message)
-        host_process.jet_std_process_exit_owned(I64{103})
+    trap_store(wrapping(record + I64{8}), used)
+    error: jet_rt_alloc(I64{8}, I64{8})
+    trap_store(error, I64{0})
+    if (jet_rt_test_append(path, record, error) == I64{0}) {
+        message: rt_io_error_show(trap_word(error))
+        jet_rt_test_eprint(message)
+        jet_std_process_exit_owned(I64{103})
     }
-    alloc.jet_rt_free(error, I64{8}, I64{8})
-    shared3.text_drop(record)
+    jet_rt_free(error, I64{8}, I64{8})
+    test_text_drop(record)
 }
-
-shared3: module {}

@@ -1,8 +1,3 @@
-use {
-    alloc
-    text_debug
-}
-
 // Seed parity: tests active==0 && allocated==retired. The only counter writes
 // are run_iocp (Windows-only cfg). Linux never changes them, including during
 // blocked pipe reads. Do not instrument Linux host operations: these facts
@@ -21,49 +16,72 @@ use {
 // os-code48, cause56]. IOError (HOST_IO_ERROR_BYTES): [kind0, its IOContext
 // at 8, limit96]. An optional text field is a presence word followed by the
 // String value the record owns when the word is nonzero.
-CONTEXT_BYTES: I64{88}
+HOST_IO_CONTEXT_BYTES: I64{88}
 
-CONTEXT_RESOURCE: I64{8}
+HOST_IO_CONTEXT_RESOURCE: I64{8}
 
-CONTEXT_HAS_CODE: I64{40}
+HOST_IO_CONTEXT_HAS_CODE: I64{40}
 
-CONTEXT_CODE: I64{48}
+HOST_IO_CONTEXT_CODE: I64{48}
 
-CONTEXT_CAUSE: I64{56}
+HOST_IO_CONTEXT_CAUSE: I64{56}
 
-IO_ERROR_BYTES: I64{104}
+HOST_IO_ERROR_BYTES: I64{104}
 
-ERROR_CONTEXT: I64{8}
+HOST_IO_ERROR_CONTEXT: I64{8}
 
-ERROR_LIMIT: I64{96}
+HOST_IO_ERROR_LIMIT: I64{96}
 
 // The borrowed String value of the optional text field at `field`, or 0 for
 // None.
 host_text_field: fn(field: I64) -> I64 {
-    if (shared3.rt_text_word(field) == I64{0}) { I64{0} } else { wrapping(field + I64{8}) }
+    if (rt_text_word(field) == I64{0}) { I64{0} } else { wrapping(field + I64{8}) }
 }
 
 // Fills the optional text field at `field` with a clone of the borrowed
 // value `text`, or None for 0.
 host_text_field_clone: fn(field: I64, text: I64) {
-    shared3.rt_text_store(field, if (text == I64{0}) { I64{0} } else { I64{1} })
-    if (text != I64{0}) { shared3.via_jet_rt_string_clone_into(wrapping(field + I64{8}), text) }
+    rt_text_store(field, if (text == I64{0}) { I64{0} } else { I64{1} })
+    if (text != I64{0}) { jet_rt_string_clone_into(wrapping(field + I64{8}), text) }
 }
 
 // Fills the optional text field at `field` with the owned text `text` (a
 // fresh owner or a static text, rt_text_settle), or None for 0.
 host_text_field_take: fn(field: I64, text: I64) {
-    shared3.rt_text_store(field, if (text == I64{0}) { I64{0} } else { I64{1} })
-    if (text != I64{0}) { shared3.rt_text_settle(wrapping(field + I64{8}), text) }
+    rt_text_store(field, if (text == I64{0}) { I64{0} } else { I64{1} })
+    if (text != I64{0}) { rt_text_settle(wrapping(field + I64{8}), text) }
 }
 
 host_text_field_drop: fn(field: I64) {
-    if (shared3.rt_text_word(field) != I64{0}) { shared3.via_jet_rt_string_drop(wrapping(field + I64{8})) }
+    if (rt_text_word(field) != I64{0}) { jet_rt_string_drop(wrapping(field + I64{8})) }
+}
+
+// The IOError of `kind` through `error`: `path` is the borrowed resource
+// (cloned; 0 for None), `cause` owned (a fresh owner or a static text; 0 for
+// None), and a nonzero `code` is the OS code. The answer is 0, the route's
+// failure.
+compiler_fs_error: fn(kind: I64, operation: I64, path: I64, code: I64, cause: I64, error: I64) -> I64 {
+    value: jet_rt_alloc(HOST_IO_ERROR_BYTES, I64{8})
+    context: wrapping(value + HOST_IO_ERROR_CONTEXT)
+    rt_text_store(value, kind)
+    rt_text_store(context, operation)
+    host_text_field_clone(wrapping(context + HOST_IO_CONTEXT_RESOURCE), path)
+    rt_text_store(wrapping(context + HOST_IO_CONTEXT_HAS_CODE), if (code == I64{0}) { I64{0} } else { I64{1} })
+    rt_text_store(wrapping(context + HOST_IO_CONTEXT_CODE), code)
+    host_text_field_take(wrapping(context + HOST_IO_CONTEXT_CAUSE), cause)
+    rt_text_store(wrapping(value + HOST_IO_ERROR_LIMIT), I64{0})
+    rt_text_store(error, value)
+    I64{0}
+}
+
+// IOError.Other with no OS code (compiler_fs_error).
+host_io_other: fn(operation: I64, resource: I64, cause: I64, error: I64) -> I64 {
+    compiler_fs_error(HOST_IO_KIND_OTHER, operation, resource, I64{0}, cause, error)
 }
 
 host_context_release: fn(context: I64) {
-    host_text_field_drop(wrapping(context + CONTEXT_RESOURCE))
-    host_text_field_drop(wrapping(context + CONTEXT_CAUSE))
+    host_text_field_drop(wrapping(context + HOST_IO_CONTEXT_RESOURCE))
+    host_text_field_drop(wrapping(context + HOST_IO_CONTEXT_CAUSE))
 }
 
 #Export(c) jet_rt_handle_drop_io_error: fn(value: I64) {
@@ -71,33 +89,51 @@ host_context_release: fn(context: I64) {
         return
     }
     // `value` transfers one error header and its optional owned texts.
-    host_context_release(wrapping(value + ERROR_CONTEXT))
-    alloc.jet_rt_free(value, IO_ERROR_BYTES, I64{8})
+    host_context_release(wrapping(value + HOST_IO_ERROR_CONTEXT))
+    jet_rt_free(value, HOST_IO_ERROR_BYTES, I64{8})
 }
 
 #Export(c) jet_rt_handle_clone_io_error: fn(value: I64) -> I64 {
-    result: alloc.jet_rt_alloc(IO_ERROR_BYTES, I64{8})
+    result: jet_rt_alloc(HOST_IO_ERROR_BYTES, I64{8})
     // `value` borrows the complete error header; `result` exclusively owns
     // fresh bytes and clones of its texts.
-    shared3.rt_text_store(result, shared3.rt_text_word(value))
-    host_context_copy_into(wrapping(result + ERROR_CONTEXT), wrapping(value + ERROR_CONTEXT))
-    shared3.rt_text_store(wrapping(result + ERROR_LIMIT), shared3.rt_text_word(wrapping(value + ERROR_LIMIT)))
+    rt_text_store(result, rt_text_word(value))
+    host_context_copy_into(wrapping(result + HOST_IO_ERROR_CONTEXT), wrapping(value + HOST_IO_ERROR_CONTEXT))
+    rt_text_store(wrapping(result + HOST_IO_ERROR_LIMIT), rt_text_word(wrapping(value + HOST_IO_ERROR_LIMIT)))
     result
+}
+
+// Match jet_stdio_error -> IOError.other: cause contains the OS description,
+// but os_code itself is absent. Resources and causes are owned only on error.
+host_stdio_result: fn(failure: I64, operation: I64, stderr: Bool, error: I64) -> I64 {
+    if (failure == I64{0}) { return I64{1} }
+    resource: if {
+        stderr -> rt_static_text("stderr")
+        else -> rt_static_text("stdout")
+    }
+    host_io_other(operation, resource, host_stdio_cause(failure), error)
+}
+
+// The owned OS description of a nonzero stdio failure (0, -errno or
+// HOST_WRITE_ZERO): io.Error's Display, as IOError.other's cause carries it.
+host_stdio_cause: fn(failure: I64) -> I64 {
+    if (failure == HOST_WRITE_ZERO) { return host_write_zero_text() }
+    host_errno_cause(wrapping(I64{0} - failure))
 }
 
 // IOContext is the contiguous payload at IOError+8, independently owned when
 // projected. OS code is i64 internally, exact Int at its C seam. Copies the
 // context `value` lends into the fresh bytes at `result`, cloning its texts.
 host_context_copy_into: fn(result: I64, value: I64) {
-    shared3.rt_text_store(result, shared3.rt_text_word(value))
-    host_text_field_clone(wrapping(result + CONTEXT_RESOURCE), host_text_field(wrapping(value + CONTEXT_RESOURCE)))
-    shared3.rt_text_store(wrapping(result + CONTEXT_HAS_CODE), shared3.rt_text_word(wrapping(value + CONTEXT_HAS_CODE)))
-    shared3.rt_text_store(wrapping(result + CONTEXT_CODE), shared3.rt_text_word(wrapping(value + CONTEXT_CODE)))
-    host_text_field_clone(wrapping(result + CONTEXT_CAUSE), host_text_field(wrapping(value + CONTEXT_CAUSE)))
+    rt_text_store(result, rt_text_word(value))
+    host_text_field_clone(wrapping(result + HOST_IO_CONTEXT_RESOURCE), host_text_field(wrapping(value + HOST_IO_CONTEXT_RESOURCE)))
+    rt_text_store(wrapping(result + HOST_IO_CONTEXT_HAS_CODE), rt_text_word(wrapping(value + HOST_IO_CONTEXT_HAS_CODE)))
+    rt_text_store(wrapping(result + HOST_IO_CONTEXT_CODE), rt_text_word(wrapping(value + HOST_IO_CONTEXT_CODE)))
+    host_text_field_clone(wrapping(result + HOST_IO_CONTEXT_CAUSE), host_text_field(wrapping(value + HOST_IO_CONTEXT_CAUSE)))
 }
 
 host_context_copy: fn(value: I64) -> I64 {
-    result: alloc.jet_rt_alloc(CONTEXT_BYTES, I64{8})
+    result: jet_rt_alloc(HOST_IO_CONTEXT_BYTES, I64{8})
     host_context_copy_into(result, value)
     result
 }
@@ -110,34 +146,34 @@ host_context_copy: fn(value: I64) -> I64 {
     }
     // `value` transfers its header and two optional owned texts.
     host_context_release(value)
-    alloc.jet_rt_free(value, CONTEXT_BYTES, I64{8})
+    jet_rt_free(value, HOST_IO_CONTEXT_BYTES, I64{8})
 }
 
 #Export(c) jet_rt_record_new_io_context: fn(operation: I64, resource: I64, os_code: I64, cause: I64) -> I64 {
-    if (operation < I64{0} || operation >= shared3.HOST_IO_OP_COUNT) {
-        shared3.host_record_index_refused()
+    if (operation < I64{0} || operation >= HOST_IO_OP_COUNT) {
+        host_record_index_refused()
         return I64{0}
     }
     ^raw_code: I64{0}
     if (os_code != I64{0}) {
         // The optional code box borrows one initialized exact-Int word.
-        raw_code = shared3.via_jet_int_owned_to_i64(shared3.rt_text_word(os_code))
-        if (shared3.via_jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
+        raw_code = jet_int_owned_to_i64(rt_text_word(os_code))
+        if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
     }
-    value: alloc.jet_rt_alloc(CONTEXT_BYTES, I64{8})
+    value: jet_rt_alloc(HOST_IO_CONTEXT_BYTES, I64{8})
     // Nullable option boxes lend the address of a borrowed String value;
     // `value` owns clones of the texts and the complete new context.
-    shared3.rt_text_store(value, operation)
-    host_text_field_clone(wrapping(value + CONTEXT_RESOURCE), if (resource == I64{0}) { I64{0} } else { shared3.rt_text_word(resource) })
-    shared3.rt_text_store(wrapping(value + CONTEXT_HAS_CODE), if (os_code == I64{0}) { I64{0} } else { I64{1} })
-    shared3.rt_text_store(wrapping(value + CONTEXT_CODE), raw_code)
-    host_text_field_clone(wrapping(value + CONTEXT_CAUSE), if (cause == I64{0}) { I64{0} } else { shared3.rt_text_word(cause) })
+    rt_text_store(value, operation)
+    host_text_field_clone(wrapping(value + HOST_IO_CONTEXT_RESOURCE), if (resource == I64{0}) { I64{0} } else { rt_text_word(resource) })
+    rt_text_store(wrapping(value + HOST_IO_CONTEXT_HAS_CODE), if (os_code == I64{0}) { I64{0} } else { I64{1} })
+    rt_text_store(wrapping(value + HOST_IO_CONTEXT_CODE), raw_code)
+    host_text_field_clone(wrapping(value + HOST_IO_CONTEXT_CAUSE), if (cause == I64{0}) { I64{0} } else { rt_text_word(cause) })
     value
 }
 
 #Export(c) jet_rt_record_get_io_context_operation: fn(value: I64) -> I64 {
     // `value` borrows an initialized context header.
-    shared3.rt_text_word(value)
+    rt_text_word(value)
 }
 
 host_context_text_into: fn(out: I64, value: I64, field: I64) -> I64 {
@@ -145,72 +181,93 @@ host_context_text_into: fn(out: I64, value: I64, field: I64) -> I64 {
     // is written to.
     text: host_text_field(wrapping(value + field))
     if (text == I64{0}) { return I64{0} }
-    shared3.via_jet_rt_string_clone_into(out, text)
+    jet_rt_string_clone_into(out, text)
     I64{1}
 }
 
 #Export(c) jet_rt_record_get_io_context_resource_into: fn(out: I64, value: I64) -> I64 {
-    host_context_text_into(out, value, CONTEXT_RESOURCE)
+    host_context_text_into(out, value, HOST_IO_CONTEXT_RESOURCE)
 }
 
 #Export(c) jet_rt_record_get_io_context_cause_into: fn(out: I64, value: I64) -> I64 {
-    host_context_text_into(out, value, CONTEXT_CAUSE)
+    host_context_text_into(out, value, HOST_IO_CONTEXT_CAUSE)
 }
 
 #Export(c) jet_rt_record_get_io_context_os_code: fn(value: I64, some: I64) -> I64 {
     // `value` borrows a context; `some` lends the writable exact-Int word
     // output for a present field.
-    if (shared3.rt_text_word(wrapping(value + CONTEXT_HAS_CODE)) == I64{0}) { return I64{0} }
-    shared3.rt_text_store(some, shared3.via_jet_int_owned_from_i64(shared3.rt_text_word(wrapping(value + CONTEXT_CODE))))
+    if (rt_text_word(wrapping(value + HOST_IO_CONTEXT_HAS_CODE)) == I64{0}) { return I64{0} }
+    rt_text_store(some, jet_int_owned_from_i64(rt_text_word(wrapping(value + HOST_IO_CONTEXT_CODE))))
     I64{1}
 }
 
 #Export(c) jet_rt_record_tag_io_error: fn(value: I64) -> I64 {
     // `value` borrows an initialized error header.
-    shared3.rt_text_word(value)
+    rt_text_word(value)
+}
+
+host_error_context: fn(value: I64, kind: I64) -> I64 {
+    // `value` borrows a complete error header; the selected payload must match
+    // its canonical tag.
+    if (rt_text_word(value) != kind) {
+        host_record_index_refused()
+        return I64{0}
+    }
+    host_context_copy(wrapping(value + HOST_IO_ERROR_CONTEXT))
+}
+
+host_error_with_context: fn(context: I64, kind: I64) -> I64 {
+    value: jet_rt_alloc(HOST_IO_ERROR_BYTES, I64{8})
+    // `context` transfers its initialized words and owned texts into the
+    // fresh error; only the context header is then freed.
+    rt_text_store(value, kind)
+    rt_text_bytes_copy(wrapping(value + HOST_IO_ERROR_CONTEXT), context, HOST_IO_CONTEXT_BYTES)
+    rt_text_store(wrapping(value + HOST_IO_ERROR_LIMIT), I64{0})
+    jet_rt_free(context, HOST_IO_CONTEXT_BYTES, I64{8})
+    value
 }
 
 #Export(c) jet_rt_record_get_io_error_resource_limit: fn(value: I64) -> I64 {
     // `value` borrows an initialized ResourceLimit error.
-    if (shared3.rt_text_word(value) != shared3.HOST_IO_KIND_RESOURCE_LIMIT) {
-        shared3.host_record_index_refused()
+    if (rt_text_word(value) != HOST_IO_KIND_RESOURCE_LIMIT) {
+        host_record_index_refused()
         return I64{0}
     }
-    shared3.rt_text_word(wrapping(value + ERROR_LIMIT))
+    rt_text_word(wrapping(value + HOST_IO_ERROR_LIMIT))
 }
 
 #Export(c) jet_rt_record_new_io_error_resource_limit: fn(limit: I64) -> I64 {
-    if (limit < I64{0} || limit >= shared3.HOST_PROCESS_LIMIT_COUNT) {
-        shared3.host_record_index_refused()
+    if (limit < I64{0} || limit >= HOST_PROCESS_LIMIT_COUNT) {
+        host_record_index_refused()
         return I64{0}
     }
-    value: alloc.jet_rt_alloc(IO_ERROR_BYTES, I64{8})
+    value: jet_rt_alloc(HOST_IO_ERROR_BYTES, I64{8})
     // `value` exclusively owns initialized words; ResourceLimit has no texts.
-    shared3.rt_text_store(value, shared3.HOST_IO_KIND_RESOURCE_LIMIT)
+    rt_text_store(value, HOST_IO_KIND_RESOURCE_LIMIT)
     ^offset: I64{8}
-    loop offset < IO_ERROR_BYTES {
-        shared3.rt_text_store(wrapping(value + offset), I64{0})
+    loop offset < HOST_IO_ERROR_BYTES {
+        rt_text_store(wrapping(value + offset), I64{0})
         offset = wrapping(offset + I64{8})
     }
-    shared3.rt_text_store(wrapping(value + ERROR_LIMIT), limit)
+    rt_text_store(wrapping(value + HOST_IO_ERROR_LIMIT), limit)
     value
 }
 
 // The entire presence word is interpreted, not a C Bool byte.
 host_context_equal: fn(left: I64, right: I64) -> Bool {
-    if (shared3.rt_text_word(left) != shared3.rt_text_word(right)) { return false }
-    left_present: shared3.rt_text_word(wrapping(left + CONTEXT_HAS_CODE)) != I64{0}
-    right_present: shared3.rt_text_word(wrapping(right + CONTEXT_HAS_CODE)) != I64{0}
+    if (rt_text_word(left) != rt_text_word(right)) { return false }
+    left_present: rt_text_word(wrapping(left + HOST_IO_CONTEXT_HAS_CODE)) != I64{0}
+    right_present: rt_text_word(wrapping(right + HOST_IO_CONTEXT_HAS_CODE)) != I64{0}
     if (left_present != right_present) { return false }
-    if (left_present && shared3.rt_text_word(wrapping(left + CONTEXT_CODE)) != shared3.rt_text_word(wrapping(right + CONTEXT_CODE))) {
+    if (left_present && rt_text_word(wrapping(left + HOST_IO_CONTEXT_CODE)) != rt_text_word(wrapping(right + HOST_IO_CONTEXT_CODE))) {
         return false
     }
-    return host_optional_text_equal(host_text_field(wrapping(left + CONTEXT_RESOURCE)), host_text_field(wrapping(right + CONTEXT_RESOURCE))) && host_optional_text_equal(host_text_field(wrapping(left + CONTEXT_CAUSE)), host_text_field(wrapping(right + CONTEXT_CAUSE)))
+    return host_optional_text_equal(host_text_field(wrapping(left + HOST_IO_CONTEXT_RESOURCE)), host_text_field(wrapping(right + HOST_IO_CONTEXT_RESOURCE))) && host_optional_text_equal(host_text_field(wrapping(left + HOST_IO_CONTEXT_CAUSE)), host_text_field(wrapping(right + HOST_IO_CONTEXT_CAUSE)))
 }
 
 host_optional_text_equal: fn(left: I64, right: I64) -> Bool {
     if (left == I64{0} || right == I64{0}) { return left == right }
-    return shared3.via_jet_rt_string_compare(left, right) == I64{0}
+    return jet_rt_string_compare(left, right) == I64{0}
 }
 
 #Export(c) jet_rt_handle_eq_io_context: fn(left: I64, right: I64) -> Bool {
@@ -218,25 +275,25 @@ host_optional_text_equal: fn(left: I64, right: I64) -> Bool {
 }
 
 #Export(c) jet_rt_handle_eq_io_error: fn(left: I64, right: I64) -> Bool {
-    kind: shared3.rt_text_word(left)
-    if (kind != shared3.rt_text_word(right)) { return false }
-    if (kind == shared3.HOST_IO_KIND_RESOURCE_LIMIT) {
-        return shared3.rt_text_word(wrapping(left + ERROR_LIMIT)) == shared3.rt_text_word(wrapping(right + ERROR_LIMIT))
+    kind: rt_text_word(left)
+    if (kind != rt_text_word(right)) { return false }
+    if (kind == HOST_IO_KIND_RESOURCE_LIMIT) {
+        return rt_text_word(wrapping(left + HOST_IO_ERROR_LIMIT)) == rt_text_word(wrapping(right + HOST_IO_ERROR_LIMIT))
     }
-    host_context_equal(wrapping(left + ERROR_CONTEXT), wrapping(right + ERROR_CONTEXT))
+    host_context_equal(wrapping(left + HOST_IO_ERROR_CONTEXT), wrapping(right + HOST_IO_ERROR_CONTEXT))
 }
 
-#Export(c) jet_rt_handle_clone_io_operation: fn(value: I64) -> I64 { shared3.encoding_enum_clone(value) }
+#Export(c) jet_rt_handle_clone_io_operation: fn(value: I64) -> I64 { encoding_enum_clone(value) }
 
-#Export(c) jet_rt_handle_drop_io_operation: fn(value: I64) { shared3.encoding_enum_drop(value) }
+#Export(c) jet_rt_handle_drop_io_operation: fn(value: I64) { encoding_enum_drop(value) }
 
 #Export(c) jet_rt_handle_eq_io_operation: fn(left: I64, right: I64) -> Bool {
-    shared3.encoding_enum_eq(left, right)
+    encoding_enum_eq(left, right)
 }
 
 // Streaming labels and the seed's custom JetDebug implementations at
 // preregeneration-.
-operation_label: fn(target: I64, ordinal: I64, debug_value: Bool) {
+host_io_operation_label: fn(target: I64, ordinal: I64, debug_value: Bool) {
     word: if {
         (ordinal == I64{0}) -> I64{1684104530}
         (ordinal == I64{1}) -> I64{435744764503}
@@ -253,234 +310,165 @@ operation_label: fn(target: I64, ordinal: I64, debug_value: Bool) {
         (ordinal == I64{4}) -> I64{6}
         else -> I64{5}
     }
-    shared3.rt_text_push_word(target, if debug_value { word } else { word + I64{32} }, length)
+    rt_text_push_word(target, if debug_value { word } else { word + I64{32} }, length)
 }
 
-kind_debug: fn(target: I64, kind: I64) {
+host_io_kind_debug: fn(target: I64, kind: I64) {
     if {
         (kind == I64{0}) -> {
-            shared3.rt_text_push_word(target, I64{5288467776652340809}, I64{8})
-            shared3.rt_text_push_word(target, I64{1953853550}, I64{4})
+            rt_text_push_word(target, I64{5288467776652340809}, I64{8})
+            rt_text_push_word(target, I64{1953853550}, I64{4})
         }
-        (kind == I64{1}) -> shared3.rt_text_push_word(target, I64{7236850772014821198}, I64{8})
+        (kind == I64{1}) -> rt_text_push_word(target, I64{7236850772014821198}, I64{8})
         (kind == I64{2}) -> {
-            shared3.rt_text_push_word(target, I64{7598543892949132624}, I64{8})
-            shared3.rt_text_push_word(target, I64{7234304299306872431}, I64{8})
+            rt_text_push_word(target, I64{7598543892949132624}, I64{8})
+            rt_text_push_word(target, I64{7234304299306872431}, I64{8})
         }
-        (kind == I64{3}) -> shared3.rt_text_push_word(target, I64{8391700773291780436}, I64{8})
-        (kind == I64{4}) -> shared3.rt_text_push_word(target, I64{7234307559156244803}, I64{8})
-        (kind == I64{5}) -> shared3.rt_text_push_word(target, I64{110386891156547}, I64{6})
-        (kind == I64{6}) -> shared3.rt_text_push_word(target, I64{7813573208857080400}, I64{8})
+        (kind == I64{3}) -> rt_text_push_word(target, I64{8391700773291780436}, I64{8})
+        (kind == I64{4}) -> rt_text_push_word(target, I64{7234307559156244803}, I64{8})
+        (kind == I64{5}) -> rt_text_push_word(target, I64{110386891156547}, I64{6})
+        (kind == I64{6}) -> rt_text_push_word(target, I64{7813573208857080400}, I64{8})
         (kind == I64{8}) -> {
-            shared3.rt_text_push_word(target, I64{7305808869231650130}, I64{8})
-            shared3.rt_text_push_word(target, I64{499984984396}, I64{5})
+            rt_text_push_word(target, I64{7305808869231650130}, I64{8})
+            rt_text_push_word(target, I64{499984984396}, I64{5})
         }
         (kind == I64{9}) -> {
-            shared3.rt_text_push_word(target, I64{5006142830275619905}, I64{8})
-            shared3.rt_text_push_word(target, I64{495874959736}, I64{5})
+            rt_text_push_word(target, I64{5006142830275619905}, I64{8})
+            rt_text_push_word(target, I64{495874959736}, I64{5})
         }
         (kind == I64{10}) -> {
-            shared3.rt_text_push_word(target, I64{8245933071047814741}, I64{8})
-            shared3.rt_text_push_word(target, I64{6579572}, I64{3})
+            rt_text_push_word(target, I64{8245933071047814741}, I64{8})
+            rt_text_push_word(target, I64{6579572}, I64{3})
         }
-        else -> shared3.rt_text_push_word(target, I64{491327616079}, I64{5})
+        else -> rt_text_push_word(target, I64{491327616079}, I64{5})
     }
 }
 
-kind_show: fn(target: I64, kind: I64) {
+host_io_kind_show: fn(target: I64, kind: I64) {
     if {
         (kind == I64{0}) -> {
-            shared3.rt_text_push_word(target, I64{2334106421097295465}, I64{8})
-            shared3.rt_text_push_word(target, I64{500186508905}, I64{5})
+            rt_text_push_word(target, I64{2334106421097295465}, I64{8})
+            rt_text_push_word(target, I64{500186508905}, I64{5})
         }
         (kind == I64{1}) -> {
-            shared3.rt_text_push_word(target, I64{7959390400869068654}, I64{8})
-            shared3.rt_text_push_word(target, I64{100}, I64{1})
+            rt_text_push_word(target, I64{7959390400869068654}, I64{8})
+            rt_text_push_word(target, I64{100}, I64{1})
         }
         (kind == I64{2}) -> {
-            shared3.via_jet_rt_string_builder_push(target, shared3.rt_static_text("permission denied"))
+            jet_rt_string_builder_push(target, rt_static_text("permission denied"))
         }
         (kind == I64{3}) -> {
-            shared3.rt_text_push_word(target, I64{8462017840422938996}, I64{8})
-            shared3.rt_text_push_word(target, I64{116}, I64{1})
+            rt_text_push_word(target, I64{8462017840422938996}, I64{8})
+            rt_text_push_word(target, I64{116}, I64{1})
         }
-        (kind == I64{4}) -> shared3.rt_text_push_word(target, I64{7234307559156244835}, I64{8})
-        (kind == I64{5}) -> shared3.rt_text_push_word(target, I64{110386891156579}, I64{6})
+        (kind == I64{4}) -> rt_text_push_word(target, I64{7234307559156244835}, I64{8})
+        (kind == I64{5}) -> rt_text_push_word(target, I64{110386891156579}, I64{6})
         (kind == I64{6}) -> {
-            shared3.rt_text_push_word(target, I64{7813573208857080432}, I64{8})
-            shared3.rt_text_push_word(target, I64{125822987035936}, I64{6})
+            rt_text_push_word(target, I64{7813573208857080432}, I64{8})
+            rt_text_push_word(target, I64{125822987035936}, I64{6})
         }
         else -> {
-            shared3.rt_text_push_word(target, I64{8030606864214339401}, I64{8})
-            shared3.rt_text_push_word(target, I64{114}, I64{1})
+            rt_text_push_word(target, I64{8030606864214339401}, I64{8})
+            rt_text_push_word(target, I64{114}, I64{1})
         }
     }
 }
 
-limit_label: fn(target: I64, limit: I64, debug_value: Bool) {
+host_io_limit_label: fn(target: I64, limit: I64, debug_value: Bool) {
     if debug_value {
         if {
-            (limit == I64{0}) -> shared3.rt_text_push_word(target, I64{7308613581609394519}, I64{8})
-            (limit == I64{1}) -> shared3.rt_text_push_word(target, I64{28549271801647171}, I64{7})  // CPUTime
-            (limit == I64{2}) -> shared3.rt_text_push_word(target, I64{133532402672973}, I64{6})
+            (limit == I64{0}) -> rt_text_push_word(target, I64{7308613581609394519}, I64{8})
+            (limit == I64{1}) -> rt_text_push_word(target, I64{28549271801647171}, I64{7})  // CPUTime
+            (limit == I64{2}) -> rt_text_push_word(target, I64{133532402672973}, I64{6})
             (limit == I64{3}) -> {
-                shared3.rt_text_push_word(target, I64{7308332046536241231}, I64{8})
-                shared3.rt_text_push_word(target, I64{115}, I64{1})
+                rt_text_push_word(target, I64{7308332046536241231}, I64{8})
+                rt_text_push_word(target, I64{115}, I64{1})
             }
-            else -> shared3.rt_text_push_word(target, I64{128047746676047}, I64{6})
+            else -> rt_text_push_word(target, I64{128047746676047}, I64{6})
         }
     } else {
         if {
             (limit == I64{0}) -> {
-                shared3.rt_text_push_word(target, I64{7883960305295581559}, I64{8})
-                shared3.rt_text_push_word(target, I64{101}, I64{1})
+                rt_text_push_word(target, I64{7883960305295581559}, I64{8})
+                rt_text_push_word(target, I64{101}, I64{1})
             }
-            (limit == I64{1}) -> shared3.rt_text_push_word(target, I64{7308613717771767875}, I64{8})
-            (limit == I64{2}) -> shared3.rt_text_push_word(target, I64{133532402673005}, I64{6})
+            (limit == I64{1}) -> rt_text_push_word(target, I64{7308613717771767875}, I64{8})
+            (limit == I64{2}) -> rt_text_push_word(target, I64{133532402673005}, I64{6})
             (limit == I64{3}) -> {
-                shared3.via_jet_rt_string_builder_push(target, shared3.rt_static_text("open file handles"))
+                jet_rt_string_builder_push(target, rt_static_text("open file handles"))
             }
-            else -> shared3.rt_text_push_word(target, I64{128047746676079}, I64{6})
+            else -> rt_text_push_word(target, I64{128047746676079}, I64{6})
         }
     }
 }
 
-optional_debug: fn(target: I64, text: I64) {
-    if (text == I64{0}) { shared3.rt_text_push_word(target, I64{1701736270}, I64{4}) } else {
-        shared3.rt_text_push_word(target, I64{678191446}, I64{4})
-        text_debug.rt_text_push_rust_debug_str(target, text)
-        shared3.rt_text_push_word(target, I64{41}, I64{1})
+host_io_optional_debug: fn(target: I64, text: I64) {
+    if (text == I64{0}) { rt_text_push_word(target, I64{1701736270}, I64{4}) } else {
+        rt_text_push_word(target, I64{678191446}, I64{4})
+        rt_text_push_rust_debug_str(target, text)
+        rt_text_push_word(target, I64{41}, I64{1})
     }
 }
 
 host_context_debug_into: fn(target: I64, value: I64) {
-    shared3.via_jet_rt_string_builder_push(target, shared3.rt_static_text("IOContext {{ operation: "))
-    operation_label(target, shared3.rt_text_word(value), true)
-    shared3.rt_text_push_word(target, I64{8247620834012831788}, I64{8})
-    shared3.rt_text_push_word(target, I64{540697955}, I64{4})
-    optional_debug(target, host_text_field(wrapping(value + CONTEXT_RESOURCE)))
-    shared3.rt_text_push_word(target, I64{7237112387817381932}, I64{8})
-    shared3.rt_text_push_word(target, I64{2112101}, I64{3})
-    if (shared3.rt_text_word(wrapping(value + CONTEXT_HAS_CODE)) == I64{0}) {
-        shared3.rt_text_push_word(target, I64{1701736270}, I64{4})
+    jet_rt_string_builder_push(target, rt_static_text("IOContext {{ operation: "))
+    host_io_operation_label(target, rt_text_word(value), true)
+    rt_text_push_word(target, I64{8247620834012831788}, I64{8})
+    rt_text_push_word(target, I64{540697955}, I64{4})
+    host_io_optional_debug(target, host_text_field(wrapping(value + HOST_IO_CONTEXT_RESOURCE)))
+    rt_text_push_word(target, I64{7237112387817381932}, I64{8})
+    rt_text_push_word(target, I64{2112101}, I64{3})
+    if (rt_text_word(wrapping(value + HOST_IO_CONTEXT_HAS_CODE)) == I64{0}) {
+        rt_text_push_word(target, I64{1701736270}, I64{4})
     } else {
-        shared3.rt_text_push_word(target, I64{678191446}, I64{4})
-        shared3.rt_text_push_number(target, shared3.rt_text_word(wrapping(value + CONTEXT_CODE)))
-        shared3.rt_text_push_word(target, I64{41}, I64{1})
+        rt_text_push_word(target, I64{678191446}, I64{4})
+        rt_text_push_number(target, rt_text_word(wrapping(value + HOST_IO_CONTEXT_CODE)))
+        rt_text_push_word(target, I64{41}, I64{1})
     }
-    shared3.rt_text_push_word(target, I64{4207896374829850668}, I64{8})
-    shared3.rt_text_push_word(target, I64{32}, I64{1})
-    optional_debug(target, host_text_field(wrapping(value + CONTEXT_CAUSE)))
-    shared3.rt_text_push_word(target, I64{32032}, I64{2})  // " }"
+    rt_text_push_word(target, I64{4207896374829850668}, I64{8})
+    rt_text_push_word(target, I64{32}, I64{1})
+    host_io_optional_debug(target, host_text_field(wrapping(value + HOST_IO_CONTEXT_CAUSE)))
+    rt_text_push_word(target, I64{32032}, I64{2})  // " }"
 }
 
 #Export(c) jet_rt_handle_debug_io_context_into: fn(out: I64, value: I64) {
-    result: shared3.via_jet_rt_string_builder_new()
+    result: jet_rt_string_builder_new()
     host_context_debug_into(result, value)
-    shared3.via_jet_rt_string_builder_finish_into(out, result)
-}
-
-#Export(c) jet_rt_handle_debug_io_error_into: fn(out: I64, value: I64) { shared3.via_jet_rt_string_builder_finish_into(out, shared3.rt_io_error_debug(value)) }
-
-#Export(c) jet_rt_handle_show_io_error_into: fn(out: I64, value: I64) { shared3.via_jet_rt_string_builder_finish_into(out, shared3.rt_io_error_show(value)) }
-
-#Export(c) jet_rt_handle_display_io_error_into: fn(out: I64, value: I64) { shared3.via_jet_rt_string_builder_finish_into(out, shared3.rt_io_error_show(value)) }
-
-shared3: module {
-// The IOError of `kind` through `error`: `path` is the borrowed resource
-// (cloned; 0 for None), `cause` owned (a fresh owner or a static text; 0 for
-// None), and a nonzero `code` is the OS code. The answer is 0, the route's
-// failure.
-compiler_fs_error: fn(kind: I64, operation: I64, path: I64, code: I64, cause: I64, error: I64) -> I64 {
-    value: alloc.jet_rt_alloc(IO_ERROR_BYTES, I64{8})
-    context: wrapping(value + ERROR_CONTEXT)
-    rt_text_store(value, kind)
-    rt_text_store(context, operation)
-    host_text_field_clone(wrapping(context + CONTEXT_RESOURCE), path)
-    rt_text_store(wrapping(context + CONTEXT_HAS_CODE), if (code == I64{0}) { I64{0} } else { I64{1} })
-    rt_text_store(wrapping(context + CONTEXT_CODE), code)
-    host_text_field_take(wrapping(context + CONTEXT_CAUSE), cause)
-    rt_text_store(wrapping(value + ERROR_LIMIT), I64{0})
-    rt_text_store(error, value)
-    I64{0}
-}
-
-// IOError.Other with no OS code (compiler_fs_error).
-io_other: fn(operation: I64, resource: I64, cause: I64, error: I64) -> I64 {
-    compiler_fs_error(HOST_IO_KIND_OTHER, operation, resource, I64{0}, cause, error)
-}
-
-// Match jet_stdio_error -> IOError.other: cause contains the OS description,
-// but os_code itself is absent. Resources and causes are owned only on error.
-host_stdio_result: fn(failure: I64, operation: I64, stderr: Bool, error: I64) -> I64 {
-    if (failure == I64{0}) { return I64{1} }
-    resource: if {
-        stderr -> rt_static_text("stderr")
-        else -> rt_static_text("stdout")
-    }
-    io_other(operation, resource, host_stdio_cause(failure), error)
-}
-
-// The owned OS description of a nonzero stdio failure (0, -errno or
-// HOST_WRITE_ZERO): io.Error's Display, as IOError.other's cause carries it.
-host_stdio_cause: fn(failure: I64) -> I64 {
-    if (failure == WRITE_ZERO) { return host_write_zero_text() }
-    host_errno_cause(wrapping(I64{0} - failure))
-}
-
-host_error_context: fn(value: I64, kind: I64) -> I64 {
-    // `value` borrows a complete error header; the selected payload must match
-    // its canonical tag.
-    if (rt_text_word(value) != kind) {
-        host_record_index_refused()
-        return I64{0}
-    }
-    host_context_copy(wrapping(value + ERROR_CONTEXT))
-}
-
-host_error_with_context: fn(context: I64, kind: I64) -> I64 {
-    value: alloc.jet_rt_alloc(IO_ERROR_BYTES, I64{8})
-    // `context` transfers its initialized words and owned texts into the
-    // fresh error; only the context header is then freed.
-    rt_text_store(value, kind)
-    rt_text_bytes_copy(wrapping(value + ERROR_CONTEXT), context, CONTEXT_BYTES)
-    rt_text_store(wrapping(value + ERROR_LIMIT), I64{0})
-    alloc.jet_rt_free(context, CONTEXT_BYTES, I64{8})
-    value
+    jet_rt_string_builder_finish_into(out, result)
 }
 
 // IOError's Debug text, as a new handle.
 rt_io_error_debug: fn(value: I64) -> I64 {
-    result: via_jet_rt_string_builder_new()
+    result: jet_rt_string_builder_new()
     kind: rt_text_word(value)
-    kind_debug(result, kind)
+    host_io_kind_debug(result, kind)
     rt_text_push_word(result, I64{40}, I64{1})
     if (kind == HOST_IO_KIND_RESOURCE_LIMIT) {
-        limit_label(result, rt_text_word(wrapping(value + ERROR_LIMIT)), true)
-    } else { host_context_debug_into(result, wrapping(value + ERROR_CONTEXT)) }
+        host_io_limit_label(result, rt_text_word(wrapping(value + HOST_IO_ERROR_LIMIT)), true)
+    } else { host_context_debug_into(result, wrapping(value + HOST_IO_ERROR_CONTEXT)) }
     rt_text_push_word(result, I64{41}, I64{1})
     result
 }
 
 // IOError's Show text, which its Display repeats, as a new handle.
 rt_io_error_show: fn(value: I64) -> I64 {
-    result: via_jet_rt_string_builder_new()
+    result: jet_rt_string_builder_new()
     kind: rt_text_word(value)
     if (kind == HOST_IO_KIND_RESOURCE_LIMIT) {
-        via_jet_rt_string_builder_push(result, rt_static_text("process resource limit exceeded: "))
-        limit_label(result, rt_text_word(wrapping(value + ERROR_LIMIT)), false)
+        jet_rt_string_builder_push(result, rt_static_text("process resource limit exceeded: "))
+        host_io_limit_label(result, rt_text_word(wrapping(value + HOST_IO_ERROR_LIMIT)), false)
     } else {
-        kind_show(result, kind)
+        host_io_kind_show(result, kind)
         rt_text_push_word(result, I64{2334956330985808928}, I64{8})
-        context: wrapping(value + ERROR_CONTEXT)
-        operation_label(result, rt_text_word(context), false)
-        resource: host_text_field(wrapping(context + CONTEXT_RESOURCE))
+        context: wrapping(value + HOST_IO_ERROR_CONTEXT)
+        host_io_operation_label(result, rt_text_word(context), false)
+        resource: host_text_field(wrapping(context + HOST_IO_CONTEXT_RESOURCE))
         if (resource != I64{0}) {
             rt_text_push_word(result, I64{24608}, I64{2})  // " `"
             rt_text_append(result, rt_text_data(resource), rt_text_len(resource))
             rt_text_push_word(result, I64{96}, I64{1})
         }
-        cause: host_text_field(wrapping(context + CONTEXT_CAUSE))
+        cause: host_text_field(wrapping(context + HOST_IO_CONTEXT_CAUSE))
         if (cause != I64{0}) {
             rt_text_push_word(result, I64{8250}, I64{2})  // ": "
             rt_text_append(result, rt_text_data(cause), rt_text_len(cause))
@@ -488,6 +476,9 @@ rt_io_error_show: fn(value: I64) -> I64 {
     }
     result
 }
-via_jet_rt_observe_io_quiescent: fn() -> Bool { jet_rt_observe_io_quiescent() }
-via_jet_rt_handle_drop_io_error: fn(value: I64) { jet_rt_handle_drop_io_error(value) }
-}
+
+#Export(c) jet_rt_handle_debug_io_error_into: fn(out: I64, value: I64) { jet_rt_string_builder_finish_into(out, rt_io_error_debug(value)) }
+
+#Export(c) jet_rt_handle_show_io_error_into: fn(out: I64, value: I64) { jet_rt_string_builder_finish_into(out, rt_io_error_show(value)) }
+
+#Export(c) jet_rt_handle_display_io_error_into: fn(out: I64, value: I64) { jet_rt_string_builder_finish_into(out, rt_io_error_show(value)) }

@@ -4,21 +4,16 @@
 // destructor: it is a plain word). Call n + 1 stops with the stack overflow
 // report (E3012) before the body runs, and the count is left as it was.
 
-use {
-    thread
-    trap
-}
-
-key4: fn(site: I64) -> I64 {
-    existing: shared3.sync_load(site)
+depth_key: fn(site: I64) -> I64 {
+    existing: sync_load(site)
     if (existing != I64{0}) { return existing }
-    shared3.thread_lock(shared3.tls_registry)
-    ^key: shared3.sync_load(site)
+    sync_thread_lock(thread_tls_registry)
+    ^key: sync_load(site)
     if (key == I64{0}) {
-        key = shared3.tls_key_new_locked(I64{0}, I64{0})
-        shared3.sync_store(site, key)
+        key = thread_tls_key_new_locked(I64{0}, I64{0})
+        sync_store(site, key)
     }
-    shared3.thread_unlock(shared3.tls_registry)
+    sync_thread_unlock(thread_tls_registry)
     key
 }
 
@@ -27,19 +22,17 @@ key4: fn(site: I64) -> I64 {
 // registry row's `what` naming the function). In a task the stop is
 // published and this returns; the caller's stop check takes the edge.
 #Export(c) jet_rt_depth_enter: fn(site: I64, limit: I64, message: I64, message_len: I64) {
-    key: key4(site)
-    depth: thread.jet_rt_tls_get(key) + I64{1}
+    key: depth_key(site)
+    depth: jet_rt_tls_get(key) + I64{1}
     if (depth > limit) {
-        trap.jet_rt_coded_stop(shared3.rt_static_text("E3012"), shared3.rt_text_lossy(message, message_len))
+        jet_rt_coded_stop(rt_static_text("E3012"), rt_text_lossy(message, message_len))
         return
     }
-    thread.jet_rt_tls_set(key, depth)
+    jet_rt_tls_set(key, depth)
 }
 
 // The return or stop of a call jet_rt_depth_enter counted.
 #Export(c) jet_rt_depth_leave: fn(site: I64) {
-    key: shared3.sync_load(site)
-    thread.jet_rt_tls_set(key, thread.jet_rt_tls_get(key) - I64{1})
+    key: sync_load(site)
+    jet_rt_tls_set(key, jet_rt_tls_get(key) - I64{1})
 }
-
-shared3: module {}

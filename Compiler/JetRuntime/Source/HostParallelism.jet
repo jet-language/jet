@@ -1,8 +1,3 @@
-use {
-    alloc
-    int
-}
-
 // Native available_parallelism (Linux sched_getaffinity and cgroups v1/v2 quota).
 // The scheduler pool, core.sys.cpu_count and the parallel kernels
 // all call that single probe, so the scheduler and jet_sys_cpu_count_raw
@@ -46,34 +41,34 @@ CPU_CTX_SCRATCH: I64{96}
 
 CPU_CTX_BYTES: I64{104}
 
-cpu_word: fn(address: I64) -> I64 { shared3.rt_text_word(address) }
+cpu_word: fn(address: I64) -> I64 { rt_text_word(address) }
 
-cpu_put: fn(address: I64, value: I64) { shared3.rt_text_store(address, value) }
+cpu_put: fn(address: I64, value: I64) { rt_text_store(address, value) }
 
 cpu_min: fn(a: I64, b: I64) -> I64 { if (a < b) { a } else { b } }
 
 cpu_ctx_new: fn(root: I64, root_len: I64) -> I64 {
-    ctx: alloc.jet_rt_alloc(CPU_CTX_BYTES, I64{8})
-    shared3.zero3(ctx, CPU_CTX_BYTES)
+    ctx: jet_rt_alloc(CPU_CTX_BYTES, I64{8})
+    thread_zero(ctx, CPU_CTX_BYTES)
     cpu_put(wrapping(ctx + CPU_CTX_ROOT), root)
     cpu_put(wrapping(ctx + CPU_CTX_ROOT_LEN), root_len)
-    cpu_put(wrapping(ctx + CPU_CTX_PATH), alloc.jet_rt_alloc(CPU_PATH_CAPACITY + I64{8}, I64{8}))
-    cpu_put(wrapping(ctx + CPU_CTX_GROUP), alloc.jet_rt_alloc(CPU_PATH_CAPACITY, I64{8}))
-    cpu_put(wrapping(ctx + CPU_CTX_MOUNT), alloc.jet_rt_alloc(CPU_PATH_CAPACITY, I64{8}))
-    cpu_put(wrapping(ctx + CPU_CTX_SCRATCH), alloc.jet_rt_alloc(I64{160}, I64{8}))
+    cpu_put(wrapping(ctx + CPU_CTX_PATH), jet_rt_alloc(CPU_PATH_CAPACITY + I64{8}, I64{8}))
+    cpu_put(wrapping(ctx + CPU_CTX_GROUP), jet_rt_alloc(CPU_PATH_CAPACITY, I64{8}))
+    cpu_put(wrapping(ctx + CPU_CTX_MOUNT), jet_rt_alloc(CPU_PATH_CAPACITY, I64{8}))
+    cpu_put(wrapping(ctx + CPU_CTX_SCRATCH), jet_rt_alloc(I64{160}, I64{8}))
     ctx
 }
 
 cpu_ctx_drop: fn(ctx: I64) {
-    alloc.jet_rt_free(cpu_word(wrapping(ctx + CPU_CTX_PATH)), CPU_PATH_CAPACITY + I64{8}, I64{8})
-    alloc.jet_rt_free(cpu_word(wrapping(ctx + CPU_CTX_GROUP)), CPU_PATH_CAPACITY, I64{8})
-    alloc.jet_rt_free(cpu_word(wrapping(ctx + CPU_CTX_MOUNT)), CPU_PATH_CAPACITY, I64{8})
-    alloc.jet_rt_free(cpu_word(wrapping(ctx + CPU_CTX_SCRATCH)), I64{160}, I64{8})
+    jet_rt_free(cpu_word(wrapping(ctx + CPU_CTX_PATH)), CPU_PATH_CAPACITY + I64{8}, I64{8})
+    jet_rt_free(cpu_word(wrapping(ctx + CPU_CTX_GROUP)), CPU_PATH_CAPACITY, I64{8})
+    jet_rt_free(cpu_word(wrapping(ctx + CPU_CTX_MOUNT)), CPU_PATH_CAPACITY, I64{8})
+    jet_rt_free(cpu_word(wrapping(ctx + CPU_CTX_SCRATCH)), I64{160}, I64{8})
     capacity: cpu_word(wrapping(ctx + CPU_CTX_FILE_CAP))
     if (capacity != I64{0}) {
-        alloc.jet_rt_free(cpu_word(wrapping(ctx + CPU_CTX_FILE)), capacity, I64{8})
+        jet_rt_free(cpu_word(wrapping(ctx + CPU_CTX_FILE)), capacity, I64{8})
     }
-    alloc.jet_rt_free(ctx, CPU_CTX_BYTES, I64{8})
+    jet_rt_free(ctx, CPU_CTX_BYTES, I64{8})
 }
 
 // PathBuf.push of a relative path: append each component; empty and `.`
@@ -82,11 +77,11 @@ cpu_path_append: fn(ctx: I64, data_value: I64, length: I64) {
     path: cpu_word(wrapping(ctx + CPU_CTX_PATH))
     ^at: I64{0}
     loop at < length {
-        loop at < length && shared3.rt_text_byte(wrapping(data_value + at)) == (I64{47}) { at += I64{1} }
+        loop at < length && rt_text_byte(wrapping(data_value + at)) == (I64{47}) { at += I64{1} }
         start: at
-        loop at < length && shared3.rt_text_byte(wrapping(data_value + at)) != (I64{47}) { at += I64{1} }
+        loop at < length && rt_text_byte(wrapping(data_value + at)) != (I64{47}) { at += I64{1} }
         size: at - start
-        if (size == I64{0} || (size == I64{1} && shared3.rt_text_byte(wrapping(data_value + start)) == I64{46})) {
+        if (size == I64{0} || (size == I64{1} && rt_text_byte(wrapping(data_value + start)) == I64{46})) {
             skip
         }
         used: cpu_word(wrapping(ctx + CPU_CTX_PATH_LEN))
@@ -94,14 +89,14 @@ cpu_path_append: fn(ctx: I64, data_value: I64, length: I64) {
             cpu_put(wrapping(ctx + CPU_CTX_OVERFLOW), I64{1})
             return
         }
-        shared3.rt_text_put(wrapping(path + used), I64{47})
-        shared3.rt_text_bytes_copy(wrapping(wrapping(path + used) + I64{1}), wrapping(data_value + start), size)
+        rt_text_put(wrapping(path + used), I64{47})
+        rt_text_bytes_copy(wrapping(wrapping(path + used) + I64{1}), wrapping(data_value + start), size)
         cpu_put(wrapping(ctx + CPU_CTX_PATH_LEN), used + I64{1} + size)
     }
 }
 
 cpu_path_append_text: fn(ctx: I64, text: I64) {
-    cpu_path_append(ctx, shared3.rt_text_data(text), shared3.rt_text_len(text))
+    cpu_path_append(ctx, rt_text_data(text), rt_text_len(text))
 }
 
 // An absolute path replaces the buffer (PathBuf.push of an absolute path),
@@ -114,7 +109,7 @@ cpu_path_set: fn(ctx: I64, data_value: I64, length: I64) {
 }
 
 cpu_path_set_text: fn(ctx: I64, text: I64) {
-    cpu_path_set(ctx, shared3.rt_text_data(text), shared3.rt_text_len(text))
+    cpu_path_set(ctx, rt_text_data(text), rt_text_len(text))
 }
 
 // PathBuf.pop: drop the last component; the root itself cannot be popped.
@@ -124,7 +119,7 @@ cpu_path_pop: fn(ctx: I64) -> Bool {
     if (at == I64{0}) { return false }
     loop at > (I64{0}) {
         at -= I64{1}
-        if (shared3.rt_text_byte(wrapping(path + at)) == I64{47}) { break }
+        if (rt_text_byte(wrapping(path + at)) == I64{47}) { break }
     }
     cpu_put(wrapping(ctx + CPU_CTX_PATH_LEN), at)
     true
@@ -132,7 +127,7 @@ cpu_path_pop: fn(ctx: I64) -> Bool {
 
 cpu_mount_capture: fn(ctx: I64) {
     length: cpu_word(wrapping(ctx + CPU_CTX_PATH_LEN))
-    shared3.rt_text_bytes_copy(cpu_word(wrapping(ctx + CPU_CTX_MOUNT)), cpu_word(wrapping(ctx + CPU_CTX_PATH)), length)
+    rt_text_bytes_copy(cpu_word(wrapping(ctx + CPU_CTX_MOUNT)), cpu_word(wrapping(ctx + CPU_CTX_PATH)), length)
     cpu_put(wrapping(ctx + CPU_CTX_MOUNT_LEN), length)
 }
 
@@ -143,17 +138,17 @@ cpu_path_within_mount: fn(ctx: I64) -> Bool {
     mount: cpu_word(wrapping(ctx + CPU_CTX_MOUNT))
     prefix: cpu_word(wrapping(ctx + CPU_CTX_MOUNT_LEN))
     if (length < prefix) { return false }
-    if !shared3.rt_text_equal_bytes(path, mount, prefix) { return false }
-    length == prefix || shared3.rt_text_byte(wrapping(path + prefix)) == I64{47}
+    if !rt_text_equal_bytes(path, mount, prefix) { return false }
+    length == prefix || rt_text_byte(wrapping(path + prefix)) == I64{47}
 }
 
 cpu_path_terminate: fn(ctx: I64) -> I64 {
     path: cpu_word(wrapping(ctx + CPU_CTX_PATH))
     length: cpu_word(wrapping(ctx + CPU_CTX_PATH_LEN))
     if (length == I64{0}) {
-        shared3.rt_text_put(path, I64{47})
-        shared3.rt_text_put(wrapping(path + I64{1}), I64{0})
-    } else { shared3.rt_text_put(wrapping(path + length), I64{0}) }
+        rt_text_put(path, I64{47})
+        rt_text_put(wrapping(path + I64{1}), I64{0})
+    } else { rt_text_put(wrapping(path + length), I64{0}) }
     path
 }
 
@@ -161,14 +156,14 @@ cpu_path_terminate: fn(ctx: I64) -> I64 {
 // "not there" for these callers.
 cpu_exists: fn(ctx: I64) -> Bool {
     if (cpu_word(wrapping(ctx + CPU_CTX_OVERFLOW)) != I64{0}) { return false }
-    shared3.host_sys_stat(cpu_path_terminate(ctx), cpu_word(wrapping(ctx + CPU_CTX_SCRATCH))) == I64{0}
+    host_sys_stat(cpu_path_terminate(ctx), cpu_word(wrapping(ctx + CPU_CTX_SCRATCH))) == I64{0}
 }
 
 // File.open (O_RDONLY|O_CLOEXEC) + read_to_end, EINTR retried. The bytes
 // stay in the context's reusable buffer.
 cpu_read: fn(ctx: I64) -> Bool {
     if (cpu_word(wrapping(ctx + CPU_CTX_OVERFLOW)) != I64{0}) { return false }
-    fd: shared3.host_sys_open(cpu_path_terminate(ctx), I64{524288}, I64{0})
+    fd: host_sys_open(cpu_path_terminate(ctx), I64{524288}, I64{0})
     if (fd < I64{0}) { return false }
     ^used: I64{0}
     ^ok: true
@@ -176,17 +171,17 @@ cpu_read: fn(ctx: I64) -> Bool {
         capacity: cpu_word(wrapping(ctx + CPU_CTX_FILE_CAP))
         if (used == capacity) {
             grown: if (capacity == I64{0}) { I64{512} } else { capacity * I64{2} }
-            bytes: alloc.jet_rt_alloc(grown, I64{8})
+            bytes: jet_rt_alloc(grown, I64{8})
             if (used != I64{0}) {
-                shared3.rt_text_bytes_copy(bytes, cpu_word(wrapping(ctx + CPU_CTX_FILE)), used)
+                rt_text_bytes_copy(bytes, cpu_word(wrapping(ctx + CPU_CTX_FILE)), used)
             }
             if (capacity != I64{0}) {
-                alloc.jet_rt_free(cpu_word(wrapping(ctx + CPU_CTX_FILE)), capacity, I64{8})
+                jet_rt_free(cpu_word(wrapping(ctx + CPU_CTX_FILE)), capacity, I64{8})
             }
             cpu_put(wrapping(ctx + CPU_CTX_FILE), bytes)
             cpu_put(wrapping(ctx + CPU_CTX_FILE_CAP), grown)
         }
-        count: shared3.host_sys_read(fd, cpu_word(wrapping(ctx + CPU_CTX_FILE)) + used, cpu_word(wrapping(ctx + CPU_CTX_FILE_CAP)) - used)
+        count: host_sys_read(fd, cpu_word(wrapping(ctx + CPU_CTX_FILE)) + used, cpu_word(wrapping(ctx + CPU_CTX_FILE_CAP)) - used)
         if (count == I64{-4}) { skip }
         if (count < I64{0}) {
             ok = false
@@ -195,31 +190,31 @@ cpu_read: fn(ctx: I64) -> Bool {
         if (count == I64{0}) { break }
         used += count
     }
-    ^_: shared3.host_sys_close(fd)
+    ^_: host_sys_close(fd)
     cpu_put(wrapping(ctx + CPU_CTX_FILE_LEN), used)
     ok
 }
 
 cpu_find: fn(data_value: I64, from: I64, end: I64, byte: I64) -> I64 {
     ^at: from
-    loop at < end && shared3.rt_text_byte(wrapping(data_value + at)) != byte { at += I64{1} }
+    loop at < end && rt_text_byte(wrapping(data_value + at)) != byte { at += I64{1} }
     at
 }
 
 cpu_space: fn(byte: I64) -> Bool { byte == I64{32} || (byte >= I64{9} && byte <= I64{13}) }
 
 cpu_bytes_are: fn(data_value: I64, length: I64, text: I64) -> Bool {
-    length == shared3.rt_text_len(text) && shared3.rt_text_equal_bytes(data_value, shared3.rt_text_data(text), length)
+    length == rt_text_len(text) && rt_text_equal_bytes(data_value, rt_text_data(text), length)
 }
 
 // usize.from_str: optional `+`, then one or more ASCII digits.
 cpu_parse: fn(data_value: I64, length: I64, out: I64) -> Bool {
     ^at: I64{0}
-    if (length > I64{0} && shared3.rt_text_byte(data_value) == I64{43}) { at = I64{1} }
+    if (length > I64{0} && rt_text_byte(data_value) == I64{43}) { at = I64{1} }
     if (at == length) { return false }
     ^value: I64{0}
     loop at < length {
-        byte: shared3.rt_text_byte(wrapping(data_value + at))
+        byte: rt_text_byte(wrapping(data_value + at))
         if (byte < I64{48} || byte > I64{57}) { return false }
         digit: byte - I64{48}
         if (value > (CPU_UNLIMITED - digit) / I64{10}) { return false }
@@ -232,7 +227,7 @@ cpu_parse: fn(data_value: I64, length: I64, out: I64) -> Bool {
 
 // A comma-separated list contains the exact element `cpu`.
 cpu_list_has_cpu: fn(data_value: I64, length: I64) -> Bool {
-    cpu: shared3.rt_static_text("cpu")
+    cpu: rt_static_text("cpu")
     ^at: I64{0}
     loop at <= length {
         end: cpu_find(data_value, at, length, I64{44})
@@ -247,21 +242,21 @@ cpu_list_has_cpu: fn(data_value: I64, length: I64) -> Bool {
 // (the try block's `?`), keeping the quota found so far.
 cpu_quota_v2: fn(ctx: I64) -> I64 {
     ^quota: CPU_UNLIMITED
-    cpu_path_set_text(ctx, shared3.rt_static_text("/sys/fs/cgroup"))
+    cpu_path_set_text(ctx, rt_static_text("/sys/fs/cgroup"))
     cpu_mount_capture(ctx)
     cpu_path_append(ctx, cpu_word(wrapping(ctx + CPU_CTX_GROUP)), cpu_word(wrapping(ctx + CPU_CTX_GROUP_LEN)))
-    cpu_path_append_text(ctx, shared3.rt_static_text("cgroup.controllers"))
+    cpu_path_append_text(ctx, rt_static_text("cgroup.controllers"))
     if !cpu_exists(ctx) { return CPU_UNLIMITED }
     ^_: cpu_path_pop(ctx)
     values: cpu_word(wrapping(ctx + CPU_CTX_SCRATCH))
     loop cpu_path_within_mount(ctx) {
-        cpu_path_append_text(ctx, shared3.rt_static_text("cpu.max"))
+        cpu_path_append_text(ctx, rt_static_text("cpu.max"))
         if cpu_read(ctx) {
             buf_data: cpu_word(wrapping(ctx + CPU_CTX_FILE))
             length: cpu_word(wrapping(ctx + CPU_CTX_FILE_LEN))
             if (length == I64{0}) { return quota }
             ^line: cpu_find(buf_data, I64{0}, length, I64{10})
-            if (line < length && line > I64{0} && shared3.rt_text_byte(wrapping(wrapping(buf_data + line) - I64{1})) == I64{13}) {
+            if (line < length && line > I64{0} && rt_text_byte(wrapping(wrapping(buf_data + line) - I64{1})) == I64{13}) {
                 line -= I64{1}
             }
             first: cpu_find(buf_data, I64{0}, line, I64{32})
@@ -287,8 +282,8 @@ cpu_parse_file: fn(ctx: I64, name: I64, out: I64) -> Bool {
     data_value: cpu_word(wrapping(ctx + CPU_CTX_FILE))
     ^start: I64{0}
     ^end: cpu_word(wrapping(ctx + CPU_CTX_FILE_LEN))
-    loop start < end && cpu_space(shared3.rt_text_byte(wrapping(data_value + start))) { start += I64{1} }
-    loop end > start && cpu_space(shared3.rt_text_byte(wrapping(wrapping(data_value + end) - I64{1}))) {
+    loop start < end && cpu_space(rt_text_byte(wrapping(data_value + start))) { start += I64{1} }
+    loop end > start && cpu_space(rt_text_byte(wrapping(wrapping(data_value + end) - I64{1}))) {
         end -= I64{1}
     }
     cpu_parse(wrapping(data_value + start), end - start, out)
@@ -297,13 +292,13 @@ cpu_parse_file: fn(ctx: I64, name: I64, out: I64) -> Bool {
 // find_mountpoint. Every `?` aborts the whole scan (None).
 // Sets the path to mount + trimmed group and captures the mount.
 cpu_find_mountpoint: fn(ctx: I64) -> Bool {
-    cpu_path_set_text(ctx, shared3.rt_static_text("/proc/self/mountinfo"))
+    cpu_path_set_text(ctx, rt_static_text("/proc/self/mountinfo"))
     if !cpu_read(ctx) { return false }
     data_value: cpu_word(wrapping(ctx + CPU_CTX_FILE))
     length: cpu_word(wrapping(ctx + CPU_CTX_FILE_LEN))
     group: cpu_word(wrapping(ctx + CPU_CTX_GROUP))
     group_len: cpu_word(wrapping(ctx + CPU_CTX_GROUP_LEN))
-    fields: alloc.jet_rt_alloc(I64{80}, I64{8})
+    fields: jet_rt_alloc(I64{80}, I64{8})
     ^at: I64{0}
     loop at < length {
         newline: cpu_find(data_value, at, length, I64{10})
@@ -311,19 +306,19 @@ cpu_find_mountpoint: fn(ctx: I64) -> Bool {
         ^start: at
         ^end: newline
         at = next_line
-        loop start < end && cpu_space(shared3.rt_text_byte(wrapping(data_value + start))) { start += I64{1} }
-        loop end > start && cpu_space(shared3.rt_text_byte(wrapping(wrapping(data_value + end) - I64{1}))) {
+        loop start < end && cpu_space(rt_text_byte(wrapping(data_value + start))) { start += I64{1} }
+        loop end > start && cpu_space(rt_text_byte(wrapping(wrapping(data_value + end) - I64{1}))) {
             end -= I64{1}
         }
         // Field starts: 0..4 from the front; count every ' ' separated field.
         ^count: I64{1}
         ^cursor: start
         loop cursor < end {
-            if (shared3.rt_text_byte(wrapping(data_value + cursor)) == I64{32}) { count += I64{1} }
+            if (rt_text_byte(wrapping(data_value + cursor)) == I64{32}) { count += I64{1} }
             cursor += I64{1}
         }
         if (count < I64{8}) {
-            alloc.jet_rt_free(fields, I64{80}, I64{8})
+            jet_rt_free(fields, I64{80}, I64{8})
             return false
         }
         // Record start offsets of fields 3, 4, n-3 and n-1 (with ends).
@@ -352,13 +347,13 @@ cpu_find_mountpoint: fn(ctx: I64) -> Bool {
         }
         kind: cpu_word(wrapping(fields + I64{32}))
         options: cpu_word(wrapping(fields + I64{48}))
-        if !cpu_bytes_are(wrapping(data_value + kind), cpu_word(wrapping(fields + I64{40})) - kind, shared3.rt_static_text("cgroup")) || !cpu_list_has_cpu(wrapping(data_value + options), cpu_word(wrapping(fields + I64{56})) - options) {
+        if !cpu_bytes_are(wrapping(data_value + kind), cpu_word(wrapping(fields + I64{40})) - kind, rt_static_text("cgroup")) || !cpu_list_has_cpu(wrapping(data_value + options), cpu_word(wrapping(fields + I64{56})) - options) {
             skip
         }
         sub: cpu_word(fields)
         sub_end: cpu_word(wrapping(fields + I64{8}))
-        if (sub == sub_end || shared3.rt_text_byte(wrapping(data_value + sub)) != I64{47}) {
-            alloc.jet_rt_free(fields, I64{80}, I64{8})
+        if (sub == sub_end || rt_text_byte(wrapping(data_value + sub)) != I64{47}) {
+            jet_rt_free(fields, I64{80}, I64{8})
             return false
         }
         // Normalize the bind-mount root into the mount buffer, then compare
@@ -367,33 +362,33 @@ cpu_find_mountpoint: fn(ctx: I64) -> Bool {
         ^normalized: I64{0}
         ^part: sub
         loop part < sub_end {
-            loop part < sub_end && shared3.rt_text_byte(wrapping(data_value + part)) == (I64{47}) {
+            loop part < sub_end && rt_text_byte(wrapping(data_value + part)) == (I64{47}) {
                 part += I64{1}
             }
             begin: part
             part = cpu_find(data_value, part, sub_end, I64{47})
             size: part - begin
-            if (size == I64{0} || (size == I64{1} && shared3.rt_text_byte(wrapping(data_value + begin)) == I64{46})) {
+            if (size == I64{0} || (size == I64{1} && rt_text_byte(wrapping(data_value + begin)) == I64{46})) {
                 skip
             }
             if (normalized != I64{0}) {
-                shared3.rt_text_put(wrapping(mount + normalized), I64{47})
+                rt_text_put(wrapping(mount + normalized), I64{47})
                 normalized += I64{1}
             }
-            shared3.rt_text_bytes_copy(wrapping(mount + normalized), wrapping(data_value + begin), size)
+            rt_text_bytes_copy(wrapping(mount + normalized), wrapping(data_value + begin), size)
             normalized += size
         }
-        within: normalized == I64{0} || (group_len >= normalized && shared3.rt_text_equal_bytes(group, mount, normalized) && (group_len == normalized || shared3.rt_text_byte(wrapping(group + normalized)) == I64{47}))
+        within: normalized == I64{0} || (group_len >= normalized && rt_text_equal_bytes(group, mount, normalized) && (group_len == normalized || rt_text_byte(wrapping(group + normalized)) == I64{47}))
         if !within { skip }
         trimmed: if (normalized == I64{0}) { I64{0} } else if (group_len == normalized) { normalized } else { normalized + I64{1} }
         point: cpu_word(wrapping(fields + I64{16}))
         cpu_path_set(ctx, wrapping(data_value + point), cpu_word(wrapping(fields + I64{24})) - point)
         cpu_mount_capture(ctx)
         cpu_path_append(ctx, wrapping(group + trimmed), group_len - trimmed)
-        alloc.jet_rt_free(fields, I64{80}, I64{8})
+        jet_rt_free(fields, I64{80}, I64{8})
         return true
     }
-    alloc.jet_rt_free(fields, I64{80}, I64{8})
+    jet_rt_free(fields, I64{80}, I64{8})
     false
 }
 
@@ -407,15 +402,15 @@ cpu_quota_v1: fn(ctx: I64) -> I64 {
         if (attempt == I64{2}) {
             if !cpu_find_mountpoint(ctx) { return quota }
         } else {
-            cpu_path_set_text(ctx, if (attempt == I64{0}) { shared3.rt_static_text("/sys/fs/cgroup/cpu") } else { shared3.rt_static_text("/sys/fs/cgroup/cpu,cpuacct") })
+            cpu_path_set_text(ctx, if (attempt == I64{0}) { rt_static_text("/sys/fs/cgroup/cpu") } else { rt_static_text("/sys/fs/cgroup/cpu,cpuacct") })
             cpu_mount_capture(ctx)
             cpu_path_append(ctx, cpu_word(wrapping(ctx + CPU_CTX_GROUP)), cpu_word(wrapping(ctx + CPU_CTX_GROUP_LEN)))
         }
         attempt += I64{1}
         if !cpu_exists(ctx) { skip }
         loop cpu_path_within_mount(ctx) {
-            limit: cpu_parse_file(ctx, shared3.rt_static_text("cpu.cfs_quota_us"), values)
-            period: cpu_parse_file(ctx, shared3.rt_static_text("cpu.cfs_period_us"), wrapping(values + I64{8}))
+            limit: cpu_parse_file(ctx, rt_static_text("cpu.cfs_quota_us"), values)
+            period: cpu_parse_file(ctx, rt_static_text("cpu.cfs_period_us"), wrapping(values + I64{8}))
             if (limit && period && cpu_word(wrapping(values + I64{8})) > I64{0}) {
                 quota = cpu_min(quota, cpu_word(values) / cpu_word(wrapping(values + I64{8})))
             }
@@ -430,7 +425,7 @@ cpu_quota_v1: fn(ctx: I64) -> I64 {
 // controller line replaces any earlier choice; a v2 line only fills an empty
 // choice; a selected line without a path field resets the fold to None.
 cpu_quota: fn(ctx: I64) -> I64 {
-    cpu_path_set_text(ctx, shared3.rt_static_text("/proc/self/cgroup"))
+    cpu_path_set_text(ctx, rt_static_text("/proc/self/cgroup"))
     if !cpu_read(ctx) { return CPU_UNLIMITED }
     data_value: cpu_word(wrapping(ctx + CPU_CTX_FILE))
     length: cpu_word(wrapping(ctx + CPU_CTX_FILE_LEN))
@@ -448,7 +443,7 @@ cpu_quota: fn(ctx: I64) -> I64 {
             ^ascii: true
             ^probe: I64{0}
             loop probe < size {
-                if (shared3.rt_text_byte(wrapping(controllers + probe)) >= I64{128}) { ascii = false }
+                if (rt_text_byte(wrapping(controllers + probe)) >= I64{128}) { ascii = false }
                 probe += I64{1}
             }
             kind: if (size == I64{0}) { I64{2} } else if (ascii && cpu_list_has_cpu(controllers, size)) { I64{1} } else { I64{0} }
@@ -474,7 +469,7 @@ cpu_quota: fn(ctx: I64) -> I64 {
     // Drop the leading separator the append wrote before the first component.
     stored: if (normalized == I64{0}) { I64{0} } else { normalized - I64{1} }
     if (stored != I64{0}) {
-        shared3.rt_text_bytes_copy(cpu_word(wrapping(ctx + CPU_CTX_GROUP)), wrapping(cpu_word(wrapping(ctx + CPU_CTX_PATH)) + I64{1}), stored)
+        rt_text_bytes_copy(cpu_word(wrapping(ctx + CPU_CTX_GROUP)), wrapping(cpu_word(wrapping(ctx + CPU_CTX_PATH)) + I64{1}), stored)
     }
     cpu_put(wrapping(ctx + CPU_CTX_GROUP_LEN), stored)
     if (version == I64{1}) { return cpu_quota_v1(ctx) }
@@ -484,15 +479,15 @@ cpu_quota: fn(ctx: I64) -> I64 {
 // sched_getaffinity(0, sizeof(cpu_set_t)=128, set) and CPU_COUNT. A failed
 // call (more than 1024 kernel CPUs) or an empty mask is 0.
 cpu_affinity_count: fn() -> I64 {
-    mask: alloc.jet_rt_alloc(I64{128}, I64{8})
-    shared3.zero3(mask, I64{128})
+    mask: jet_rt_alloc(I64{128}, I64{8})
+    thread_zero(mask, I64{128})
     // pid 0 names this thread; the mask is the owned 128 bytes.
-    result: shared3.host_sys_sched_getaffinity(I64{0}, I64{128}, mask)
+    result: host_sys_sched_getaffinity(I64{0}, I64{128}, mask)
     ^count: I64{0}
     if (result > I64{0}) {
         ^at: I64{0}
         loop at < result {
-            ^bits: shared3.rt_text_byte(wrapping(mask + at))
+            ^bits: rt_text_byte(wrapping(mask + at))
             loop bits != (I64{0}) {
                 bits &= bits - I64{1}
                 count += I64{1}
@@ -500,7 +495,7 @@ cpu_affinity_count: fn() -> I64 {
             at += I64{1}
         }
     }
-    alloc.jet_rt_free(mask, I64{128}, I64{8})
+    jet_rt_free(mask, I64{128}, I64{8})
     count
 }
 
@@ -508,7 +503,7 @@ cpu_affinity_count: fn() -> I64 {
 // "a-b,c,...". [glibc's later /proc/stat fallback is not mirrored: sysfs is
 // always mounted where the affinity call can fail.] 0 is no answer.
 cpu_online_count: fn(ctx: I64) -> I64 {
-    cpu_path_set_text(ctx, shared3.rt_static_text("/sys/devices/system/cpu/online"))
+    cpu_path_set_text(ctx, rt_static_text("/sys/devices/system/cpu/online"))
     if !cpu_read(ctx) { return I64{0} }
     data_value: cpu_word(wrapping(ctx + CPU_CTX_FILE))
     length: cpu_word(wrapping(ctx + CPU_CTX_FILE_LEN))
@@ -535,43 +530,6 @@ cpu_online_count: fn(ctx: I64) -> I64 {
     total
 }
 
-// core.compute's f32 SIMD dispatch (core-library.md:4289-4291): the vector
-// width the host executes. 8 is AVX2:
-// CPUID.7.0:EBX bit 5 with XSAVE and OSXSAVE (CPUID.1:ECX bits 26 and 27)
-// and the OS saving XMM and YMM state (XCR0 bits 1 and 2). 4 is SSE2
-// (CPUID.1:EDX bit 26). 1 is the scalar loop. The answer is fixed for the
-// process, so the first probe is kept; a racing probe stores the same word.
-^compute_simd_lanes_word: I64{0}
-
-#Export(c) jet_compute_simd_lanes: fn() -> I64 {
-    if (compute_simd_lanes_word == I64{0}) {
-        #Raw("the probe answer is fixed for the process; a racing probe stores the same word") {
-            compute_simd_lanes_word = compute_simd_lanes_probe()
-        }
-    }
-    int.jet_int_owned_from_i64(compute_simd_lanes_word)
-}
-
-compute_simd_lanes_probe: fn() -> I64 {
-    top: shared3.cpuid(I64{0}, I64{0}, shared3.CPUID_EAX)
-    if (top < I64{1}) { return I64{1} }
-    ecx: shared3.cpuid(I64{1}, I64{0}, shared3.CPUID_ECX)
-    edx: shared3.cpuid(I64{1}, I64{0}, shared3.CPUID_EDX)
-    xsave: I64{201326592}
-    if (top >= I64{7} && ecx & xsave == xsave) {
-        ^enabled: I64{0}
-        #Raw("xgetbv only reports the OS-enabled state, which CPUID.1:ECX has just shown the OS reports (OSXSAVE)") {
-            enabled = os_xgetbv_i64(I64{0})
-        }
-        if (enabled & I64{6} == I64{6} && shared3.cpuid(I64{7}, I64{0}, shared3.CPUID_EBX) & I64{32} != I64{0}) {
-            return I64{8}
-        }
-    }
-    if (edx & I64{67108864} != I64{0}) { return I64{4} }
-    I64{1}
-}
-
-shared3: module {
 // Linux available_parallelism entry. root/root_len prefix every probed path.
 cpu_available_parallelism: fn(root: I64, root_len: I64) -> I64 {
     ctx: cpu_ctx_new(root, root_len)
@@ -587,4 +545,39 @@ cpu_available_parallelism: fn(root: I64, root_len: I64) -> I64 {
     if (online <= I64{0}) { return I64{0} }
     cpu_min(online, quota)
 }
+
+// core.compute's f32 SIMD dispatch (core-library.md:4289-4291): the vector
+// width the host executes. 8 is AVX2:
+// CPUID.7.0:EBX bit 5 with XSAVE and OSXSAVE (CPUID.1:ECX bits 26 and 27)
+// and the OS saving XMM and YMM state (XCR0 bits 1 and 2). 4 is SSE2
+// (CPUID.1:EDX bit 26). 1 is the scalar loop. The answer is fixed for the
+// process, so the first probe is kept; a racing probe stores the same word.
+^compute_simd_lanes_word: I64{0}
+
+#Export(c) jet_compute_simd_lanes: fn() -> I64 {
+    if (compute_simd_lanes_word == I64{0}) {
+        #Raw("the probe answer is fixed for the process; a racing probe stores the same word") {
+            compute_simd_lanes_word = compute_simd_lanes_probe()
+        }
+    }
+    jet_int_owned_from_i64(compute_simd_lanes_word)
+}
+
+compute_simd_lanes_probe: fn() -> I64 {
+    top: host_cpuid(I64{0}, I64{0}, HOST_CPUID_EAX)
+    if (top < I64{1}) { return I64{1} }
+    ecx: host_cpuid(I64{1}, I64{0}, HOST_CPUID_ECX)
+    edx: host_cpuid(I64{1}, I64{0}, HOST_CPUID_EDX)
+    xsave: I64{201326592}
+    if (top >= I64{7} && ecx & xsave == xsave) {
+        ^enabled: I64{0}
+        #Raw("xgetbv only reports the OS-enabled state, which CPUID.1:ECX has just shown the OS reports (OSXSAVE)") {
+            enabled = os_xgetbv_i64(I64{0})
+        }
+        if (enabled & I64{6} == I64{6} && host_cpuid(I64{7}, I64{0}, HOST_CPUID_EBX) & I64{32} != I64{0}) {
+            return I64{8}
+        }
+    }
+    if (edx & I64{67108864} != I64{0}) { return I64{4} }
+    I64{1}
 }

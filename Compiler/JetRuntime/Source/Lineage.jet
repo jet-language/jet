@@ -1,19 +1,17 @@
-use alloc
-
 // The program-wide lineage counter: one aligned word per process, so every
 // module, library and thread of the program mints from the same count and
 // no two stores ever share a lineage value. `lineage_counter` holds the
 // word's address; the word holds the last value minted.
-^counter2: I64{0}
+^lineage_counter: I64{0}
 
-#[Export(c), Startup(4, if_linked: [counter2])]
+#[Export(c), Startup(4, if_linked: [lineage_counter])]
 priv jet_rt_lineage_init: fn() {
-    if (counter2 != I64{0}) {
+    if (lineage_counter != I64{0}) {
         return
     }
-    counter: alloc.jet_rt_alloc(I64{8}, I64{8})
-    shared3.sync_store(counter, I64{0})
-    counter2 = counter
+    counter: jet_rt_alloc(I64{8}, I64{8})
+    sync_store(counter, I64{0})
+    lineage_counter = counter
 }
 
 // A fresh lineage value, 1 to 4294967295, by one atomic add, so stores
@@ -21,10 +19,8 @@ priv jet_rt_lineage_init: fn() {
 // is in use. A value is never wrapped or handed out twice: the caller stops
 // on 0 (JetIR BuildLineage.jet ir_lineage_mint).
 #Export(c) jet_rt_lineage_mint: fn() -> I64 {
-    last: shared3.sync_add(counter2, I64{1})
+    last: sync_add(lineage_counter, I64{1})
     minted: wrapping(last + I64{1})
     if (minted > I64{4294967295}) { return I64{0} }
     minted
 }
-
-shared3: module {}

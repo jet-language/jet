@@ -1,31 +1,26 @@
-use {
-    alloc
-    float_bits
-}
-
 // Iterator-owned opaque State104: total (-1 unknown), the owned description
 // and format values, the HOST Instant's seconds and nanos, the unsigned
 // count, displayed, finished and the output mode chosen when the state was
 // made. Only these leaves dereference/free the state.
-STATE_BYTES: I64{104}
+PROGRESS_STATE_BYTES: I64{104}
 
-TOTAL: I64{0}
+PROGRESS_STATE_TOTAL: I64{0}
 
-DESCRIPTION: I64{8}
+PROGRESS_STATE_DESCRIPTION: I64{8}
 
-FORMAT: I64{32}
+PROGRESS_STATE_FORMAT: I64{32}
 
-SECONDS: I64{56}
+PROGRESS_STATE_SECONDS: I64{56}
 
-NANOS: I64{64}
+PROGRESS_STATE_NANOS: I64{64}
 
-COUNT: I64{72}
+PROGRESS_STATE_COUNT: I64{72}
 
-DISPLAYED: I64{80}
+PROGRESS_STATE_DISPLAYED: I64{80}
 
-FINISHED: I64{88}
+PROGRESS_STATE_FINISHED: I64{88}
 
-MODE: I64{96}
+PROGRESS_STATE_MODE: I64{96}
 
 // Mode bits: SHOWN writes frames to stderr (JET_MACHINE_OUTPUT=1 shows
 // none); TERMINAL redraws one line in place, else each update is its own
@@ -37,31 +32,31 @@ PROGRESS_MODE_TERMINAL: I64{2}
 PROGRESS_MODE_COLOR: I64{4}
 
 progress_bound: fn(text: I64) -> I64 {
-    data_value: shared3.rt_text_data(text)
-    length: shared3.rt_text_len(text)
+    data_value: rt_text_data(text)
+    length: rt_text_len(text)
     ^at: I64{0}
     ^count: I64{0}
     loop at < length {
         if (count >= I64{256}) { break }
-        at += shared3.rt_text_width(wrapping(data_value + at))
+        at += rt_text_width(wrapping(data_value + at))
         count += I64{1}
     }
-    shared3.rt_text_copy(data_value, at)
+    rt_text_copy(data_value, at)
 }
 
 progress_strip_ansi: fn(text: I64) -> I64 {
-    output: shared3.via_jet_rt_string_builder_new()
-    data_value: shared3.rt_text_data(text)
+    output: jet_rt_string_builder_new()
+    data_value: rt_text_data(text)
     ^at: I64{0}
     ^state: I64{0}
-    loop at < shared3.rt_text_len(text) {
-        width: shared3.rt_text_width(wrapping(data_value + at))
-        character: shared3.rt_text_decode(wrapping(data_value + at))
+    loop at < rt_text_len(text) {
+        width: rt_text_width(wrapping(data_value + at))
+        character: rt_text_decode(wrapping(data_value + at))
         if {
             (state == I64{0}) -> {
                 if {
                     (character == I64{27}) -> { state = I64{1} }
-                    else -> shared3.rt_text_append(output, data_value + at, width)
+                    else -> rt_text_append(output, data_value + at, width)
                 }
             }
             (state == I64{1}) -> {
@@ -96,14 +91,14 @@ progress_unsigned_float: fn(word: I64) -> Float {
 }
 
 progress_unsigned_text: fn(word: I64) -> I64 {
-    if (word >= I64{0}) { return shared3.rt_i64_to_string(word) }
-    output: shared3.via_jet_rt_string_builder_new()
+    if (word >= I64{0}) { return rt_i64_to_string(word) }
+    output: jet_rt_string_builder_new()
     // unsigned /10 implemented from the signed-safe half, preserving U64.MAX.
     half: (word >> I64{1}) & I64{9223372036854775807}
     quotient: half /% I64{5}
     remainder: (half % I64{5}) * I64{2} + (word & I64{1})
-    shared3.rt_text_push_number(output, quotient)
-    shared3.rt_text_push_word(output, I64{48} + remainder, I64{1})
+    rt_text_push_number(output, quotient)
+    rt_text_push_word(output, I64{48} + remainder, I64{1})
     output
 }
 
@@ -111,167 +106,167 @@ progress_unsigned_text: fn(word: I64) -> I64 {
 // value*100 in floating point (which would introduce a second rounding at
 // half boundaries).
 progress_fixed2: fn(value: Float, suffix: I64) -> I64 {
-    bits: float_bits.rt_f64_bits(value)
+    bits: rt_f64_bits(value)
     binary: (bits >> I64{52}) & I64{2047}
     mantissa: (bits & I64{4503599627370495}) | (if (binary == I64{0}) { I64{0} } else { I64{4503599627370496} })
     shift: if (binary == I64{0}) { I64{-1074} } else { binary - I64{1075} }
-    numerator: shared3.via_jet_int_mul(mantissa, I64{100})
+    numerator: jet_int_mul(mantissa, I64{100})
     ^rounded: I64{0}
     if {
-        (shift >= I64{0}) -> { rounded = shared3.via_jet_int_shl(numerator, shift, I64{0}, I64{0}, I64{0}) }
+        (shift >= I64{0}) -> { rounded = jet_int_shl(numerator, shift, I64{0}, I64{0}, I64{0}) }
         // mantissa*100 < 2^60: every smaller binary value rounds to zero.
         (shift > I64{-61}) -> {
             places: -shift
-            quotient: shared3.via_jet_int_shr(numerator, places, I64{0}, I64{0}, I64{0})
-            restored: shared3.via_jet_int_shl(quotient, places, I64{0}, I64{0}, I64{0})
-            remainder: shared3.via_jet_int_sub(numerator, restored)
-            half: shared3.via_jet_int_shl(I64{1}, places - I64{1}, I64{0}, I64{0}, I64{0})
-            order: shared3.via_jet_int_compare(remainder, half)
-            odd: shared3.via_jet_int_rem(quotient, I64{2}, I64{0}, I64{0}, I64{0})
-            rounded = if (order > I64{0} || (order == I64{0} && odd != I64{0})) { shared3.via_jet_int_add(quotient, I64{1}) } else { shared3.via_jet_rt_int_clone(quotient) }
-            shared3.via_jet_rt_int_drop(odd)
-            shared3.via_jet_rt_int_drop(half)
-            shared3.via_jet_rt_int_drop(remainder)
-            shared3.via_jet_rt_int_drop(restored)
-            shared3.via_jet_rt_int_drop(quotient)
+            quotient: jet_int_shr(numerator, places, I64{0}, I64{0}, I64{0})
+            restored: jet_int_shl(quotient, places, I64{0}, I64{0}, I64{0})
+            remainder: jet_int_sub(numerator, restored)
+            half: jet_int_shl(I64{1}, places - I64{1}, I64{0}, I64{0}, I64{0})
+            order: jet_int_compare(remainder, half)
+            odd: jet_int_rem(quotient, I64{2}, I64{0}, I64{0}, I64{0})
+            rounded = if (order > I64{0} || (order == I64{0} && odd != I64{0})) { jet_int_add(quotient, I64{1}) } else { jet_rt_int_clone(quotient) }
+            jet_rt_int_drop(odd)
+            jet_rt_int_drop(half)
+            jet_rt_int_drop(remainder)
+            jet_rt_int_drop(restored)
+            jet_rt_int_drop(quotient)
         }
     }
-    shared3.via_jet_rt_int_drop(numerator)
-    digits: shared3.rt_int_to_string(rounded)
-    shared3.via_jet_rt_int_drop(rounded)
-    length: shared3.rt_text_len(digits)
-    output: shared3.via_jet_rt_string_builder_new()
+    jet_rt_int_drop(numerator)
+    digits: rt_int_to_string(rounded)
+    jet_rt_int_drop(rounded)
+    length: rt_text_len(digits)
+    output: jet_rt_string_builder_new()
     if {
         (length <= I64{2}) -> {
-            shared3.rt_text_push_word(output, I64{11824}, I64{2})  // 0.
-            if (length == I64{1}) { shared3.rt_text_push_word(output, I64{48}, I64{1}) }
-            shared3.rt_text_append(output, shared3.rt_text_data(digits), length)
+            rt_text_push_word(output, I64{11824}, I64{2})  // 0.
+            if (length == I64{1}) { rt_text_push_word(output, I64{48}, I64{1}) }
+            rt_text_append(output, rt_text_data(digits), length)
         }
         else -> {
-            shared3.rt_text_append(output, shared3.rt_text_data(digits), length - I64{2})
-            shared3.rt_text_push_word(output, I64{46}, I64{1})
-            shared3.rt_text_append(output, shared3.rt_text_data(digits) + length - I64{2}, I64{2})
+            rt_text_append(output, rt_text_data(digits), length - I64{2})
+            rt_text_push_word(output, I64{46}, I64{1})
+            rt_text_append(output, rt_text_data(digits) + length - I64{2}, I64{2})
         }
     }
-    shared3.rt_text_append(output, shared3.rt_text_data(suffix), shared3.rt_text_len(suffix))
-    shared3.via_jet_rt_string_drop(digits)
+    rt_text_append(output, rt_text_data(suffix), rt_text_len(suffix))
+    jet_rt_string_drop(digits)
     output
 }
 
 // `template` with each `key` replaced by `value`; both are consumed. A
 // template without `key` is its own result.
 progress_substitute: fn(template: I64, key: I64, value: I64) -> I64 {
-    matches: shared3.text_replace_count(template, key)
+    matches: text_replace_count(template, key)
     if (matches == I64{0}) {
-        shared3.via_jet_rt_string_drop(value)
+        jet_rt_string_drop(value)
         return template
     }
-    output: shared3.text_replace_build(template, key, value, matches)
-    shared3.via_jet_rt_string_drop(template)
-    shared3.via_jet_rt_string_drop(value)
+    output: text_replace_build(template, key, value, matches)
+    jet_rt_string_drop(template)
+    jet_rt_string_drop(value)
     output
 }
 
 progress_render_with_unit: fn(description: I64, format: I64, unit: I64, count: I64, total: I64, elapsed: Float, color: Bool) -> I64 {
     template: if {
-        (shared3.rt_text_len(format) != I64{0}) -> format
-        (shared3.rt_text_len(unit) == I64{0}) -> shared3.rt_static_text("{{description}} {{percent}}% {{count}}/{{total}} elapsed {{elapsed}} remaining {{remaining}} rate {{rate}}")
-        else -> shared3.rt_static_text("{{description}} {{percent}}% {{count}}/{{total}} {{unit}} elapsed {{elapsed}} remaining {{remaining}} rate {{rate}}")
+        (rt_text_len(format) != I64{0}) -> format
+        (rt_text_len(unit) == I64{0}) -> rt_static_text("{{description}} {{percent}}% {{count}}/{{total}} elapsed {{elapsed}} remaining {{remaining}} rate {{rate}}")
+        else -> rt_static_text("{{description}} {{percent}}% {{count}}/{{total}} {{unit}} elapsed {{elapsed}} remaining {{remaining}} rate {{rate}}")
     }
     ^rendered: progress_bound(template)
-    rendered = progress_substitute(rendered, shared3.rt_static_text("{{description}}"), progress_bound(description))
-    rendered = progress_substitute(rendered, shared3.rt_static_text("{{unit}}"), progress_bound(unit))
-    ^percent: shared3.rt_static_text("?")
+    rendered = progress_substitute(rendered, rt_static_text("{{description}}"), progress_bound(description))
+    rendered = progress_substitute(rendered, rt_static_text("{{unit}}"), progress_bound(unit))
+    ^percent: rt_static_text("?")
     if (total >= I64{0}) {
-        shared3.via_jet_rt_string_drop(percent)
-        if (total == I64{0}) { percent = shared3.rt_i64_to_string(I64{100}) } else {
-            count_int: shared3.via_jet_int_owned_from_i64(count)
-            scaled: shared3.via_jet_int_mul(count_int, I64{100})
-            total_int: shared3.via_jet_int_owned_from_i64(total)
-            quotient: shared3.via_jet_int_div(scaled, total_int, I64{0}, I64{0}, I64{0})
-            percent = shared3.rt_int_to_string(quotient)
-            shared3.via_jet_rt_int_drop(quotient)
-            shared3.via_jet_rt_int_drop(total_int)
-            shared3.via_jet_rt_int_drop(scaled)
-            shared3.via_jet_rt_int_drop(count_int)
+        jet_rt_string_drop(percent)
+        if (total == I64{0}) { percent = rt_i64_to_string(I64{100}) } else {
+            count_int: jet_int_owned_from_i64(count)
+            scaled: jet_int_mul(count_int, I64{100})
+            total_int: jet_int_owned_from_i64(total)
+            quotient: jet_int_div(scaled, total_int, I64{0}, I64{0}, I64{0})
+            percent = rt_int_to_string(quotient)
+            jet_rt_int_drop(quotient)
+            jet_rt_int_drop(total_int)
+            jet_rt_int_drop(scaled)
+            jet_rt_int_drop(count_int)
         }
     }
-    rendered = progress_substitute(rendered, shared3.rt_static_text("{{percent}}"), percent)
-    rendered = progress_substitute(rendered, shared3.rt_static_text("{{count}}"), progress_unsigned_text(count))
-    rendered = progress_substitute(rendered, shared3.rt_static_text("{{total}}"), if (total < I64{0}) { shared3.rt_static_text("?") } else { shared3.rt_i64_to_string(total) })
-    rendered = progress_substitute(rendered, shared3.rt_static_text("{{elapsed}}"), progress_fixed2(elapsed, shared3.rt_static_text("s")))
+    rendered = progress_substitute(rendered, rt_static_text("{{percent}}"), percent)
+    rendered = progress_substitute(rendered, rt_static_text("{{count}}"), progress_unsigned_text(count))
+    rendered = progress_substitute(rendered, rt_static_text("{{total}}"), if (total < I64{0}) { rt_static_text("?") } else { rt_i64_to_string(total) })
+    rendered = progress_substitute(rendered, rt_static_text("{{elapsed}}"), progress_fixed2(elapsed, rt_static_text("s")))
     remaining: if {
-        (total >= I64{0} && count >= total) -> shared3.rt_static_text("0.00s")
-        (total >= I64{0} && count > I64{0}) -> progress_fixed2(elapsed * approx(total - count) / approx(count), shared3.rt_static_text("s"))
-        else -> shared3.rt_static_text("?")
+        (total >= I64{0} && count >= total) -> rt_static_text("0.00s")
+        (total >= I64{0} && count > I64{0}) -> progress_fixed2(elapsed * approx(total - count) / approx(count), rt_static_text("s"))
+        else -> rt_static_text("?")
     }
-    rendered = progress_substitute(rendered, shared3.rt_static_text("{{remaining}}"), remaining)
-    rate: if (elapsed > Float{0.0}) { progress_fixed2(progress_unsigned_float(count) / elapsed, shared3.rt_static_text("/s")) } else { shared3.rt_static_text("?/s") }
-    rendered = progress_substitute(rendered, shared3.rt_static_text("{{rate}}"), rate)
+    rendered = progress_substitute(rendered, rt_static_text("{{remaining}}"), remaining)
+    rate: if (elapsed > Float{0.0}) { progress_fixed2(progress_unsigned_float(count) / elapsed, rt_static_text("/s")) } else { rt_static_text("?/s") }
+    rendered = progress_substitute(rendered, rt_static_text("{{rate}}"), rate)
     bounded: progress_bound(rendered)
-    shared3.via_jet_rt_string_drop(rendered)
+    jet_rt_string_drop(rendered)
     if color { return bounded }
     stripped: progress_strip_ansi(bounded)
-    shared3.via_jet_rt_string_drop(bounded)
+    jet_rt_string_drop(bounded)
     stripped
 }
 
 progress_render: fn(description: I64, format: I64, count: I64, total: I64, elapsed: Float, color: Bool) -> I64 {
-    progress_render_with_unit(description, format, shared3.rt_static_text(""), count, total, elapsed, color)
+    progress_render_with_unit(description, format, rt_static_text(""), count, total, elapsed, color)
 }
 
 // The output mode for a progress state made now: stderr's terminal decides
 // redrawing, and color follows that terminal fact (terminal_color_enabled).
 progress_mode: fn() -> I64 {
-    value: shared3.host_environment_value(shared3.env_name_jet_machine_output())
+    value: host_environment_value(env_name_jet_machine_output())
     // Raw var_os equality: invalid UTF-8 never aliases the ASCII value "1".
-    if (value != I64{0} && shared3.rt_text_byte(value) == I64{49} && shared3.rt_text_byte(wrapping(value + I64{1})) == I64{0}) {
+    if (value != I64{0} && rt_text_byte(value) == I64{49} && rt_text_byte(wrapping(value + I64{1})) == I64{0}) {
         return I64{0}
     }
-    terminal: shared3.is_tty(I64{2})
+    terminal: host_is_tty(I64{2})
     ^mode: PROGRESS_MODE_SHOWN
     if terminal { mode = mode | PROGRESS_MODE_TERMINAL }
-    if shared3.color_enabled(terminal) { mode = mode | PROGRESS_MODE_COLOR }
+    if terminal_color_enabled(terminal) { mode = mode | PROGRESS_MODE_COLOR }
     mode
 }
 
 progress_fail: fn(error: I64) {
-    message: shared3.rt_io_error_debug(error)
-    shared3.via_jet_rt_handle_drop_io_error(error)
-    shared3.via_jet_panic(shared3.rt_static_text("<progress>"), I64{0}, message)
-    shared3.via_jet_rt_string_drop(message)
+    message: rt_io_error_debug(error)
+    jet_rt_handle_drop_io_error(error)
+    jet_panic(rt_static_text("<progress>"), I64{0}, message)
+    jet_rt_string_drop(message)
 }
 
 // One frame on stderr: a terminal's frame (`newline` false) returns to the
 // line's start and redraws it; a line frame ends with a newline.
 progress_write: fn(text: I64, newline: Bool) -> Bool {
-    slot: alloc.jet_rt_alloc(I64{8}, I64{8})
-    frame: shared3.via_jet_rt_string_builder_new()
-    if !newline { shared3.rt_text_push_word(frame, I64{13}, I64{1}) }
-    shared3.rt_text_append(frame, shared3.rt_text_data(text), shared3.rt_text_len(text))
-    if newline { shared3.rt_text_push_word(frame, I64{10}, I64{1}) }
-    failure: shared3.stderr_write(shared3.rt_text_data(frame), shared3.rt_text_len(frame))
-    shared3.via_jet_rt_string_drop(frame)
-    if (shared3.host_stdio_result(failure, shared3.HOST_IO_OP_FLUSH, true, slot) != I64{0}) {
-        alloc.jet_rt_free(slot, I64{8}, I64{8})
+    slot: jet_rt_alloc(I64{8}, I64{8})
+    frame: jet_rt_string_builder_new()
+    if !newline { rt_text_push_word(frame, I64{13}, I64{1}) }
+    rt_text_append(frame, rt_text_data(text), rt_text_len(text))
+    if newline { rt_text_push_word(frame, I64{10}, I64{1}) }
+    failure: host_stderr_write(rt_text_data(frame), rt_text_len(frame))
+    jet_rt_string_drop(frame)
+    if (host_stdio_result(failure, HOST_IO_OP_FLUSH, true, slot) != I64{0}) {
+        jet_rt_free(slot, I64{8}, I64{8})
         return true
     }
-    error: shared3.rt_text_word(slot)
-    alloc.jet_rt_free(slot, I64{8}, I64{8})
+    error: rt_text_word(slot)
+    jet_rt_free(slot, I64{8}, I64{8})
     progress_fail(error)
     false
 }
 
 #Export(c) jet_rt_progress_state_new: fn(description: I64, format: I64, total: I64) -> I64 {
-    state: alloc.jet_rt_alloc(STATE_BYTES, I64{8})
-    shared3.zero3(state, STATE_BYTES)
-    shared3.rt_text_store(wrapping(state + TOTAL), if (total < I64{0}) { I64{-1} } else { total })
-    shared3.rt_text_store(wrapping(state + MODE), progress_mode())
-    shared3.via_jet_rt_string_clone_into(wrapping(state + DESCRIPTION), description)
-    shared3.via_jet_rt_string_clone_into(wrapping(state + FORMAT), format)
-    instant: shared3.time_clock_read(I64{1})
-    shared3.rt_text_store(wrapping(state + SECONDS), shared3.sync_load(instant))
-    shared3.rt_text_store(wrapping(state + NANOS), shared3.sync_load(wrapping(instant + I64{8})))
+    state: jet_rt_alloc(PROGRESS_STATE_BYTES, I64{8})
+    thread_zero(state, PROGRESS_STATE_BYTES)
+    rt_text_store(wrapping(state + PROGRESS_STATE_TOTAL), if (total < I64{0}) { I64{-1} } else { total })
+    rt_text_store(wrapping(state + PROGRESS_STATE_MODE), progress_mode())
+    jet_rt_string_clone_into(wrapping(state + PROGRESS_STATE_DESCRIPTION), description)
+    jet_rt_string_clone_into(wrapping(state + PROGRESS_STATE_FORMAT), format)
+    instant: time_clock_read(I64{1})
+    rt_text_store(wrapping(state + PROGRESS_STATE_SECONDS), sync_load(instant))
+    rt_text_store(wrapping(state + PROGRESS_STATE_NANOS), sync_load(wrapping(instant + I64{8})))
     state
 }
 
@@ -279,101 +274,94 @@ progress_write: fn(text: I64, newline: Bool) -> Bool {
 // terminal line that was drawn is closed with a newline; reaching the total
 // alone never ends it.
 #Export(c) jet_rt_progress_state_finish: fn(state: I64) {
-    if (shared3.rt_text_word(wrapping(state + FINISHED)) != I64{0}) {
+    if (rt_text_word(wrapping(state + PROGRESS_STATE_FINISHED)) != I64{0}) {
         return
     }
-    shared3.rt_text_store(wrapping(state + FINISHED), I64{1})
-    if (shared3.rt_text_word(wrapping(state + DISPLAYED)) != I64{0}) {
-        ^_: progress_write(shared3.rt_static_text(""), true)
+    rt_text_store(wrapping(state + PROGRESS_STATE_FINISHED), I64{1})
+    if (rt_text_word(wrapping(state + PROGRESS_STATE_DISPLAYED)) != I64{0}) {
+        ^_: progress_write(rt_static_text(""), true)
     }
 }
 
 // One more item pulled from the source: the count follows the pulls, never
 // clamped to the total, which is only an estimate.
 #Export(c) jet_rt_progress_state_advance: fn(state: I64) {
-    if (shared3.rt_text_word(wrapping(state + FINISHED)) != I64{0}) {
+    if (rt_text_word(wrapping(state + PROGRESS_STATE_FINISHED)) != I64{0}) {
         return
     }
-    previous: shared3.rt_text_word(wrapping(state + COUNT))
+    previous: rt_text_word(wrapping(state + PROGRESS_STATE_COUNT))
     // An overflowing count rejects the update and keeps U64.MAX.
     count: if (previous == I64{-1}) { previous } else { wrapping(previous + I64{1}) }
-    shared3.rt_text_store(wrapping(state + COUNT), count)
-    mode: shared3.rt_text_word(wrapping(state + MODE))
+    rt_text_store(wrapping(state + PROGRESS_STATE_COUNT), count)
+    mode: rt_text_word(wrapping(state + PROGRESS_STATE_MODE))
     if ((mode & PROGRESS_MODE_SHOWN) == I64{0}) {
         return
     }
-    total: shared3.rt_text_word(wrapping(state + TOTAL))
-    instant: shared3.time_clock_read(I64{1})
-    ^seconds: shared3.sync_load(instant) - shared3.rt_text_word(wrapping(state + SECONDS))
-    ^nanos: shared3.sync_load(wrapping(instant + I64{8})) - shared3.rt_text_word(wrapping(state + NANOS))
+    total: rt_text_word(wrapping(state + PROGRESS_STATE_TOTAL))
+    instant: time_clock_read(I64{1})
+    ^seconds: sync_load(instant) - rt_text_word(wrapping(state + PROGRESS_STATE_SECONDS))
+    ^nanos: sync_load(wrapping(instant + I64{8})) - rt_text_word(wrapping(state + PROGRESS_STATE_NANOS))
     if (nanos < I64{0}) {
         seconds -= I64{1}
         nanos += I64{1000000000}
     }
     elapsed: if (seconds < I64{0}) { Float{0.0} } else { Float{seconds} + Float{nanos} / Float{1000000000} }
-    text: progress_render(wrapping(state + DESCRIPTION), wrapping(state + FORMAT), count, total, elapsed, (mode & PROGRESS_MODE_COLOR) != I64{0})
+    text: progress_render(wrapping(state + PROGRESS_STATE_DESCRIPTION), wrapping(state + PROGRESS_STATE_FORMAT), count, total, elapsed, (mode & PROGRESS_MODE_COLOR) != I64{0})
     terminal: (mode & PROGRESS_MODE_TERMINAL) != I64{0}
     emitted: progress_write(text, !terminal)
-    shared3.via_jet_rt_string_drop(text)
+    jet_rt_string_drop(text)
     if (emitted && terminal) {
-        shared3.rt_text_store(wrapping(state + DISPLAYED), I64{1})
+        rt_text_store(wrapping(state + PROGRESS_STATE_DISPLAYED), I64{1})
     }
 }
 
 #Export(c) jet_rt_progress_state_drop: fn(state: I64) {
     jet_rt_progress_state_finish(state)
-    shared3.via_jet_rt_string_drop(wrapping(state + DESCRIPTION))
-    shared3.via_jet_rt_string_drop(wrapping(state + FORMAT))
-    alloc.jet_rt_free(state, STATE_BYTES, I64{8})
+    jet_rt_string_drop(wrapping(state + PROGRESS_STATE_DESCRIPTION))
+    jet_rt_string_drop(wrapping(state + PROGRESS_STATE_FORMAT))
+    jet_rt_free(state, PROGRESS_STATE_BYTES, I64{8})
 }
 
-#Export(c) jet_rt_progress_open_mode: fn() -> I64 { shared3.via_jet_int_owned_from_i64(progress_mode()) }
+#Export(c) jet_rt_progress_open_mode: fn() -> I64 { jet_int_owned_from_i64(progress_mode()) }
 
 #Export(c) jet_rt_progress_now_ns: fn() -> I64 {
-    instant: shared3.time_clock_read(I64{1})
-    seconds: shared3.sync_load(instant)
-    nanos: shared3.sync_load(wrapping(instant + I64{8}))
+    instant: time_clock_read(I64{1})
+    seconds: sync_load(instant)
+    nanos: sync_load(wrapping(instant + I64{8}))
     total_ns: if {
         (seconds < I64{0}) -> I64{0}
         (seconds > I64{9223372036} || (seconds == I64{9223372036} && nanos > I64{854775807})) -> I64{9223372036854775807}
         else -> seconds * I64{1000000000} + nanos
     }
-    shared3.via_jet_int_owned_from_i64(total_ns)
+    jet_int_owned_from_i64(total_ns)
 }
 
 #Export(c) jet_rt_progress_emit: fn(description: I64, format: I64, unit: I64, count_int: I64, total_int: I64, elapsed_ns_int: I64, mode_int: I64) -> Bool {
-    mode: shared3.saturated(mode_int)
+    mode: int_saturated(mode_int)
     if ((mode & PROGRESS_MODE_SHOWN) == I64{0}) { return false }
-    raw_count: shared3.saturated(count_int)
+    raw_count: int_saturated(count_int)
     count: if (raw_count < I64{0}) { I64{0} } else { raw_count }
-    raw_total: shared3.saturated(total_int)
+    raw_total: int_saturated(total_int)
     total: if (raw_total < I64{0}) { I64{-1} } else { raw_total }
-    elapsed_ns: shared3.saturated(elapsed_ns_int)
+    elapsed_ns: int_saturated(elapsed_ns_int)
     seconds: if (elapsed_ns <= I64{0}) { I64{0} } else { elapsed_ns /% I64{1000000000} }
     nanos: if (elapsed_ns <= I64{0}) { I64{0} } else { elapsed_ns % I64{1000000000} }
     elapsed: Float{seconds} + Float{nanos} / Float{1000000000}
     text: progress_render_with_unit(description, format, unit, count, total, elapsed, (mode & PROGRESS_MODE_COLOR) != I64{0})
     terminal: (mode & PROGRESS_MODE_TERMINAL) != I64{0}
     emitted: progress_write(text, !terminal)
-    shared3.via_jet_rt_string_drop(text)
+    jet_rt_string_drop(text)
     emitted && terminal
 }
 
 #Export(c) jet_rt_progress_close: fn(mode_int: I64, transient: Bool) {
-    mode: shared3.saturated(mode_int)
+    mode: int_saturated(mode_int)
     if ((mode & PROGRESS_MODE_SHOWN) == I64{0} || (mode & PROGRESS_MODE_TERMINAL) == I64{0}) {
         return
     }
     if transient {
-        ^_: progress_write(shared3.rt_static_text("\u{1b}[2K"), false)
+        ^_: progress_write(rt_static_text("\u{1b}[2K"), false)
     } else {
-        ^_: progress_write(shared3.rt_static_text(""), true)
+        ^_: progress_write(rt_static_text(""), true)
     }
-}
-
-shared3: module {
-via_jet_rt_progress_state_new: fn(description: I64, format: I64, total: I64) -> I64 { jet_rt_progress_state_new(description, format, total) }
-via_jet_rt_progress_state_finish: fn(state: I64) { jet_rt_progress_state_finish(state) }
-via_jet_rt_progress_state_advance: fn(state: I64) { jet_rt_progress_state_advance(state) }
-via_jet_rt_progress_state_drop: fn(state: I64) { jet_rt_progress_state_drop(state) }
 }

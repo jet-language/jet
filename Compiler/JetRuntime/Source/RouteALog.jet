@@ -1,14 +1,3 @@
-use {
-    alloc
-    host
-    int
-    journey_tls
-    scheduler
-    text_mod: text
-    thread
-    trap
-}
-
 // core.log host cells and sinks. (state cells, flush, spans, JSON/text
 // records), (trace id), (record emit, span allocate) and the AOT
 // jet_log_write_line/jet_log_process_exit leaves. Each OS thread owns one
@@ -85,13 +74,18 @@ LOG_CONFIG_ENV: I64{104}
 
 LOG_CONFIG_FLAG: I64{112}
 
+// The step jet_rt_main runs before the entry (argument 0) and every process
+// exit runs (Main.jet main_exit_cleanup, argument 1): only a program that
+// links the log cells has it installed.
+^log_start_code: I64{0}
+
 rt_log_state_drop_address: fn() -> I64 {
-    loop { trap.jet_rt_unreachable(I64{0}, I64{0}) }
+    loop { jet_rt_unreachable(I64{0}, I64{0}) }
 }
 
 // RuntimeLower resolves this checked function-address entry, never the body.
 rt_log_start_address: fn() -> I64 {
-    loop { trap.jet_rt_unreachable(I64{0}, I64{0}) }
+    loop { jet_rt_unreachable(I64{0}, I64{0}) }
 }
 
 #[Export(c), Startup(3, if_linked: [log_state_key, log_process])]
@@ -99,17 +93,17 @@ priv jet_rt_log_state_init: fn() {
     if (log_state_key != I64{0}) {
         return
     }
-    closure: alloc.jet_rt_alloc(I64{24}, I64{8})
-    shared3.rt_text_store(closure, I64{1})
-    shared3.rt_text_store(wrapping(closure + I64{8}), rt_log_state_drop_address())
-    shared3.rt_text_store(wrapping(closure + I64{16}), I64{0})
-    process_value: alloc.jet_rt_alloc(LOG_PROCESS_BYTES, I64{8})
-    shared3.zero3(process_value, LOG_PROCESS_BYTES)
-    shared3.startup_claim(I64{0})
-    log_state_key = thread.jet_rt_tls_key_new(closure)
-    shared3.log_start_code = rt_log_start_address()
+    closure: jet_rt_alloc(I64{24}, I64{8})
+    rt_text_store(closure, I64{1})
+    rt_text_store(wrapping(closure + I64{8}), rt_log_state_drop_address())
+    rt_text_store(wrapping(closure + I64{16}), I64{0})
+    process_value: jet_rt_alloc(LOG_PROCESS_BYTES, I64{8})
+    thread_zero(process_value, LOG_PROCESS_BYTES)
+    startup_claim(I64{0})
+    log_state_key = jet_rt_tls_key_new(closure)
+    log_start_code = rt_log_start_address()
     log_process = process_value
-    shared3.startup_release()
+    startup_release()
 }
 
 // At the start (`step` 0), JET_LOG, checked, becomes the process's
@@ -118,29 +112,29 @@ priv jet_rt_log_state_init: fn() {
 // on the exiting thread is reported, as its thread's end would.
 #Export(c) jet_rt_log_start: fn(step: I64) -> I64 {
     if (step == I64{1}) {
-        state: thread.jet_rt_tls_get(log_state_key)
+        state: jet_rt_tls_get(log_state_key)
         if (state != I64{0}) { log_spans_report_open(state) }
         return I64{0}
     }
-    value: shared3.rt_env_get(shared3.env_name_jet_log())
+    value: rt_env_get(env_name_jet_log())
     if (value == I64{0}) { return I64{0} }
     bad: log_filter_bad_pair(value)
     if (bad != I64{0}) {
-        message: text_mod.jet_rt_string_builder_new()
-        text_mod.jet_rt_string_builder_push(message, shared3.rt_static_text("JET_LOG: `"))
-        text_mod.jet_rt_string_builder_push(message, bad)
-        text_mod.jet_rt_string_builder_push(message, shared3.rt_static_text("` is not a log filter pair; write `level` or `module=level`, where level is debug, info, warn, error, critical or fatal"))
-        text_mod.jet_rt_string_drop(bad)
-        text_mod.jet_rt_string_drop(value)
-        journey_tls.jet_rt_entry_error_exit(message)
+        message: jet_rt_string_builder_new()
+        jet_rt_string_builder_push(message, rt_static_text("JET_LOG: `"))
+        jet_rt_string_builder_push(message, bad)
+        jet_rt_string_builder_push(message, rt_static_text("` is not a log filter pair; write `level` or `module=level`, where level is debug, info, warn, error, critical or fatal"))
+        jet_rt_string_drop(bad)
+        jet_rt_string_drop(value)
+        jet_rt_entry_error_exit(message)
         return I64{0}
     }
-    if (shared3.rt_text_len(value) == I64{0}) {
-        text_mod.jet_rt_string_drop(value)
+    if (rt_text_len(value) == I64{0}) {
+        jet_rt_string_drop(value)
         return I64{0}
     }
-    cell: shared3.rt_text_cell(value)
-    shared3.sync_store(wrapping(log_process + LOG_CONFIG_ENV), cell)
+    cell: rt_text_cell(value)
+    sync_store(wrapping(log_process + LOG_CONFIG_ENV), cell)
     I64{0}
 }
 
@@ -149,37 +143,37 @@ priv jet_rt_log_state_init: fn() {
 #Export(c) jet_rt_log_configure: fn(package: I64, flag: I64) {
     package_slot: wrapping(log_process + LOG_CONFIG_PACKAGE)
     flag_slot: wrapping(log_process + LOG_CONFIG_FLAG)
-    log_text_drop(shared3.sync_load(package_slot))
-    shared3.sync_store(package_slot, log_owned_or_zero(package))
-    log_text_drop(shared3.sync_load(flag_slot))
-    shared3.sync_store(flag_slot, log_owned_or_zero(flag))
+    log_text_drop(sync_load(package_slot))
+    sync_store(package_slot, log_owned_or_zero(package))
+    log_text_drop(sync_load(flag_slot))
+    sync_store(flag_slot, log_owned_or_zero(flag))
 }
 
 log_owned_or_zero: fn(text: I64) -> I64 {
-    if (shared3.rt_text_len(text) != I64{0}) { return text }
-    text_mod.jet_rt_string_drop(text)
+    if (rt_text_len(text) != I64{0}) { return text }
+    jet_rt_string_drop(text)
     I64{0}
 }
 
 // A copy of the first pair of `text` that is not `level` or `module=level`
 // (surrounding blanks trimmed), or 0. Empty pairs are skipped.
 log_filter_bad_pair: fn(text: I64) -> I64 {
-    data_value: shared3.rt_text_data(text)
-    length: shared3.rt_text_len(text)
+    data_value: rt_text_data(text)
+    length: rt_text_len(text)
     ^start: I64{0}
     loop start <= length {
         ^end: start
-        loop end < length && shared3.rt_text_byte(wrapping(data_value + end)) != (I64{44}) { end += I64{1} }
+        loop end < length && rt_text_byte(wrapping(data_value + end)) != (I64{44}) { end += I64{1} }
         ^first: start
-        loop first < end && log_filter_blank(shared3.rt_text_byte(wrapping(data_value + first))) {
+        loop first < end && log_filter_blank(rt_text_byte(wrapping(data_value + first))) {
             first += I64{1}
         }
         ^last: end
-        loop last > first && log_filter_blank(shared3.rt_text_byte(wrapping(wrapping(data_value + last) - I64{1}))) {
+        loop last > first && log_filter_blank(rt_text_byte(wrapping(wrapping(data_value + last) - I64{1}))) {
             last -= I64{1}
         }
         if (last > first && !log_filter_pair_valid(data_value, first, last)) {
-            return shared3.rt_text_copy(wrapping(data_value + first), last - first)
+            return rt_text_copy(wrapping(data_value + first), last - first)
         }
         start = end + I64{1}
     }
@@ -190,14 +184,14 @@ log_filter_blank: fn(byte: I64) -> Bool { (byte == I64{32}) || (byte == I64{9}) 
 
 log_filter_pair_valid: fn(data_value: I64, first: I64, last: I64) -> Bool {
     ^equals: first
-    loop equals < last && shared3.rt_text_byte(wrapping(data_value + equals)) != (I64{61}) { equals += I64{1} }
+    loop equals < last && rt_text_byte(wrapping(data_value + equals)) != (I64{61}) { equals += I64{1} }
     if (equals == last) { return log_filter_level_valid(data_value, first, last) }
     ^path_last: equals
-    loop path_last > first && log_filter_blank(shared3.rt_text_byte(wrapping(wrapping(data_value + path_last) - I64{1}))) {
+    loop path_last > first && log_filter_blank(rt_text_byte(wrapping(wrapping(data_value + path_last) - I64{1}))) {
         path_last -= I64{1}
     }
     ^level_first: equals + I64{1}
-    loop level_first < last && log_filter_blank(shared3.rt_text_byte(wrapping(data_value + level_first))) {
+    loop level_first < last && log_filter_blank(rt_text_byte(wrapping(data_value + level_first))) {
         level_first += I64{1}
     }
     log_filter_path_valid(data_value, first, path_last) && log_filter_level_valid(data_value, level_first, last)
@@ -209,7 +203,7 @@ log_filter_path_valid: fn(data_value: I64, first: I64, last: I64) -> Bool {
     ^segment_start: true
     ^at: first
     loop at < last {
-        byte: shared3.rt_text_byte(wrapping(data_value + at))
+        byte: rt_text_byte(wrapping(data_value + at))
         at += I64{1}
         if (byte == I64{46}) {
             if segment_start { return false }
@@ -226,35 +220,35 @@ log_filter_path_valid: fn(data_value: I64, first: I64, last: I64) -> Bool {
 
 log_filter_level_valid: fn(data_value: I64, first: I64, last: I64) -> Bool {
     if (last <= first) { return false }
-    name: shared3.rt_text_copy(wrapping(data_value + first), last - first)
-    valid: log_text_is(name, shared3.rt_static_text("debug")) || log_text_is(name, shared3.rt_static_text("info")) || log_text_is(name, shared3.rt_static_text("warn")) || log_text_is(name, shared3.rt_static_text("error")) || log_text_is(name, shared3.rt_static_text("critical")) || log_text_is(name, shared3.rt_static_text("fatal"))
-    text_mod.jet_rt_string_drop(name)
+    name: rt_text_copy(wrapping(data_value + first), last - first)
+    valid: log_text_is(name, rt_static_text("debug")) || log_text_is(name, rt_static_text("info")) || log_text_is(name, rt_static_text("warn")) || log_text_is(name, rt_static_text("error")) || log_text_is(name, rt_static_text("critical")) || log_text_is(name, rt_static_text("fatal"))
+    jet_rt_string_drop(name)
     valid
 }
 
 // jet.runtime.log `config_load(which)`: 0 the package's filter, 1 JET_LOG's, 2 the
 // flag's, as the String value at `out`.
 #Export(c) jet_log_config_load_into: fn(out: I64, which: I64) {
-    native: int.jet_int_owned_to_i64(which)
+    native: jet_int_owned_to_i64(which)
     value: if {
-        (native == I64{0}) -> shared3.sync_load(wrapping(log_process + LOG_CONFIG_PACKAGE))
-        (native == I64{1}) -> shared3.sync_load(wrapping(log_process + LOG_CONFIG_ENV))
-        else -> shared3.sync_load(wrapping(log_process + LOG_CONFIG_FLAG))
+        (native == I64{0}) -> sync_load(wrapping(log_process + LOG_CONFIG_PACKAGE))
+        (native == I64{1}) -> sync_load(wrapping(log_process + LOG_CONFIG_ENV))
+        else -> sync_load(wrapping(log_process + LOG_CONFIG_FLAG))
     }
     if (value == I64{0}) {
-        shared3.rt_text_put_inline(out, I64{0}, I64{0})
+        rt_text_put_inline(out, I64{0}, I64{0})
         return
     }
-    text_mod.jet_rt_string_clone_into(out, value)
+    jet_rt_string_clone_into(out, value)
 }
 
 #Export(c) jet_log_filter_load_into: fn(out: I64) {
-    value: shared3.rt_text_word(wrapping(log_state() + LOG_STATE_FILTER))
+    value: rt_text_word(wrapping(log_state() + LOG_STATE_FILTER))
     if (value == I64{0}) {
-        shared3.rt_text_put_inline(out, I64{0}, I64{0})
+        rt_text_put_inline(out, I64{0}, I64{0})
         return
     }
-    shared3.rt_text_settle(out, shared3.rt_text_owner_copy(value))
+    rt_text_settle(out, rt_text_owner_copy(value))
 }
 
 #Export(c) jet_log_filter_store: fn(value: I64) {
@@ -263,9 +257,9 @@ log_filter_level_valid: fn(data_value: I64, first: I64, last: I64) -> Bool {
 
 #Export(c) jet_rt_log_state_drop: fn(_closure: I64, state: I64) -> I64 {
     log_spans_report_open(state)
-    log_text_drop(shared3.rt_text_word(wrapping(state + LOG_STATE_TRACE)))
-    log_text_drop(shared3.rt_text_word(wrapping(state + LOG_STATE_FILTER)))
-    alloc.jet_rt_free(state, LOG_STATE_BYTES, I64{8})
+    log_text_drop(rt_text_word(wrapping(state + LOG_STATE_TRACE)))
+    log_text_drop(rt_text_word(wrapping(state + LOG_STATE_FILTER)))
+    jet_rt_free(state, LOG_STATE_BYTES, I64{8})
     I64{0}
 }
 
@@ -274,102 +268,102 @@ log_filter_level_valid: fn(data_value: I64, first: I64, last: I64) -> Bool {
 // leaves the stack: a span block that never ended (its owner outlived the
 // thread) is never dropped in silence.
 log_spans_report_open: fn(state: I64) {
-    name: alloc.jet_rt_alloc(shared3.RT_TEXT_VALUE_BYTES, I64{8})
+    name: jet_rt_alloc(RT_TEXT_VALUE_BYTES, I64{8})
     loop {
-        if !shared3.frame_pop_match(shared3.FRAME_KIND_LOG_SPAN, I64{0}, name, I64{0}, I64{0}) {
-            alloc.jet_rt_free(name, shared3.RT_TEXT_VALUE_BYTES, I64{8})
+        if !context_frame_pop_match(CONTEXT_FRAME_KIND_LOG_SPAN, I64{0}, name, I64{0}, I64{0}) {
+            jet_rt_free(name, RT_TEXT_VALUE_BYTES, I64{8})
             return
         }
-        if (shared3.rt_text_word(wrapping(state + LOG_STATE_DISABLED)) == I64{0}) {
-            message: text_mod.jet_rt_string_builder_new()
-            text_mod.jet_rt_string_builder_push(message, shared3.rt_static_text("Log span `"))
-            text_mod.jet_rt_string_builder_push(message, name)
-            text_mod.jet_rt_string_builder_push(message, shared3.rt_static_text("` was never closed"))
-            text: alloc.jet_rt_alloc(shared3.RT_TEXT_VALUE_BYTES, I64{8})
-            text_mod.jet_rt_string_builder_finish_into(text, message)
-            ts: shared3.wall_now_ms()
+        if (rt_text_word(wrapping(state + LOG_STATE_DISABLED)) == I64{0}) {
+            message: jet_rt_string_builder_new()
+            jet_rt_string_builder_push(message, rt_static_text("Log span `"))
+            jet_rt_string_builder_push(message, name)
+            jet_rt_string_builder_push(message, rt_static_text("` was never closed"))
+            text: jet_rt_alloc(RT_TEXT_VALUE_BYTES, I64{8})
+            jet_rt_string_builder_finish_into(text, message)
+            ts: deadline_wall_now_ms()
             if (log_format_active() == I64{2}) {
-                log_emit_text(state, shared3.rt_static_text("warn"), text, I64{1}, ts, I64{0}, I64{0})
-            } else { log_emit_json(state, shared3.rt_static_text("warn"), text, I64{1}, ts, I64{0}, I64{0}) }
-            text_mod.jet_rt_string_drop(text)
-            alloc.jet_rt_free(text, shared3.RT_TEXT_VALUE_BYTES, I64{8})
+                log_emit_text(state, rt_static_text("warn"), text, I64{1}, ts, I64{0}, I64{0})
+            } else { log_emit_json(state, rt_static_text("warn"), text, I64{1}, ts, I64{0}, I64{0}) }
+            jet_rt_string_drop(text)
+            jet_rt_free(text, RT_TEXT_VALUE_BYTES, I64{8})
         }
-        text_mod.jet_rt_string_drop(name)
+        jet_rt_string_drop(name)
     }
 }
 
 log_text_drop: fn(text: I64) {
-    if (text != I64{0}) { text_mod.jet_rt_string_drop(text) }
+    if (text != I64{0}) { jet_rt_string_drop(text) }
 }
 
 // The calling thread's cells, created initial values.
 log_state: fn() -> I64 {
-    state: thread.jet_rt_tls_get(log_state_key)
+    state: jet_rt_tls_get(log_state_key)
     if (state != I64{0}) { return state }
-    fresh: alloc.jet_rt_alloc(LOG_STATE_BYTES, I64{8})
-    shared3.zero3(fresh, LOG_STATE_BYTES)
-    shared3.rt_text_store(wrapping(fresh + LOG_STATE_SAMPLE_EVERY), I64{1})
-    shared3.rt_text_store(wrapping(fresh + LOG_STATE_NEXT_SPAN), I64{1})
-    thread.jet_rt_tls_set(log_state_key, fresh)
+    fresh: jet_rt_alloc(LOG_STATE_BYTES, I64{8})
+    thread_zero(fresh, LOG_STATE_BYTES)
+    rt_text_store(wrapping(fresh + LOG_STATE_SAMPLE_EVERY), I64{1})
+    rt_text_store(wrapping(fresh + LOG_STATE_NEXT_SPAN), I64{1})
+    jet_rt_tls_set(log_state_key, fresh)
     fresh
 }
 
 // Replace an owned "" -or- text cell with an owner of `value`'s text.
 log_text_cell_store: fn(cell: I64, value: I64) {
-    log_text_drop(shared3.rt_text_word(cell))
-    shared3.rt_text_store(cell, if (shared3.rt_text_len(value) == I64{0}) { I64{0} } else { shared3.rt_text_hold(value) })
+    log_text_drop(rt_text_word(cell))
+    rt_text_store(cell, if (rt_text_len(value) == I64{0}) { I64{0} } else { rt_text_hold(value) })
 }
 
 #Export(c) jet_log_level_load: fn() -> I64 {
-    int.jet_int_owned_from_i64(shared3.rt_text_word(wrapping(log_state() + LOG_STATE_LEVEL)))
+    jet_int_owned_from_i64(rt_text_word(wrapping(log_state() + LOG_STATE_LEVEL)))
 }
 
 #Export(c) jet_log_level_store: fn(value: I64) {
-    native: int.jet_int_owned_to_i64(value)
-    if (scheduler.jet_scheduler_native_propagate() != I64{0}) {
+    native: jet_int_owned_to_i64(value)
+    if (jet_scheduler_native_propagate() != I64{0}) {
         return
     }
-    shared3.rt_text_store(wrapping(log_state() + LOG_STATE_LEVEL), native)
+    rt_text_store(wrapping(log_state() + LOG_STATE_LEVEL), native)
 }
 
 #Export(c) jet_log_disabled_load: fn() -> Bool {
-    shared3.rt_text_word(wrapping(log_state() + LOG_STATE_DISABLED)) != I64{0}
+    rt_text_word(wrapping(log_state() + LOG_STATE_DISABLED)) != I64{0}
 }
 
 #Export(c) jet_log_disabled_store: fn(value: Bool) {
-    shared3.rt_text_store(wrapping(log_state() + LOG_STATE_DISABLED), if value { I64{1} } else { I64{0} })
+    rt_text_store(wrapping(log_state() + LOG_STATE_DISABLED), if value { I64{1} } else { I64{0} })
 }
 
 // The process's format; the cell is a u8 (`value as u8`).
 #Export(c) jet_log_format_store: fn(value: I64) {
-    native: int.jet_int_owned_to_i64(value)
-    if (scheduler.jet_scheduler_native_propagate() != I64{0}) {
+    native: jet_int_owned_to_i64(value)
+    if (jet_scheduler_native_propagate() != I64{0}) {
         return
     }
-    shared3.sync_store(wrapping(log_process + LOG_PROCESS_FORMAT), native & I64{255})
+    sync_store(wrapping(log_process + LOG_PROCESS_FORMAT), native & I64{255})
 }
 
 // The process's sink, replaced under its lock (log_write).
 #Export(c) jet_log_sink_store: fn(value: I64) {
-    shared3.mutex_lock(log_process)
+    sync_mutex_lock(log_process)
     log_text_cell_store(wrapping(log_process + LOG_PROCESS_SINK), value)
-    shared3.mutex_unlock(log_process)
+    sync_mutex_unlock(log_process)
 }
 
 #Export(c) jet_log_sample_store: fn(value: I64) {
-    native: int.jet_int_owned_to_i64(value)
-    if (scheduler.jet_scheduler_native_propagate() != I64{0}) {
+    native: jet_int_owned_to_i64(value)
+    if (jet_scheduler_native_propagate() != I64{0}) {
         return
     }
-    shared3.rt_text_store(wrapping(log_state() + LOG_STATE_SAMPLE_EVERY), native)
+    rt_text_store(wrapping(log_state() + LOG_STATE_SAMPLE_EVERY), native)
 }
 
 #Export(c) jet_log_sample_count_store: fn(value: I64) {
-    native: int.jet_int_owned_to_i64(value)
-    if (scheduler.jet_scheduler_native_propagate() != I64{0}) {
+    native: jet_int_owned_to_i64(value)
+    if (jet_scheduler_native_propagate() != I64{0}) {
         return
     }
-    shared3.rt_text_store(wrapping(log_state() + LOG_STATE_SAMPLE_COUNT), native)
+    rt_text_store(wrapping(log_state() + LOG_STATE_SAMPLE_COUNT), native)
 }
 
 #Export(c) jet_ring_log_set_trace_id: fn(id: I64) {
@@ -380,233 +374,233 @@ log_text_cell_store: fn(cell: I64, value: I64) {
 // status 0 exit owns the flush's failure, as a normal end does (Host.jet
 // jet_rt_stdout_flush); any other status stands.
 #Export(c) jet_log_process_exit: fn(code: I64) {
-    native: shared3.host_i32(code)
-    if (scheduler.jet_scheduler_native_propagate() != I64{0}) {
+    native: host_i32(code)
+    if (jet_scheduler_native_propagate() != I64{0}) {
         return
     }
-    if (native == I64{0}) { host.jet_rt_stdout_flush() } else { shared3.stdout_drain() }
-    ^_: shared3.host_sys_exit_group(native)
+    if (native == I64{0}) { jet_rt_stdout_flush() } else { host_stdout_drain() }
+    ^_: host_sys_exit_group(native)
 }
 
 // The metric's slot and Metric events exist only for installed devtools event
 // sinks, which the native runtime never installs; the leaf keeps the adapter's
 // exact-Int narrowing of the value.
-#Export(c) jet_log_publish_metric: fn(_name: I64, value: I64) { ^_: int.jet_int_owned_to_i64(value) }
+#Export(c) jet_log_publish_metric: fn(_name: I64, value: I64) { ^_: jet_int_owned_to_i64(value) }
 
 // OpenOptions.new().create(true).append(true).open(path), EINTR retried:
 // the descriptor, or a negative errno (a NUL-bearing path never opens).
 log_sink_open: fn(path: I64) -> I64 {
-    length: shared3.rt_text_len(path)
-    data_value: shared3.rt_text_data(path)
+    length: rt_text_len(path)
+    data_value: rt_text_data(path)
     ^at: I64{0}
     loop at < length {
-        if (shared3.rt_text_byte(wrapping(data_value + at)) == I64{0}) { return I64{-22} }
+        if (rt_text_byte(wrapping(data_value + at)) == I64{0}) { return I64{-22} }
         at += I64{1}
     }
-    name: shared3.fd_c_fs_path(path)
+    name: fd_c_fs_path(path)
     ^fd: I64{-4}
     // O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, mode 0666.
-    loop fd == (I64{-4}) { fd = shared3.host_sys_open(name, I64{525377}, I64{438}) }
-    shared3.fd_c_fs_path_drop(name)
+    loop fd == (I64{-4}) { fd = host_sys_open(name, I64{525377}, I64{438}) }
+    fd_c_fs_path_drop(name)
     fd
 }
 
 // Increment a LogProcess counter under the process lock.
 log_process_inc_locked: fn(offset: I64, delta: I64) {
     slot: wrapping(log_process + offset)
-    shared3.rt_text_store(slot, wrapping(shared3.rt_text_word(slot) + delta))
+    rt_text_store(slot, wrapping(rt_text_word(slot) + delta))
 }
 
 // Clear and free the bounded retention ring under `log_process` lock.
 log_retention_clear_locked: fn() {
-    cap: shared3.rt_text_word(wrapping(log_process + LOG_PROCESS_RETENTION_CAP))
-    len: shared3.rt_text_word(wrapping(log_process + LOG_PROCESS_RETENTION_LEN))
-    head: shared3.rt_text_word(wrapping(log_process + LOG_PROCESS_RETENTION_HEAD))
-    slots: shared3.rt_text_word(wrapping(log_process + LOG_PROCESS_RETENTION_SLOTS))
+    cap: rt_text_word(wrapping(log_process + LOG_PROCESS_RETENTION_CAP))
+    len: rt_text_word(wrapping(log_process + LOG_PROCESS_RETENTION_LEN))
+    head: rt_text_word(wrapping(log_process + LOG_PROCESS_RETENTION_HEAD))
+    slots: rt_text_word(wrapping(log_process + LOG_PROCESS_RETENTION_SLOTS))
     if (slots != I64{0} && cap > I64{0}) {
         ^i: I64{0}
         loop i < len {
             ^idx: wrapping(head + i)
             if (idx >= cap) { idx = wrapping(idx - cap) }
-            cell: shared3.rt_text_word(wrapping(slots + idx * I64{8}))
-            if (cell != I64{0}) { shared3.rt_text_cell_free(cell) }
+            cell: rt_text_word(wrapping(slots + idx * I64{8}))
+            if (cell != I64{0}) { rt_text_cell_free(cell) }
             i += I64{1}
         }
-        alloc.jet_rt_free(slots, cap * I64{8}, I64{8})
+        jet_rt_free(slots, cap * I64{8}, I64{8})
     }
-    shared3.rt_text_store(wrapping(log_process + LOG_PROCESS_RETENTION_CAP), I64{0})
-    shared3.rt_text_store(wrapping(log_process + LOG_PROCESS_RETENTION_LEN), I64{0})
-    shared3.rt_text_store(wrapping(log_process + LOG_PROCESS_RETENTION_HEAD), I64{0})
-    shared3.rt_text_store(wrapping(log_process + LOG_PROCESS_RETENTION_SLOTS), I64{0})
+    rt_text_store(wrapping(log_process + LOG_PROCESS_RETENTION_CAP), I64{0})
+    rt_text_store(wrapping(log_process + LOG_PROCESS_RETENTION_LEN), I64{0})
+    rt_text_store(wrapping(log_process + LOG_PROCESS_RETENTION_HEAD), I64{0})
+    rt_text_store(wrapping(log_process + LOG_PROCESS_RETENTION_SLOTS), I64{0})
 }
 
 // Push one rendered line into the bounded retention ring under `log_process` lock.
 // When full, evicts the oldest entry and increments `retention_dropped`.
 log_retention_push_locked: fn(line: I64) {
-    cap: shared3.rt_text_word(wrapping(log_process + LOG_PROCESS_RETENTION_CAP))
+    cap: rt_text_word(wrapping(log_process + LOG_PROCESS_RETENTION_CAP))
     if (cap <= I64{0}) { return }
-    slots: shared3.rt_text_word(wrapping(log_process + LOG_PROCESS_RETENTION_SLOTS))
+    slots: rt_text_word(wrapping(log_process + LOG_PROCESS_RETENTION_SLOTS))
     if (slots == I64{0}) { return }
-    copied: shared3.rt_text_copy(shared3.rt_text_data(line), shared3.rt_text_len(line))
+    copied: rt_text_copy(rt_text_data(line), rt_text_len(line))
     if (copied == I64{0}) {
         log_process_inc_locked(LOG_PROCESS_RETENTION_DROPPED, I64{1})
         return
     }
-    cell: shared3.rt_text_cell(copied)
-    len: shared3.rt_text_word(wrapping(log_process + LOG_PROCESS_RETENTION_LEN))
-    head: shared3.rt_text_word(wrapping(log_process + LOG_PROCESS_RETENTION_HEAD))
+    cell: rt_text_cell(copied)
+    len: rt_text_word(wrapping(log_process + LOG_PROCESS_RETENTION_LEN))
+    head: rt_text_word(wrapping(log_process + LOG_PROCESS_RETENTION_HEAD))
     if (len < cap) {
         ^idx: wrapping(head + len)
         if (idx >= cap) { idx = wrapping(idx - cap) }
-        shared3.rt_text_store(wrapping(slots + idx * I64{8}), cell)
-        shared3.rt_text_store(wrapping(log_process + LOG_PROCESS_RETENTION_LEN), wrapping(len + I64{1}))
+        rt_text_store(wrapping(slots + idx * I64{8}), cell)
+        rt_text_store(wrapping(log_process + LOG_PROCESS_RETENTION_LEN), wrapping(len + I64{1}))
         return
     }
-    old: shared3.rt_text_word(wrapping(slots + head * I64{8}))
-    if (old != I64{0}) { shared3.rt_text_cell_free(old) }
-    shared3.rt_text_store(wrapping(slots + head * I64{8}), cell)
+    old: rt_text_word(wrapping(slots + head * I64{8}))
+    if (old != I64{0}) { rt_text_cell_free(old) }
+    rt_text_store(wrapping(slots + head * I64{8}), cell)
     ^next_head: wrapping(head + I64{1})
     if (next_head >= cap) { next_head = I64{0} }
-    shared3.rt_text_store(wrapping(log_process + LOG_PROCESS_RETENTION_HEAD), next_head)
+    rt_text_store(wrapping(log_process + LOG_PROCESS_RETENTION_HEAD), next_head)
     log_process_inc_locked(LOG_PROCESS_RETENTION_DROPPED, I64{1})
 }
 
 #Export(c) jet_log_stats_load: fn(which: I64) -> I64 {
-    native: int.jet_int_owned_to_i64(which)
-    if (scheduler.jet_scheduler_native_propagate() != I64{0}) {
-        return int.jet_int_owned_from_i64(I64{0})
+    native: jet_int_owned_to_i64(which)
+    if (jet_scheduler_native_propagate() != I64{0}) {
+        return jet_int_owned_from_i64(I64{0})
     }
     if (native == I64{1}) {
-        return int.jet_int_owned_from_i64(shared3.sync_load(wrapping(log_process + LOG_PROCESS_SAMPLED_DROPPED)))
+        return jet_int_owned_from_i64(sync_load(wrapping(log_process + LOG_PROCESS_SAMPLED_DROPPED)))
     }
-    shared3.mutex_lock(log_process)
+    sync_mutex_lock(log_process)
     value: if {
-        (native == I64{0}) -> shared3.rt_text_word(wrapping(log_process + LOG_PROCESS_EMITTED))
-        (native == I64{2}) -> shared3.rt_text_word(wrapping(log_process + LOG_PROCESS_RETENTION_DROPPED))
-        (native == I64{3}) -> shared3.rt_text_word(wrapping(log_process + LOG_PROCESS_SINK_ERRORS))
-        (native == I64{4}) -> shared3.rt_text_word(wrapping(log_process + LOG_PROCESS_EXPORTER_ERRORS))
-        (native == I64{5}) -> shared3.rt_text_word(wrapping(log_process + LOG_PROCESS_RETENTION_LEN))
-        (native == I64{6}) -> shared3.rt_text_word(wrapping(log_process + LOG_PROCESS_RETENTION_CAP))
+        (native == I64{0}) -> rt_text_word(wrapping(log_process + LOG_PROCESS_EMITTED))
+        (native == I64{2}) -> rt_text_word(wrapping(log_process + LOG_PROCESS_RETENTION_DROPPED))
+        (native == I64{3}) -> rt_text_word(wrapping(log_process + LOG_PROCESS_SINK_ERRORS))
+        (native == I64{4}) -> rt_text_word(wrapping(log_process + LOG_PROCESS_EXPORTER_ERRORS))
+        (native == I64{5}) -> rt_text_word(wrapping(log_process + LOG_PROCESS_RETENTION_LEN))
+        (native == I64{6}) -> rt_text_word(wrapping(log_process + LOG_PROCESS_RETENTION_CAP))
         else -> I64{0}
     }
-    shared3.mutex_unlock(log_process)
-    int.jet_int_owned_from_i64(value)
+    sync_mutex_unlock(log_process)
+    jet_int_owned_from_i64(value)
 }
 
 #Export(c) jet_log_stats_reset: fn() {
-    shared3.mutex_lock(log_process)
-    shared3.rt_text_store(wrapping(log_process + LOG_PROCESS_EMITTED), I64{0})
-    shared3.sync_store(wrapping(log_process + LOG_PROCESS_SAMPLED_DROPPED), I64{0})
-    shared3.rt_text_store(wrapping(log_process + LOG_PROCESS_RETENTION_DROPPED), I64{0})
-    shared3.rt_text_store(wrapping(log_process + LOG_PROCESS_SINK_ERRORS), I64{0})
-    shared3.rt_text_store(wrapping(log_process + LOG_PROCESS_EXPORTER_ERRORS), I64{0})
-    shared3.mutex_unlock(log_process)
+    sync_mutex_lock(log_process)
+    rt_text_store(wrapping(log_process + LOG_PROCESS_EMITTED), I64{0})
+    sync_store(wrapping(log_process + LOG_PROCESS_SAMPLED_DROPPED), I64{0})
+    rt_text_store(wrapping(log_process + LOG_PROCESS_RETENTION_DROPPED), I64{0})
+    rt_text_store(wrapping(log_process + LOG_PROCESS_SINK_ERRORS), I64{0})
+    rt_text_store(wrapping(log_process + LOG_PROCESS_EXPORTER_ERRORS), I64{0})
+    sync_mutex_unlock(log_process)
 }
 
 #Export(c) jet_log_retention_store: fn(capacity: I64) {
-    native: int.jet_int_owned_to_i64(capacity)
-    if (scheduler.jet_scheduler_native_propagate() != I64{0}) {
+    native: jet_int_owned_to_i64(capacity)
+    if (jet_scheduler_native_propagate() != I64{0}) {
         return
     }
     bounded: if (native < I64{0}) { I64{0} } else { native }
-    shared3.mutex_lock(log_process)
+    sync_mutex_lock(log_process)
     log_retention_clear_locked()
     if (bounded > I64{0}) {
         bytes: bounded * I64{8}
-        slots: alloc.jet_rt_alloc(bytes, I64{8})
+        slots: jet_rt_alloc(bytes, I64{8})
         if (slots != I64{0}) {
-            shared3.zero3(slots, bytes)
-            shared3.rt_text_store(wrapping(log_process + LOG_PROCESS_RETENTION_CAP), bounded)
-            shared3.rt_text_store(wrapping(log_process + LOG_PROCESS_RETENTION_SLOTS), slots)
+            thread_zero(slots, bytes)
+            rt_text_store(wrapping(log_process + LOG_PROCESS_RETENTION_CAP), bounded)
+            rt_text_store(wrapping(log_process + LOG_PROCESS_RETENTION_SLOTS), slots)
         }
     }
-    shared3.mutex_unlock(log_process)
+    sync_mutex_unlock(log_process)
 }
 
 #Export(c) jet_log_retained_get_into: fn(out: I64, index: I64) {
-    native: int.jet_int_owned_to_i64(index)
-    if (scheduler.jet_scheduler_native_propagate() != I64{0}) {
-        shared3.rt_text_put_inline(out, I64{0}, I64{0})
+    native: jet_int_owned_to_i64(index)
+    if (jet_scheduler_native_propagate() != I64{0}) {
+        rt_text_put_inline(out, I64{0}, I64{0})
         return
     }
-    shared3.mutex_lock(log_process)
-    cap: shared3.rt_text_word(wrapping(log_process + LOG_PROCESS_RETENTION_CAP))
-    len: shared3.rt_text_word(wrapping(log_process + LOG_PROCESS_RETENTION_LEN))
-    head: shared3.rt_text_word(wrapping(log_process + LOG_PROCESS_RETENTION_HEAD))
-    slots: shared3.rt_text_word(wrapping(log_process + LOG_PROCESS_RETENTION_SLOTS))
+    sync_mutex_lock(log_process)
+    cap: rt_text_word(wrapping(log_process + LOG_PROCESS_RETENTION_CAP))
+    len: rt_text_word(wrapping(log_process + LOG_PROCESS_RETENTION_LEN))
+    head: rt_text_word(wrapping(log_process + LOG_PROCESS_RETENTION_HEAD))
+    slots: rt_text_word(wrapping(log_process + LOG_PROCESS_RETENTION_SLOTS))
     if (slots == I64{0} || cap <= I64{0} || native < I64{0} || native >= len) {
-        shared3.mutex_unlock(log_process)
-        shared3.rt_text_put_inline(out, I64{0}, I64{0})
+        sync_mutex_unlock(log_process)
+        rt_text_put_inline(out, I64{0}, I64{0})
         return
     }
     ^idx: wrapping(head + native)
     if (idx >= cap) { idx = wrapping(idx - cap) }
-    cell: shared3.rt_text_word(wrapping(slots + idx * I64{8}))
+    cell: rt_text_word(wrapping(slots + idx * I64{8}))
     if (cell == I64{0}) {
-        shared3.mutex_unlock(log_process)
-        shared3.rt_text_put_inline(out, I64{0}, I64{0})
+        sync_mutex_unlock(log_process)
+        rt_text_put_inline(out, I64{0}, I64{0})
         return
     }
-    text_mod.jet_rt_string_clone_into(out, cell)
-    shared3.mutex_unlock(log_process)
+    jet_rt_string_clone_into(out, cell)
+    sync_mutex_unlock(log_process)
 }
 
 #Export(c) jet_log_exporter_error_record: fn() {
-    shared3.mutex_lock(log_process)
+    sync_mutex_lock(log_process)
     log_process_inc_locked(LOG_PROCESS_EXPORTER_ERRORS, I64{1})
-    shared3.mutex_unlock(log_process)
+    sync_mutex_unlock(log_process)
 }
 
 #Export(c) jet_log_retention_drop_record: fn(count: I64) {
-    native: int.jet_int_owned_to_i64(count)
-    if (scheduler.jet_scheduler_native_propagate() != I64{0} || native <= I64{0}) {
+    native: jet_int_owned_to_i64(count)
+    if (jet_scheduler_native_propagate() != I64{0} || native <= I64{0}) {
         return
     }
-    shared3.mutex_lock(log_process)
+    sync_mutex_lock(log_process)
     log_process_inc_locked(LOG_PROCESS_RETENTION_DROPPED, native)
-    shared3.mutex_unlock(log_process)
+    sync_mutex_unlock(log_process)
 }
 
 #Export(c) jet_log_source_site_mode_load: fn() -> I64 {
-    int.jet_int_owned_from_i64(shared3.rt_text_word(wrapping(log_state() + LOG_STATE_SOURCE_SITE_MODE)))
+    jet_int_owned_from_i64(rt_text_word(wrapping(log_state() + LOG_STATE_SOURCE_SITE_MODE)))
 }
 
 #Export(c) jet_log_source_site_mode_store: fn(mode: I64) {
-    native: int.jet_int_owned_to_i64(mode)
-    if (scheduler.jet_scheduler_native_propagate() != I64{0}) {
+    native: jet_int_owned_to_i64(mode)
+    if (jet_scheduler_native_propagate() != I64{0}) {
         return
     }
-    shared3.rt_text_store(wrapping(log_state() + LOG_STATE_SOURCE_SITE_MODE), native)
+    rt_text_store(wrapping(log_state() + LOG_STATE_SOURCE_SITE_MODE), native)
 }
 
 // Flush stderr, then open (creating) and flush the file sink. Sink and
 // exporter failures increment counters without panicking or blocking.
 #Export(c) jet_ring_log_flush: fn() {
-    stderr_err: shared3.flush_failure(true)
-    shared3.mutex_lock(log_process)
+    stderr_err: host_stdio_flush_failure(true)
+    sync_mutex_lock(log_process)
     if (stderr_err != I64{0}) {
         log_process_inc_locked(LOG_PROCESS_SINK_ERRORS, I64{1})
     }
-    path: shared3.rt_text_word(wrapping(log_process + LOG_PROCESS_SINK))
+    path: rt_text_word(wrapping(log_process + LOG_PROCESS_SINK))
     if (path != I64{0}) {
         fd: log_sink_open(path)
         if (fd >= I64{0}) {
-            ^_: shared3.host_sys_close(fd)
+            ^_: host_sys_close(fd)
         } else {
             log_process_inc_locked(LOG_PROCESS_SINK_ERRORS, I64{1})
             log_process_inc_locked(LOG_PROCESS_EXPORTER_ERRORS, I64{1})
         }
     }
-    shared3.mutex_unlock(log_process)
+    sync_mutex_unlock(log_process)
 }
 
 // The thread's next span id, then +1.
 #Export(c) jet_log_span_allocate_raw: fn(name: I64, item0: I64, item1: I64) {
     state: log_state()
-    id: shared3.rt_text_word(wrapping(state + LOG_STATE_NEXT_SPAN))
-    shared3.rt_text_store(wrapping(state + LOG_STATE_NEXT_SPAN), wrapping(id + I64{1}))
-    shared3.rt_text_store(item0, int.jet_int_owned_from_i64(id))
-    text_mod.jet_rt_string_clone_into(item1, name)
+    id: rt_text_word(wrapping(state + LOG_STATE_NEXT_SPAN))
+    rt_text_store(wrapping(state + LOG_STATE_NEXT_SPAN), wrapping(id + I64{1}))
+    rt_text_store(item0, jet_int_owned_from_i64(id))
+    jet_rt_string_clone_into(item1, name)
 }
 
 // Push the span onto the current task's shared Context.jet frame stack, with
@@ -614,55 +608,91 @@ log_retention_push_locked: fn(line: I64) {
 // The span counts as open for the running task (Observe.jet) until it closes.
 #Export(c) jet_ring_log_enter: fn(span: I64) {
     ^_: log_state()
-    id: shared3.word4(wrapping(span + LOG_SPAN_ID))
+    id: dyn_word(wrapping(span + LOG_SPAN_ID))
     name: wrapping(span + LOG_SPAN_NAME)
     ^start_ns: I64{0}
-    if (shared3.perf_spans_fd >= I64{0}) { start_ns = shared3.time_host_monotonic_i64() }
-    ^_: shared3.frame_push(name, I64{0}, I64{0}, id, start_ns, shared3.FRAME_KIND_LOG_SPAN)
-    shared3.task_count(shared3.TASK_SPANS, I64{1})
+    if (perf_spans_fd >= I64{0}) { start_ns = time_host_monotonic_i64() }
+    ^_: context_frame_push(name, I64{0}, I64{0}, id, start_ns, CONTEXT_FRAME_KIND_LOG_SPAN)
+    observe_task_count(OBSERVE_TASK_SPANS, I64{1})
 }
 
 // Remove the innermost active log span with this id, if any; under
 // `jet perf run` its row is kept first.
 #Export(c) jet_ring_log_close: fn(span: I64) {
-    id: shared3.word4(wrapping(span + LOG_SPAN_ID))
-    if (shared3.perf_spans_fd < I64{0}) {
-        if shared3.frame_pop_match(shared3.FRAME_KIND_LOG_SPAN, id, I64{0}, I64{0}, I64{0}) {
-            shared3.task_count(shared3.TASK_SPANS, I64{-1})
+    id: dyn_word(wrapping(span + LOG_SPAN_ID))
+    if (perf_spans_fd < I64{0}) {
+        if context_frame_pop_match(CONTEXT_FRAME_KIND_LOG_SPAN, id, I64{0}, I64{0}, I64{0}) {
+            observe_task_count(OBSERVE_TASK_SPANS, I64{-1})
         }
         return
     }
-    out: alloc.jet_rt_alloc(I64{32}, I64{8})
-    if shared3.frame_pop_match(shared3.FRAME_KIND_LOG_SPAN, id, out, wrapping(out + I64{24}), I64{0}) {
-        shared3.perf_zone_row(shared3.PERF_ZONE_LOG, shared3.rt_text_word(wrapping(out + I64{24})), shared3.time_host_monotonic_i64(), out)
-        text_mod.jet_rt_string_drop(out)
-        shared3.task_count(shared3.TASK_SPANS, I64{-1})
+    out: jet_rt_alloc(I64{32}, I64{8})
+    if context_frame_pop_match(CONTEXT_FRAME_KIND_LOG_SPAN, id, out, wrapping(out + I64{24}), I64{0}) {
+        perf_zone_row(PERF_ZONE_LOG, rt_text_word(wrapping(out + I64{24})), time_host_monotonic_i64(), out)
+        jet_rt_string_drop(out)
+        observe_task_count(OBSERVE_TASK_SPANS, I64{-1})
     }
-    alloc.jet_rt_free(out, I64{32}, I64{8})
+    jet_rt_free(out, I64{32}, I64{8})
 }
 
-log_text_is: fn(value: I64, literal: I64) -> Bool { text_mod.jet_rt_string_eq(value, literal) }
+// RFC 8259 JSON string escaping: " \ BS FF LF CR TAB and all other control bytes < 0x20 as \u00XX.
+log_json_escape_push: fn(target: I64, value: I64) {
+    data_value: rt_text_data(value)
+    length: rt_text_len(value)
+    hex: rt_static_text("0123456789abcdef")
+    hex_data: rt_text_data(hex)
+    ^start: I64{0}
+    ^at: I64{0}
+    loop at < length {
+        byte: rt_text_byte(wrapping(data_value + at))
+        escape: if {
+            (byte == I64{34}) -> rt_static_text("\\\"")
+            (byte == I64{92}) -> rt_static_text("\\\\")
+            (byte == I64{8}) -> rt_static_text("\\b")
+            (byte == I64{12}) -> rt_static_text("\\f")
+            (byte == I64{10}) -> rt_static_text("\\n")
+            (byte == I64{13}) -> rt_static_text("\\r")
+            (byte == I64{9}) -> rt_static_text("\\t")
+            else -> I64{0}
+        }
+        if (escape != I64{0}) {
+            rt_text_append(target, data_value + start, at - start)
+            jet_rt_string_builder_push(target, escape)
+            start = at + I64{1}
+        } else if (byte >= I64{0} && byte < I64{32}) {
+            rt_text_append(target, data_value + start, at - start)
+            jet_rt_string_builder_push(target, rt_static_text("\\u00"))
+            rt_text_append(target, wrapping(hex_data + ((byte >> I64{4}) & I64{15})), I64{1})
+            rt_text_append(target, wrapping(hex_data + (byte & I64{15})), I64{1})
+            start = at + I64{1}
+        }
+        at += I64{1}
+    }
+    rt_text_append(target, data_value + start, length - start)
+}
+
+log_text_is: fn(value: I64, literal: I64) -> Bool { jet_rt_string_eq(value, literal) }
 
 // int/float/bool/counter values are written raw, others quoted.
 log_fields_json_push: fn(target: I64, data_value: I64, count: I64) {
     ^at: I64{0}
     loop at < count {
-        field: shared3.rt_text_word(wrapping(data_value + at * I64{8}))
-        text_mod.jet_rt_string_builder_push(target, shared3.rt_static_text(",\""))
-        shared3.log_json_escape_push(target, wrapping(field + LOG_FIELD_KEY))
-        text_mod.jet_rt_string_builder_push(target, shared3.rt_static_text("\":"))
+        field: rt_text_word(wrapping(data_value + at * I64{8}))
+        jet_rt_string_builder_push(target, rt_static_text(",\""))
+        log_json_escape_push(target, wrapping(field + LOG_FIELD_KEY))
+        jet_rt_string_builder_push(target, rt_static_text("\":"))
         kind: wrapping(field + LOG_FIELD_KIND)
-        redacted: shared3.rt_text_word(wrapping(field + LOG_FIELD_REDACTED)) != I64{0} || log_text_is(kind, shared3.rt_static_text("redacted"))
+        redacted: rt_text_word(wrapping(field + LOG_FIELD_REDACTED)) != I64{0} || log_text_is(kind, rt_static_text("redacted"))
         if redacted {
-            text_mod.jet_rt_string_builder_push(target, shared3.rt_static_text("\"[redacted]\""))
+            jet_rt_string_builder_push(target, rt_static_text("\"[redacted]\""))
         } else {
-            raw: log_text_is(kind, shared3.rt_static_text("int")) || log_text_is(kind, shared3.rt_static_text("float")) || log_text_is(kind, shared3.rt_static_text("bool")) || log_text_is(kind, shared3.rt_static_text("counter"))
+            raw: log_text_is(kind, rt_static_text("int")) || log_text_is(kind, rt_static_text("float")) || log_text_is(kind, rt_static_text("bool")) || log_text_is(kind, rt_static_text("counter"))
             if raw {
-                text_mod.jet_rt_string_builder_push(target, wrapping(field + LOG_FIELD_VALUE))
+                jet_rt_string_builder_push(target, wrapping(field + LOG_FIELD_VALUE))
             } else {
-                text_mod.jet_rt_string_builder_push(target, shared3.rt_static_text("\""))
-                shared3.log_json_escape_push(target, wrapping(field + LOG_FIELD_VALUE))
-                text_mod.jet_rt_string_builder_push(target, shared3.rt_static_text("\""))
+                jet_rt_string_builder_push(target, rt_static_text("\""))
+                log_json_escape_push(target, wrapping(field + LOG_FIELD_VALUE))
+                jet_rt_string_builder_push(target, rt_static_text("\""))
             }
         }
         at += I64{1}
@@ -671,7 +701,7 @@ log_fields_json_push: fn(target: I64, data_value: I64, count: I64) {
 
 // `,"spans":["name",...]` for a nonempty active frame stack.
 log_spans_json_push: fn(target: I64, _state: I64) {
-    shared3.frame_push_json(target)
+    context_frame_push_json(target)
 }
 
 // Append `line` + LF to the process's file sink, else eprintln to stderr.
@@ -679,11 +709,11 @@ log_spans_json_push: fn(target: I64, _state: I64) {
 // interleave. Sink and exporter failures are recorded in observability
 // counters and never block or abort caller execution.
 log_write: fn(line: I64) {
-    shared3.mutex_lock(log_process)
+    sync_mutex_lock(log_process)
     log_retention_push_locked(line)
-    path: shared3.rt_text_word(wrapping(log_process + LOG_PROCESS_SINK))
+    path: rt_text_word(wrapping(log_process + LOG_PROCESS_SINK))
     if (path == I64{0}) {
-        err: shared3.text_failure(line, true, true, false)
+        err: host_stdio_text_failure(line, true, true, false)
         if (err == I64{0}) {
             log_process_inc_locked(LOG_PROCESS_EMITTED, I64{1})
         } else {
@@ -692,9 +722,9 @@ log_write: fn(line: I64) {
     } else {
         fd: log_sink_open(path)
         if (fd >= I64{0}) {
-            written: shared3.write_all(fd, shared3.rt_text_data(line), shared3.rt_text_len(line))
+            written: host_write_all(fd, rt_text_data(line), rt_text_len(line))
             if (written == I64{0}) {
-                nl_err: shared3.write_all(fd, shared3.rt_text_data(shared3.rt_static_text("\n")), I64{1})
+                nl_err: host_write_all(fd, rt_text_data(rt_static_text("\n")), I64{1})
                 if (nl_err == I64{0}) {
                     log_process_inc_locked(LOG_PROCESS_EMITTED, I64{1})
                 } else {
@@ -705,51 +735,51 @@ log_write: fn(line: I64) {
                 log_process_inc_locked(LOG_PROCESS_SINK_ERRORS, I64{1})
                 log_process_inc_locked(LOG_PROCESS_EXPORTER_ERRORS, I64{1})
             }
-            ^_: shared3.host_sys_close(fd)
+            ^_: host_sys_close(fd)
         } else {
             log_process_inc_locked(LOG_PROCESS_SINK_ERRORS, I64{1})
             log_process_inc_locked(LOG_PROCESS_EXPORTER_ERRORS, I64{1})
         }
     }
-    shared3.mutex_unlock(log_process)
+    sync_mutex_unlock(log_process)
 }
 
 log_level_has_absent_prefix: fn(level: I64) -> Bool {
-    shared3.rt_text_len(level) > I64{0} && shared3.rt_text_byte(shared3.rt_text_data(level)) == I64{45}
+    rt_text_len(level) > I64{0} && rt_text_byte(rt_text_data(level)) == I64{45}
 }
 
 log_level_without_absent_prefix: fn(level: I64) -> I64 {
     if {
-        log_text_is(level, shared3.rt_static_text("-debug")) -> shared3.rt_static_text("debug")
-        log_text_is(level, shared3.rt_static_text("-info")) -> shared3.rt_static_text("info")
-        log_text_is(level, shared3.rt_static_text("-warn")) -> shared3.rt_static_text("warn")
-        log_text_is(level, shared3.rt_static_text("-error")) -> shared3.rt_static_text("error")
-        log_text_is(level, shared3.rt_static_text("-critical")) -> shared3.rt_static_text("critical")
-        log_text_is(level, shared3.rt_static_text("-fatal")) -> shared3.rt_static_text("fatal")
+        log_text_is(level, rt_static_text("-debug")) -> rt_static_text("debug")
+        log_text_is(level, rt_static_text("-info")) -> rt_static_text("info")
+        log_text_is(level, rt_static_text("-warn")) -> rt_static_text("warn")
+        log_text_is(level, rt_static_text("-error")) -> rt_static_text("error")
+        log_text_is(level, rt_static_text("-critical")) -> rt_static_text("critical")
+        log_text_is(level, rt_static_text("-fatal")) -> rt_static_text("fatal")
         else -> level
     }
 }
 
 log_emit_json: fn(state: I64, level: I64, message: I64, has_message: I64, ts: I64, fields: I64, count: I64) {
-    line: text_mod.jet_rt_string_builder_new()
-    text_mod.jet_rt_string_builder_push(line, shared3.rt_static_text("{{\"level\":\""))
-    text_mod.jet_rt_string_builder_push(line, level)
+    line: jet_rt_string_builder_new()
+    jet_rt_string_builder_push(line, rt_static_text("{{\"level\":\""))
+    jet_rt_string_builder_push(line, level)
     if (has_message != I64{0}) {
-        text_mod.jet_rt_string_builder_push(line, shared3.rt_static_text("\",\"body\":\""))
-        shared3.log_json_escape_push(line, message)
+        jet_rt_string_builder_push(line, rt_static_text("\",\"body\":\""))
+        log_json_escape_push(line, message)
     }
-    trace: shared3.rt_text_word(wrapping(state + LOG_STATE_TRACE))
+    trace: rt_text_word(wrapping(state + LOG_STATE_TRACE))
     if (trace != I64{0}) {
-        text_mod.jet_rt_string_builder_push(line, shared3.rt_static_text("\",\"trace_id\":\""))
-        shared3.log_json_escape_push(line, trace)
+        jet_rt_string_builder_push(line, rt_static_text("\",\"trace_id\":\""))
+        log_json_escape_push(line, trace)
     }
-    text_mod.jet_rt_string_builder_push(line, shared3.rt_static_text("\",\"ts\":"))
-    shared3.rt_text_push_number(line, ts)
+    jet_rt_string_builder_push(line, rt_static_text("\",\"ts\":"))
+    rt_text_push_number(line, ts)
     log_fields_json_push(line, fields, count)
     log_spans_json_push(line, state)
-    text_mod.jet_rt_string_builder_push(line, shared3.rt_static_text("}}"))
+    jet_rt_string_builder_push(line, rt_static_text("}}"))
     log_write(line)
-    text_mod.jet_rt_string_drop(line)
+    jet_rt_string_drop(line)
 }
 
 log_leap: fn(year: I64) -> Bool {
@@ -764,10 +794,10 @@ log_push_padded: fn(target: I64, value: I64, width: I64) {
         bound *= I64{10}
     }
     loop digits < width {
-        shared3.rt_text_push_scalar(target, I64{48})
+        rt_text_push_scalar(target, I64{48})
         digits += I64{1}
     }
-    shared3.rt_text_push_number(target, value)
+    rt_text_push_number(target, value)
 }
 
 // unix_to_ymdhms for the non-negative wall seconds.
@@ -793,70 +823,70 @@ log_push_timestamp: fn(target: I64, secs: I64) {
         month += I64{1}
     }
     log_push_padded(target, year, I64{4})
-    shared3.rt_text_push_scalar(target, I64{45})
+    rt_text_push_scalar(target, I64{45})
     log_push_padded(target, month, I64{2})
-    shared3.rt_text_push_scalar(target, I64{45})
+    rt_text_push_scalar(target, I64{45})
     log_push_padded(target, days + I64{1}, I64{2})
-    shared3.rt_text_push_scalar(target, I64{84})
+    rt_text_push_scalar(target, I64{84})
     log_push_padded(target, time_of_day /% I64{3600}, I64{2})
-    shared3.rt_text_push_scalar(target, I64{58})
+    rt_text_push_scalar(target, I64{58})
     log_push_padded(target, (time_of_day % I64{3600}) /% I64{60}, I64{2})
-    shared3.rt_text_push_scalar(target, I64{58})
+    rt_text_push_scalar(target, I64{58})
     log_push_padded(target, time_of_day % I64{60}, I64{2})
-    shared3.rt_text_push_scalar(target, I64{90})
+    rt_text_push_scalar(target, I64{90})
 }
 
 log_emit_text: fn(state: I64, level: I64, message: I64, has_message: I64, ts: I64, fields: I64, count: I64) {
-    line: text_mod.jet_rt_string_builder_new()
-    text_mod.jet_rt_string_builder_push(line, shared3.rt_static_text("["))
+    line: jet_rt_string_builder_new()
+    jet_rt_string_builder_push(line, rt_static_text("["))
     label: if {
-        log_text_is(level, shared3.rt_static_text("debug")) -> shared3.rt_static_text("DEBUG")
-        log_text_is(level, shared3.rt_static_text("info")) -> shared3.rt_static_text("INFO")
-        log_text_is(level, shared3.rt_static_text("warn")) -> shared3.rt_static_text("WARN")
-        log_text_is(level, shared3.rt_static_text("error")) -> shared3.rt_static_text("ERROR")
-        log_text_is(level, shared3.rt_static_text("critical")) -> shared3.rt_static_text("CRITICAL")
-        log_text_is(level, shared3.rt_static_text("fatal")) -> shared3.rt_static_text("FATAL")
+        log_text_is(level, rt_static_text("debug")) -> rt_static_text("DEBUG")
+        log_text_is(level, rt_static_text("info")) -> rt_static_text("INFO")
+        log_text_is(level, rt_static_text("warn")) -> rt_static_text("WARN")
+        log_text_is(level, rt_static_text("error")) -> rt_static_text("ERROR")
+        log_text_is(level, rt_static_text("critical")) -> rt_static_text("CRITICAL")
+        log_text_is(level, rt_static_text("fatal")) -> rt_static_text("FATAL")
         else -> level
     }
-    text_mod.jet_rt_string_builder_push(line, label)
-    text_mod.jet_rt_string_builder_push(line, shared3.rt_static_text("] "))
+    jet_rt_string_builder_push(line, label)
+    jet_rt_string_builder_push(line, rt_static_text("] "))
     log_push_timestamp(line, ts /% I64{1000})
-    trace: shared3.rt_text_word(wrapping(state + LOG_STATE_TRACE))
+    trace: rt_text_word(wrapping(state + LOG_STATE_TRACE))
     if (trace != I64{0}) {
-        text_mod.jet_rt_string_builder_push(line, shared3.rt_static_text(" trace="))
-        text_mod.jet_rt_string_builder_push(line, trace)
+        jet_rt_string_builder_push(line, rt_static_text(" trace="))
+        jet_rt_string_builder_push(line, trace)
     }
     if {
         (has_message != I64{0}) -> {
-            text_mod.jet_rt_string_builder_push(line, shared3.rt_static_text(" | "))
-            text_mod.jet_rt_string_builder_push(line, message)
-            if (count != I64{0}) { text_mod.jet_rt_string_builder_push(line, shared3.rt_static_text(" ")) }
+            jet_rt_string_builder_push(line, rt_static_text(" | "))
+            jet_rt_string_builder_push(line, message)
+            if (count != I64{0}) { jet_rt_string_builder_push(line, rt_static_text(" ")) }
         }
-        (count != I64{0}) -> text_mod.jet_rt_string_builder_push(line, shared3.rt_static_text(" | "))
+        (count != I64{0}) -> jet_rt_string_builder_push(line, rt_static_text(" | "))
     }
     ^at: I64{0}
     loop at < count {
-        field: shared3.rt_text_word(wrapping(fields + at * I64{8}))
-        if (at != I64{0}) { text_mod.jet_rt_string_builder_push(line, shared3.rt_static_text(" ")) }
-        text_mod.jet_rt_string_builder_push(line, wrapping(field + LOG_FIELD_KEY))
-        text_mod.jet_rt_string_builder_push(line, shared3.rt_static_text("="))
-        if (shared3.rt_text_word(wrapping(field + LOG_FIELD_REDACTED)) != I64{0} || log_text_is(wrapping(field + LOG_FIELD_KIND), shared3.rt_static_text("redacted"))) {
-            text_mod.jet_rt_string_builder_push(line, shared3.rt_static_text("[redacted]"))
+        field: rt_text_word(wrapping(fields + at * I64{8}))
+        if (at != I64{0}) { jet_rt_string_builder_push(line, rt_static_text(" ")) }
+        jet_rt_string_builder_push(line, wrapping(field + LOG_FIELD_KEY))
+        jet_rt_string_builder_push(line, rt_static_text("="))
+        if (rt_text_word(wrapping(field + LOG_FIELD_REDACTED)) != I64{0} || log_text_is(wrapping(field + LOG_FIELD_KIND), rt_static_text("redacted"))) {
+            jet_rt_string_builder_push(line, rt_static_text("[redacted]"))
         } else {
-            text_mod.jet_rt_string_builder_push(line, wrapping(field + LOG_FIELD_VALUE))
+            jet_rt_string_builder_push(line, wrapping(field + LOG_FIELD_VALUE))
         }
         at += I64{1}
     }
-    shared3.frame_push_text(line)
+    context_frame_push_text(line)
     log_write(line)
-    text_mod.jet_rt_string_drop(line)
+    jet_rt_string_drop(line)
 }
 
 // An explicit format code, else text on a terminal stderr.
 log_format_active: fn() -> I64 {
-    explicit: shared3.sync_load(wrapping(log_process + LOG_PROCESS_FORMAT))
+    explicit: sync_load(wrapping(log_process + LOG_PROCESS_FORMAT))
     if (explicit != I64{0}) { return explicit }
-    if shared3.is_tty(I64{2}) { I64{2} } else { I64{1} }
+    if host_is_tty(I64{2}) { I64{2} } else { I64{1} }
 }
 
 // `fields` borrows a buffer of `count` LogField records (CoreLayoutABI
@@ -864,17 +894,17 @@ log_format_active: fn() -> I64 {
 // preserving explicit empty strings (`""`) as present empty bodies.
 #Export(c) jet_log_record_emit_raw: fn(level: I64, message: I64, fields: I64, count: I64) {
     state: log_state()
-    if (shared3.rt_text_word(wrapping(state + LOG_STATE_DISABLED)) != I64{0}) {
+    if (rt_text_word(wrapping(state + LOG_STATE_DISABLED)) != I64{0}) {
         return
     }
-    every: shared3.rt_text_word(wrapping(state + LOG_STATE_SAMPLE_EVERY))
-    next: wrapping(shared3.rt_text_word(wrapping(state + LOG_STATE_SAMPLE_COUNT)) + I64{1})
-    shared3.rt_text_store(wrapping(state + LOG_STATE_SAMPLE_COUNT), next)
+    every: rt_text_word(wrapping(state + LOG_STATE_SAMPLE_EVERY))
+    next: wrapping(rt_text_word(wrapping(state + LOG_STATE_SAMPLE_COUNT)) + I64{1})
+    rt_text_store(wrapping(state + LOG_STATE_SAMPLE_COUNT), next)
     if (every > I64{1} && (next - I64{1}) % every != I64{0}) {
-        ^_: shared3.sync_add(wrapping(log_process + LOG_PROCESS_SAMPLED_DROPPED), I64{1})
+        ^_: sync_add(wrapping(log_process + LOG_PROCESS_SAMPLED_DROPPED), I64{1})
         return
     }
-    ts: shared3.wall_now_ms()
+    ts: deadline_wall_now_ms()
     total: if (count < I64{0} || fields == I64{0}) { I64{0} } else { count }
     absent_message: log_level_has_absent_prefix(level)
     actual_level: if absent_message { log_level_without_absent_prefix(level) } else { level }
@@ -892,11 +922,11 @@ log_filter_space: fn(byte: I64) -> Bool {
 
 log_slice_equals_literal: fn(data_value: I64, first: I64, last: I64, literal: I64) -> Bool {
     len: last - first
-    if (len != shared3.rt_text_len(literal)) { return false }
-    lit_data: shared3.rt_text_data(literal)
+    if (len != rt_text_len(literal)) { return false }
+    lit_data: rt_text_data(literal)
     ^at: I64{0}
     loop at < len {
-        if (shared3.rt_text_byte(wrapping(wrapping(data_value + first) + at)) != shared3.rt_text_byte(wrapping(lit_data + at))) {
+        if (rt_text_byte(wrapping(wrapping(data_value + first) + at)) != rt_text_byte(wrapping(lit_data + at))) {
             return false
         }
         at += I64{1}
@@ -907,12 +937,12 @@ log_slice_equals_literal: fn(data_value: I64, first: I64, last: I64, literal: I6
 log_filter_level_rank: fn(data_value: I64, first: I64, last: I64) -> I64 {
     if (last <= first) { return I64{0} }
     if {
-        log_slice_equals_literal(data_value, first, last, shared3.rt_static_text("debug")) -> I64{1}
-        log_slice_equals_literal(data_value, first, last, shared3.rt_static_text("info")) -> I64{2}
-        log_slice_equals_literal(data_value, first, last, shared3.rt_static_text("warn")) -> I64{3}
-        log_slice_equals_literal(data_value, first, last, shared3.rt_static_text("error")) -> I64{4}
-        log_slice_equals_literal(data_value, first, last, shared3.rt_static_text("critical")) -> I64{5}
-        log_slice_equals_literal(data_value, first, last, shared3.rt_static_text("fatal")) -> I64{6}
+        log_slice_equals_literal(data_value, first, last, rt_static_text("debug")) -> I64{1}
+        log_slice_equals_literal(data_value, first, last, rt_static_text("info")) -> I64{2}
+        log_slice_equals_literal(data_value, first, last, rt_static_text("warn")) -> I64{3}
+        log_slice_equals_literal(data_value, first, last, rt_static_text("error")) -> I64{4}
+        log_slice_equals_literal(data_value, first, last, rt_static_text("critical")) -> I64{5}
+        log_slice_equals_literal(data_value, first, last, rt_static_text("fatal")) -> I64{6}
         else -> I64{0}
     }
 }
@@ -921,12 +951,12 @@ log_slice_covers_path: fn(prefix_data: I64, prefix_first: I64, prefix_last: I64,
     prefix_len: prefix_last - prefix_first
     if (prefix_len == I64{0}) { return true }
     if (prefix_len > path_len) { return false }
-    if (prefix_len < path_len && shared3.rt_text_byte(wrapping(path_data + prefix_len)) != I64{46}) {
+    if (prefix_len < path_len && rt_text_byte(wrapping(path_data + prefix_len)) != I64{46}) {
         return false
     }
     ^at: I64{0}
     loop at < prefix_len {
-        if (shared3.rt_text_byte(wrapping(wrapping(prefix_data + prefix_first) + at)) != shared3.rt_text_byte(wrapping(path_data + at))) {
+        if (rt_text_byte(wrapping(wrapping(prefix_data + prefix_first) + at)) != rt_text_byte(wrapping(path_data + at))) {
             return false
         }
         at += I64{1}
@@ -938,41 +968,41 @@ log_slice_covers_path: fn(prefix_data: I64, prefix_first: I64, prefix_last: I64,
 // five-source filter (stock info, package, code, JET_LOG, --log), caching a
 // single-level result in LOG_STATE_LEVEL.
 log_threshold_for_path: fn(state: I64, path: I64) -> I64 {
-    cached: shared3.rt_text_word(wrapping(state + LOG_STATE_LEVEL))
+    cached: rt_text_word(wrapping(state + LOG_STATE_LEVEL))
     if (cached > I64{0} && cached < LOG_FILTER_PER_MODULE) { return cached }
-    path_data: shared3.rt_text_data(path)
-    path_len: shared3.rt_text_len(path)
+    path_data: rt_text_data(path)
+    path_len: rt_text_len(path)
     ^best_len: I64{0}
     ^best_rank: I64{2}
     ^any_module: false
     ^source_idx: I64{0}
     loop source_idx < I64{4} {
         source: if {
-            (source_idx == I64{0}) -> shared3.sync_load(wrapping(log_process + LOG_CONFIG_PACKAGE))
-            (source_idx == I64{1}) -> shared3.rt_text_word(wrapping(state + LOG_STATE_FILTER))
-            (source_idx == I64{2}) -> shared3.sync_load(wrapping(log_process + LOG_CONFIG_ENV))
-            else -> shared3.sync_load(wrapping(log_process + LOG_CONFIG_FLAG))
+            (source_idx == I64{0}) -> sync_load(wrapping(log_process + LOG_CONFIG_PACKAGE))
+            (source_idx == I64{1}) -> rt_text_word(wrapping(state + LOG_STATE_FILTER))
+            (source_idx == I64{2}) -> sync_load(wrapping(log_process + LOG_CONFIG_ENV))
+            else -> sync_load(wrapping(log_process + LOG_CONFIG_FLAG))
         }
         source_idx += I64{1}
         if (source == I64{0}) { skip }
-        data_value: shared3.rt_text_data(source)
-        length: shared3.rt_text_len(source)
+        data_value: rt_text_data(source)
+        length: rt_text_len(source)
         if (length <= I64{0}) { skip }
         ^start: I64{0}
         loop start <= length {
             ^end: start
-            loop end < length && shared3.rt_text_byte(wrapping(data_value + end)) != I64{44} { end += I64{1} }
+            loop end < length && rt_text_byte(wrapping(data_value + end)) != I64{44} { end += I64{1} }
             ^first: start
-            loop first < end && log_filter_space(shared3.rt_text_byte(wrapping(data_value + first))) {
+            loop first < end && log_filter_space(rt_text_byte(wrapping(data_value + first))) {
                 first += I64{1}
             }
             ^last: end
-            loop last > first && log_filter_space(shared3.rt_text_byte(wrapping(wrapping(data_value + last) - I64{1}))) {
+            loop last > first && log_filter_space(rt_text_byte(wrapping(wrapping(data_value + last) - I64{1}))) {
                 last -= I64{1}
             }
             if (last > first) {
                 ^equals: first
-                loop equals < last && shared3.rt_text_byte(wrapping(data_value + equals)) != I64{61} {
+                loop equals < last && rt_text_byte(wrapping(data_value + equals)) != I64{61} {
                     equals += I64{1}
                 }
                 if (equals == last) {
@@ -982,11 +1012,11 @@ log_threshold_for_path: fn(state: I64, path: I64) -> I64 {
                     }
                 } else {
                     ^path_last: equals
-                    loop path_last > first && log_filter_space(shared3.rt_text_byte(wrapping(wrapping(data_value + path_last) - I64{1}))) {
+                    loop path_last > first && log_filter_space(rt_text_byte(wrapping(wrapping(data_value + path_last) - I64{1}))) {
                         path_last -= I64{1}
                     }
                     ^level_first: equals + I64{1}
-                    loop level_first < last && log_filter_space(shared3.rt_text_byte(wrapping(data_value + level_first))) {
+                    loop level_first < last && log_filter_space(rt_text_byte(wrapping(data_value + level_first))) {
                         level_first += I64{1}
                     }
                     if log_filter_path_valid(data_value, first, path_last) {
@@ -1006,19 +1036,19 @@ log_threshold_for_path: fn(state: I64, path: I64) -> I64 {
         }
     }
     if (cached == I64{0}) {
-        shared3.rt_text_store(wrapping(state + LOG_STATE_LEVEL), if any_module { LOG_FILTER_PER_MODULE } else { best_rank })
+        rt_text_store(wrapping(state + LOG_STATE_LEVEL), if any_module { LOG_FILTER_PER_MODULE } else { best_rank })
     }
     best_rank
 }
 
 // Whether host logging is enabled for severity `rank` (1..=6) from `path`.
 #Export(c) jet_log_level_allows: fn(rank: I64, path: I64) -> Bool {
-    native: int.jet_int_owned_to_i64(rank)
-    if (scheduler.jet_scheduler_native_propagate() != I64{0}) {
+    native: jet_int_owned_to_i64(rank)
+    if (jet_scheduler_native_propagate() != I64{0}) {
         return false
     }
     state: log_state()
-    if (shared3.rt_text_word(wrapping(state + LOG_STATE_DISABLED)) != I64{0}) {
+    if (rt_text_word(wrapping(state + LOG_STATE_DISABLED)) != I64{0}) {
         return false
     }
     native >= log_threshold_for_path(state, path)
@@ -1029,23 +1059,23 @@ log_threshold_for_path: fn(state: I64, path: I64) -> I64 {
 log_fields_flat_json_push: fn(target: I64, keys: I64, values: I64, kinds: I64, count: I64) {
     ^at: I64{0}
     loop at < count {
-        offset: at * shared3.RT_TEXT_VALUE_BYTES
+        offset: at * RT_TEXT_VALUE_BYTES
         key: wrapping(keys + offset)
         value: wrapping(values + offset)
         kind: wrapping(kinds + offset)
-        text_mod.jet_rt_string_builder_push(target, shared3.rt_static_text(",\""))
-        shared3.log_json_escape_push(target, key)
-        text_mod.jet_rt_string_builder_push(target, shared3.rt_static_text("\":"))
-        if log_text_is(kind, shared3.rt_static_text("redacted")) {
-            text_mod.jet_rt_string_builder_push(target, shared3.rt_static_text("\"[redacted]\""))
+        jet_rt_string_builder_push(target, rt_static_text(",\""))
+        log_json_escape_push(target, key)
+        jet_rt_string_builder_push(target, rt_static_text("\":"))
+        if log_text_is(kind, rt_static_text("redacted")) {
+            jet_rt_string_builder_push(target, rt_static_text("\"[redacted]\""))
         } else {
-            raw: log_text_is(kind, shared3.rt_static_text("int")) || log_text_is(kind, shared3.rt_static_text("float")) || log_text_is(kind, shared3.rt_static_text("bool")) || log_text_is(kind, shared3.rt_static_text("counter"))
+            raw: log_text_is(kind, rt_static_text("int")) || log_text_is(kind, rt_static_text("float")) || log_text_is(kind, rt_static_text("bool")) || log_text_is(kind, rt_static_text("counter"))
             if raw {
-                text_mod.jet_rt_string_builder_push(target, value)
+                jet_rt_string_builder_push(target, value)
             } else {
-                text_mod.jet_rt_string_builder_push(target, shared3.rt_static_text("\""))
-                shared3.log_json_escape_push(target, value)
-                text_mod.jet_rt_string_builder_push(target, shared3.rt_static_text("\""))
+                jet_rt_string_builder_push(target, rt_static_text("\""))
+                log_json_escape_push(target, value)
+                jet_rt_string_builder_push(target, rt_static_text("\""))
             }
         }
         at += I64{1}
@@ -1053,74 +1083,74 @@ log_fields_flat_json_push: fn(target: I64, keys: I64, values: I64, kinds: I64, c
 }
 
 log_emit_flat_json: fn(state: I64, level: I64, message: I64, has_message: I64, ts: I64, keys: I64, values: I64, kinds: I64, count: I64) {
-    line: text_mod.jet_rt_string_builder_new()
-    text_mod.jet_rt_string_builder_push(line, shared3.rt_static_text("{{\"level\":\""))
-    text_mod.jet_rt_string_builder_push(line, level)
+    line: jet_rt_string_builder_new()
+    jet_rt_string_builder_push(line, rt_static_text("{{\"level\":\""))
+    jet_rt_string_builder_push(line, level)
     if (has_message != I64{0}) {
-        text_mod.jet_rt_string_builder_push(line, shared3.rt_static_text("\",\"body\":\""))
-        shared3.log_json_escape_push(line, message)
+        jet_rt_string_builder_push(line, rt_static_text("\",\"body\":\""))
+        log_json_escape_push(line, message)
     }
-    trace: shared3.rt_text_word(wrapping(state + LOG_STATE_TRACE))
+    trace: rt_text_word(wrapping(state + LOG_STATE_TRACE))
     if (trace != I64{0}) {
-        text_mod.jet_rt_string_builder_push(line, shared3.rt_static_text("\",\"trace_id\":\""))
-        shared3.log_json_escape_push(line, trace)
+        jet_rt_string_builder_push(line, rt_static_text("\",\"trace_id\":\""))
+        log_json_escape_push(line, trace)
     }
-    text_mod.jet_rt_string_builder_push(line, shared3.rt_static_text("\",\"ts\":"))
-    shared3.rt_text_push_number(line, ts)
+    jet_rt_string_builder_push(line, rt_static_text("\",\"ts\":"))
+    rt_text_push_number(line, ts)
     log_fields_flat_json_push(line, keys, values, kinds, count)
     log_spans_json_push(line, state)
-    text_mod.jet_rt_string_builder_push(line, shared3.rt_static_text("}}"))
+    jet_rt_string_builder_push(line, rt_static_text("}}"))
     log_write(line)
-    text_mod.jet_rt_string_drop(line)
+    jet_rt_string_drop(line)
 }
 
 log_emit_flat_text: fn(state: I64, level: I64, message: I64, has_message: I64, ts: I64, keys: I64, values: I64, kinds: I64, count: I64) {
-    line: text_mod.jet_rt_string_builder_new()
-    text_mod.jet_rt_string_builder_push(line, shared3.rt_static_text("["))
+    line: jet_rt_string_builder_new()
+    jet_rt_string_builder_push(line, rt_static_text("["))
     label: if {
-        log_text_is(level, shared3.rt_static_text("debug")) -> shared3.rt_static_text("DEBUG")
-        log_text_is(level, shared3.rt_static_text("info")) -> shared3.rt_static_text("INFO")
-        log_text_is(level, shared3.rt_static_text("warn")) -> shared3.rt_static_text("WARN")
-        log_text_is(level, shared3.rt_static_text("error")) -> shared3.rt_static_text("ERROR")
-        log_text_is(level, shared3.rt_static_text("critical")) -> shared3.rt_static_text("CRITICAL")
-        log_text_is(level, shared3.rt_static_text("fatal")) -> shared3.rt_static_text("FATAL")
+        log_text_is(level, rt_static_text("debug")) -> rt_static_text("DEBUG")
+        log_text_is(level, rt_static_text("info")) -> rt_static_text("INFO")
+        log_text_is(level, rt_static_text("warn")) -> rt_static_text("WARN")
+        log_text_is(level, rt_static_text("error")) -> rt_static_text("ERROR")
+        log_text_is(level, rt_static_text("critical")) -> rt_static_text("CRITICAL")
+        log_text_is(level, rt_static_text("fatal")) -> rt_static_text("FATAL")
         else -> level
     }
-    text_mod.jet_rt_string_builder_push(line, label)
-    text_mod.jet_rt_string_builder_push(line, shared3.rt_static_text("] "))
+    jet_rt_string_builder_push(line, label)
+    jet_rt_string_builder_push(line, rt_static_text("] "))
     log_push_timestamp(line, ts /% I64{1000})
-    trace: shared3.rt_text_word(wrapping(state + LOG_STATE_TRACE))
+    trace: rt_text_word(wrapping(state + LOG_STATE_TRACE))
     if (trace != I64{0}) {
-        text_mod.jet_rt_string_builder_push(line, shared3.rt_static_text(" trace="))
-        text_mod.jet_rt_string_builder_push(line, trace)
+        jet_rt_string_builder_push(line, rt_static_text(" trace="))
+        jet_rt_string_builder_push(line, trace)
     }
     if {
         (has_message != I64{0}) -> {
-            text_mod.jet_rt_string_builder_push(line, shared3.rt_static_text(" | "))
-            text_mod.jet_rt_string_builder_push(line, message)
-            if (count != I64{0}) { text_mod.jet_rt_string_builder_push(line, shared3.rt_static_text(" ")) }
+            jet_rt_string_builder_push(line, rt_static_text(" | "))
+            jet_rt_string_builder_push(line, message)
+            if (count != I64{0}) { jet_rt_string_builder_push(line, rt_static_text(" ")) }
         }
-        (count != I64{0}) -> text_mod.jet_rt_string_builder_push(line, shared3.rt_static_text(" | "))
+        (count != I64{0}) -> jet_rt_string_builder_push(line, rt_static_text(" | "))
     }
     ^at: I64{0}
     loop at < count {
-        offset: at * shared3.RT_TEXT_VALUE_BYTES
+        offset: at * RT_TEXT_VALUE_BYTES
         key: wrapping(keys + offset)
         value: wrapping(values + offset)
         kind: wrapping(kinds + offset)
-        if (at != I64{0}) { text_mod.jet_rt_string_builder_push(line, shared3.rt_static_text(" ")) }
-        text_mod.jet_rt_string_builder_push(line, key)
-        text_mod.jet_rt_string_builder_push(line, shared3.rt_static_text("="))
-        if log_text_is(kind, shared3.rt_static_text("redacted")) {
-            text_mod.jet_rt_string_builder_push(line, shared3.rt_static_text("[redacted]"))
+        if (at != I64{0}) { jet_rt_string_builder_push(line, rt_static_text(" ")) }
+        jet_rt_string_builder_push(line, key)
+        jet_rt_string_builder_push(line, rt_static_text("="))
+        if log_text_is(kind, rt_static_text("redacted")) {
+            jet_rt_string_builder_push(line, rt_static_text("[redacted]"))
         } else {
-            text_mod.jet_rt_string_builder_push(line, value)
+            jet_rt_string_builder_push(line, value)
         }
         at += I64{1}
     }
-    shared3.frame_push_text(line)
+    context_frame_push_text(line)
     log_write(line)
-    text_mod.jet_rt_string_drop(line)
+    jet_rt_string_drop(line)
 }
 
 // Flat-column twin of `jet_log_record_emit_raw`: borrows three parallel String
@@ -1129,17 +1159,17 @@ log_emit_flat_text: fn(state: I64, level: I64, message: I64, has_message: I64, t
 // marks an absent message (`None`).
 #Export(c) jet_log_record_emit_flat_raw: fn(level: I64, message: I64, keys: I64, keys_count: I64, values: I64, values_count: I64, kinds: I64, kinds_count: I64) {
     state: log_state()
-    if (shared3.rt_text_word(wrapping(state + LOG_STATE_DISABLED)) != I64{0}) {
+    if (rt_text_word(wrapping(state + LOG_STATE_DISABLED)) != I64{0}) {
         return
     }
-    every: shared3.rt_text_word(wrapping(state + LOG_STATE_SAMPLE_EVERY))
-    next: wrapping(shared3.rt_text_word(wrapping(state + LOG_STATE_SAMPLE_COUNT)) + I64{1})
-    shared3.rt_text_store(wrapping(state + LOG_STATE_SAMPLE_COUNT), next)
+    every: rt_text_word(wrapping(state + LOG_STATE_SAMPLE_EVERY))
+    next: wrapping(rt_text_word(wrapping(state + LOG_STATE_SAMPLE_COUNT)) + I64{1})
+    rt_text_store(wrapping(state + LOG_STATE_SAMPLE_COUNT), next)
     if (every > I64{1} && (next - I64{1}) % every != I64{0}) {
-        ^_: shared3.sync_add(wrapping(log_process + LOG_PROCESS_SAMPLED_DROPPED), I64{1})
+        ^_: sync_add(wrapping(log_process + LOG_PROCESS_SAMPLED_DROPPED), I64{1})
         return
     }
-    ts: shared3.wall_now_ms()
+    ts: deadline_wall_now_ms()
     k_len: if (keys == I64{0} || keys_count <= I64{0}) { I64{0} } else { keys_count }
     v_len: if (values == I64{0} || values_count <= I64{0}) { I64{0} } else { values_count }
     t_len: if (kinds == I64{0} || kinds_count <= I64{0}) { I64{0} } else { kinds_count }
@@ -1158,87 +1188,44 @@ log_emit_flat_text: fn(state: I64, level: I64, message: I64, has_message: I64, t
 
 // LogField record carrier (CoreLayoutABI LOG_FIELD): text members are copied.
 #Export(c) jet_rt_record_new_log_field: fn(key: I64, value: I64, kind: I64, redacted: Bool) -> I64 {
-    result: alloc.jet_rt_alloc(LOG_FIELD_BYTES, I64{8})
-    text_mod.jet_rt_string_clone_into(wrapping(result + LOG_FIELD_KEY), key)
-    text_mod.jet_rt_string_clone_into(wrapping(result + LOG_FIELD_VALUE), value)
-    text_mod.jet_rt_string_clone_into(wrapping(result + LOG_FIELD_KIND), kind)
-    shared3.rt_text_store(wrapping(result + LOG_FIELD_REDACTED), if redacted { I64{1} } else { I64{0} })
+    result: jet_rt_alloc(LOG_FIELD_BYTES, I64{8})
+    jet_rt_string_clone_into(wrapping(result + LOG_FIELD_KEY), key)
+    jet_rt_string_clone_into(wrapping(result + LOG_FIELD_VALUE), value)
+    jet_rt_string_clone_into(wrapping(result + LOG_FIELD_KIND), kind)
+    rt_text_store(wrapping(result + LOG_FIELD_REDACTED), if redacted { I64{1} } else { I64{0} })
     result
 }
 
 #Export(c) jet_rt_record_get_log_field_key_into: fn(out: I64, value: I64) {
-    text_mod.jet_rt_string_clone_into(out, wrapping(value + LOG_FIELD_KEY))
+    jet_rt_string_clone_into(out, wrapping(value + LOG_FIELD_KEY))
 }
 
 #Export(c) jet_rt_record_get_log_field_value_into: fn(out: I64, value: I64) {
-    text_mod.jet_rt_string_clone_into(out, wrapping(value + LOG_FIELD_VALUE))
+    jet_rt_string_clone_into(out, wrapping(value + LOG_FIELD_VALUE))
 }
 
 #Export(c) jet_rt_record_get_log_field_kind_into: fn(out: I64, value: I64) {
-    text_mod.jet_rt_string_clone_into(out, wrapping(value + LOG_FIELD_KIND))
+    jet_rt_string_clone_into(out, wrapping(value + LOG_FIELD_KIND))
 }
 
 #Export(c) jet_rt_record_get_log_field_redacted: fn(value: I64) -> Bool {
-    shared3.rt_text_word(wrapping(value + LOG_FIELD_REDACTED)) != I64{0}
+    rt_text_word(wrapping(value + LOG_FIELD_REDACTED)) != I64{0}
 }
 
 #Export(c) jet_rt_handle_clone_log_field: fn(value: I64) -> I64 {
-    jet_rt_record_new_log_field(wrapping(value + LOG_FIELD_KEY), wrapping(value + LOG_FIELD_VALUE), wrapping(value + LOG_FIELD_KIND), shared3.rt_text_word(wrapping(value + LOG_FIELD_REDACTED)) != I64{0})
+    jet_rt_record_new_log_field(wrapping(value + LOG_FIELD_KEY), wrapping(value + LOG_FIELD_VALUE), wrapping(value + LOG_FIELD_KIND), rt_text_word(wrapping(value + LOG_FIELD_REDACTED)) != I64{0})
 }
 
 #Export(c) jet_rt_handle_drop_log_field: fn(value: I64) {
     if (value == I64{0}) {
         return
     }
-    text_mod.jet_rt_string_drop(wrapping(value + LOG_FIELD_KEY))
-    text_mod.jet_rt_string_drop(wrapping(value + LOG_FIELD_VALUE))
-    text_mod.jet_rt_string_drop(wrapping(value + LOG_FIELD_KIND))
-    alloc.jet_rt_free(value, LOG_FIELD_BYTES, I64{8})
+    jet_rt_string_drop(wrapping(value + LOG_FIELD_KEY))
+    jet_rt_string_drop(wrapping(value + LOG_FIELD_VALUE))
+    jet_rt_string_drop(wrapping(value + LOG_FIELD_KIND))
+    jet_rt_free(value, LOG_FIELD_BYTES, I64{8})
 }
 
 #Export(c) jet_rt_handle_eq_log_field: fn(left: I64, right: I64) -> Bool {
-    text_mod.jet_rt_string_eq(wrapping(left + LOG_FIELD_KEY), wrapping(right + LOG_FIELD_KEY)) && text_mod.jet_rt_string_eq(wrapping(left + LOG_FIELD_VALUE), wrapping(right + LOG_FIELD_VALUE)) && text_mod.jet_rt_string_eq(wrapping(left + LOG_FIELD_KIND), wrapping(right + LOG_FIELD_KIND)) && shared3.rt_text_word(wrapping(left + LOG_FIELD_REDACTED)) == shared3.rt_text_word(wrapping(right + LOG_FIELD_REDACTED))
-}
-
-shared3: module {
-// The step jet_rt_main runs before the entry (argument 0) and every process
-// exit runs (Main.jet main_exit_cleanup, argument 1): only a program that
-// links the log cells has it installed.
-^log_start_code: I64{0}
-
-// RFC 8259 JSON string escaping: " \ BS FF LF CR TAB and all other control bytes < 0x20 as \u00XX.
-log_json_escape_push: fn(target: I64, value: I64) {
-    data_value: rt_text_data(value)
-    length: rt_text_len(value)
-    hex: rt_static_text("0123456789abcdef")
-    hex_data: rt_text_data(hex)
-    ^start: I64{0}
-    ^at: I64{0}
-    loop at < length {
-        byte: rt_text_byte(wrapping(data_value + at))
-        escape: if {
-            (byte == I64{34}) -> rt_static_text("\\\"")
-            (byte == I64{92}) -> rt_static_text("\\\\")
-            (byte == I64{8}) -> rt_static_text("\\b")
-            (byte == I64{12}) -> rt_static_text("\\f")
-            (byte == I64{10}) -> rt_static_text("\\n")
-            (byte == I64{13}) -> rt_static_text("\\r")
-            (byte == I64{9}) -> rt_static_text("\\t")
-            else -> I64{0}
-        }
-        if (escape != I64{0}) {
-            rt_text_append(target, data_value + start, at - start)
-            text_mod.jet_rt_string_builder_push(target, escape)
-            start = at + I64{1}
-        } else if (byte >= I64{0} && byte < I64{32}) {
-            rt_text_append(target, data_value + start, at - start)
-            text_mod.jet_rt_string_builder_push(target, rt_static_text("\\u00"))
-            rt_text_append(target, wrapping(hex_data + ((byte >> I64{4}) & I64{15})), I64{1})
-            rt_text_append(target, wrapping(hex_data + (byte & I64{15})), I64{1})
-            start = at + I64{1}
-        }
-        at += I64{1}
-    }
-    rt_text_append(target, data_value + start, length - start)
-}
+    jet_rt_string_eq(wrapping(left + LOG_FIELD_KEY), wrapping(right + LOG_FIELD_KEY)) && jet_rt_string_eq(wrapping(left + LOG_FIELD_VALUE), wrapping(right + LOG_FIELD_VALUE)) && jet_rt_string_eq(wrapping(left + LOG_FIELD_KIND), wrapping(right + LOG_FIELD_KIND)) && rt_text_word(wrapping(left + LOG_FIELD_REDACTED)) == rt_text_word(wrapping(right + LOG_FIELD_REDACTED))
 }

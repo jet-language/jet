@@ -3,19 +3,6 @@
 // calling thread: spawn runs the unit and parks its outcome, join hands it on.
 // A fault that ends the process is attributed by the host's fatal-child rerun.
 
-use {
-    alloc
-    compiler_fs
-    scheduler
-    test
-    test_capture
-    test_property
-    test_scope
-    text_mod: text
-    thread
-    trap
-}
-
 // `invoke(env, message)` returns 0 for success, or 1 with one diagnostic
 // String value written to the cell `message`. It runs under its own root, as
 // jet_rt_main runs the entry (Main.jet): a stop in the test (a panic, a failed
@@ -24,41 +11,57 @@ use {
 // wrote no result. A stop without a report (process.exit) ends the process:
 // it is published again on the enclosing root.
 #Export(c) jet_rt_test_unit: fn(name: I64, expected: Bool, env: I64, invoke: I64) -> I64 {
-    test_capture.jet_rt_test_capture_begin()
-    test_scope.jet_rt_testing_clear_failure()
+    jet_rt_test_capture_begin()
+    jet_rt_testing_clear_failure()
     // A failed expectation latches its state for the rest of its own test
     // only; the next unit starts with no expectation frames and no latch.
-    test_scope.jet_rt_test_expect_fail_abort()
-    _: shared3.test_stop_assertion_take()
-    save: alloc.jet_rt_alloc(I64{40}, I64{8})
-    message: alloc.jet_rt_alloc(I64{24}, I64{8})
-    root: scheduler.jet_rt_root_begin(save)
-    failed: shared3.coll_call2(invoke, env, message)
-    record: scheduler.jet_rt_root_take_stop(root, wrapping(save + I64{32}))
-    scheduler.jet_rt_root_leave(root, save)
+    jet_rt_test_expect_fail_abort()
+    _: test_stop_assertion_take()
+    save: jet_rt_alloc(I64{40}, I64{8})
+    message: jet_rt_alloc(I64{24}, I64{8})
+    root: jet_rt_root_begin(save)
+    failed: coll_call2(invoke, env, message)
+    record: jet_rt_root_take_stop(root, wrapping(save + I64{32}))
+    jet_rt_root_leave(root, save)
     // A rerun's own task (TestSchedule.jet) ends here: its tasks still
     // running take their turns until they end.
-    if (shared3.replay_mode == shared3.REPLAY_SCHEDULE) { shared3.schedule_task_end(I64{1}) }
-    shared3.test_drain()
+    if (replay_mode == REPLAY_SCHEDULE) { schedule_task_end(I64{1}) }
+    task_test_drain()
     // A stop that is not a failed assert/assert_eq is an uncaught runtime
     // stop (proof-replay-decisions.md: caught assertions exit 1, runtime
     // stops 70); the outcome's runtime_stop flag carries it to the host.
-    runtime_stop: record != I64{0} && !shared3.test_stop_assertion_take()
-    ^error: shared3.test_invoke_error(record, failed, message)
+    runtime_stop: record != I64{0} && !test_stop_assertion_take()
+    ^error: test_invoke_error(record, failed, message)
     if (record != I64{0}) {
-        error = shared3.stop_take_message(record)
-        shared3.stop_drop(record)
+        error = scheduler_stop_take_message(record)
+        scheduler_stop_drop(record)
         if (error == I64{0}) {
-            ^_: scheduler.jet_rt_root_publish_rendered(I64{0}, I64{0}, shared3.word8(wrapping(save + I64{32})))
-            error = shared3.text_new2(I64{0})
+            ^_: jet_rt_root_publish_rendered(I64{0}, I64{0}, trap_word(wrapping(save + I64{32})))
+            error = test_text_new(I64{0})
         }
     }
-    alloc.jet_rt_free(save, I64{40}, I64{8})
-    stdout: test_capture.jet_rt_test_capture_take()
-    skipped: test_scope.jet_rt_test_take_whole_skip()
-    outcome: test.jet_rt_test_unit_outcome(name, expected, skipped, stdout, error)
-    if runtime_stop { shared3.store7(outcome, shared3.word8(outcome) | I64{8}) }
+    jet_rt_free(save, I64{40}, I64{8})
+    stdout: jet_rt_test_capture_take()
+    skipped: jet_rt_test_take_whole_skip()
+    outcome: jet_rt_test_unit_outcome(name, expected, skipped, stdout, error)
+    if runtime_stop { trap_store(outcome, trap_word(outcome) | I64{8}) }
     outcome
+}
+
+// The failure text an invoke that returned without a stop (`record` 0)
+// wrote to the cell `message`, as an owned handle; 0 for a pass or a stop.
+// Frees the cell.
+test_invoke_error: fn(record: I64, failed: I64, message: I64) -> I64 {
+    ^error: I64{0}
+    if (record == I64{0} && failed != I64{0}) {
+        // The value moves into an owner: its own owner when it covers that
+        // owner's text, else a fresh one, and then the value is released.
+        lent: rt_text_lend(message)
+        if lent.boxed { jet_rt_string_drop(message) }
+        error = lent.handle
+    }
+    jet_rt_free(message, I64{24}, I64{8})
+    error
 }
 
 // Per-thread runner state for `#Test(faults: [...])`. Only the test runner
@@ -74,7 +77,7 @@ TEST_FAULT_ROW_COUNT: I64{24}
 ^test_fault_key: I64{0}
 
 rt_test_fault_drop_address: fn() -> I64 {
-    loop { trap.jet_rt_unreachable(I64{0}, I64{0}) }
+    loop { jet_rt_unreachable(I64{0}, I64{0}) }
 }
 
 #[Export(c), Startup(3, if_linked: [test_fault_key])]
@@ -82,45 +85,45 @@ priv jet_rt_test_fault_init: fn() {
     if (test_fault_key != I64{0}) {
         return
     }
-    closure: alloc.jet_rt_alloc(I64{24}, I64{8})
-    shared3.store7(closure, I64{1})
-    shared3.store7(wrapping(closure + I64{8}), rt_test_fault_drop_address())
-    shared3.store7(wrapping(closure + I64{16}), I64{0})
-    test_fault_key = thread.jet_rt_tls_key_new(closure)
+    closure: jet_rt_alloc(I64{24}, I64{8})
+    trap_store(closure, I64{1})
+    trap_store(wrapping(closure + I64{8}), rt_test_fault_drop_address())
+    trap_store(wrapping(closure + I64{16}), I64{0})
+    test_fault_key = jet_rt_tls_key_new(closure)
 }
 
 test_fault_release_rows: fn(state: I64) {
-    count: shared3.word8(wrapping(state + I64{8}))
-    rows: shared3.word8(wrapping(state + I64{16}))
+    count: trap_word(wrapping(state + I64{8}))
+    rows: trap_word(wrapping(state + I64{16}))
     ^at: I64{0}
     loop at < count {
-        text_mod.jet_rt_string_drop(wrapping(rows + at * TEST_FAULT_ROW_BYTES))
+        jet_rt_string_drop(wrapping(rows + at * TEST_FAULT_ROW_BYTES))
         at += I64{1}
     }
-    if (count != I64{0}) { alloc.jet_rt_free(rows, count * TEST_FAULT_ROW_BYTES, I64{8}) }
-    shared3.store7(wrapping(state + I64{8}), I64{0})
-    shared3.store7(wrapping(state + I64{16}), I64{0})
-    shared3.store7(wrapping(state + I64{24}), I64{-1})
+    if (count != I64{0}) { jet_rt_free(rows, count * TEST_FAULT_ROW_BYTES, I64{8}) }
+    trap_store(wrapping(state + I64{8}), I64{0})
+    trap_store(wrapping(state + I64{16}), I64{0})
+    trap_store(wrapping(state + I64{24}), I64{-1})
 }
 
 #Export(c) jet_rt_test_fault_drop: fn(_closure: I64, state: I64) -> I64 {
     test_fault_release_rows(state)
-    alloc.jet_rt_free(state, I64{32}, I64{8})
+    jet_rt_free(state, I64{32}, I64{8})
     I64{0}
 }
 
 test_fault_state: fn() -> I64 {
     if (test_fault_key == I64{0}) { return I64{0} }
-    thread.jet_rt_tls_get(test_fault_key)
+    jet_rt_tls_get(test_fault_key)
 }
 
 test_fault_ensure: fn() -> I64 {
     ^state: test_fault_state()
     if (state == I64{0}) {
-        state = alloc.jet_rt_alloc(I64{32}, I64{8})
-        shared3.zero3(state, I64{32})
-        shared3.store7(wrapping(state + I64{24}), I64{-1})
-        thread.jet_rt_tls_set(test_fault_key, state)
+        state = jet_rt_alloc(I64{32}, I64{8})
+        thread_zero(state, I64{32})
+        trap_store(wrapping(state + I64{24}), I64{-1})
+        jet_rt_tls_set(test_fault_key, state)
     }
     state
 }
@@ -129,42 +132,42 @@ test_fault_arm: fn(selectors: I64, count: I64, active: I64, fail_nth: I64) {
     if (active < I64{-1} || active >= count || count < I64{0}) { return }
     state: test_fault_ensure()
     test_fault_release_rows(state)
-    rows: if (count == I64{0}) { I64{0} } else { alloc.jet_rt_alloc(count * TEST_FAULT_ROW_BYTES, I64{8}) }
+    rows: if (count == I64{0}) { I64{0} } else { jet_rt_alloc(count * TEST_FAULT_ROW_BYTES, I64{8}) }
     ^at: I64{0}
     loop at < count {
         row: wrapping(rows + at * TEST_FAULT_ROW_BYTES)
-        text_mod.jet_rt_string_clone_into(row, wrapping(selectors + at * shared3.RT_TEXT_VALUE_BYTES))
-        shared3.store7(wrapping(row + TEST_FAULT_ROW_COUNT), I64{0})
+        jet_rt_string_clone_into(row, wrapping(selectors + at * RT_TEXT_VALUE_BYTES))
+        trap_store(wrapping(row + TEST_FAULT_ROW_COUNT), I64{0})
         at += I64{1}
     }
-    shared3.store7(state, fail_nth)
-    shared3.store7(wrapping(state + I64{8}), count)
-    shared3.store7(wrapping(state + I64{16}), rows)
-    shared3.store7(wrapping(state + I64{24}), active)
+    trap_store(state, fail_nth)
+    trap_store(wrapping(state + I64{8}), count)
+    trap_store(wrapping(state + I64{16}), rows)
+    trap_store(wrapping(state + I64{24}), active)
 }
 
 test_fault_clear: fn() {
     state: test_fault_state()
     if (state == I64{0}) { return }
-    thread.jet_rt_tls_set(test_fault_key, I64{0})
+    jet_rt_tls_set(test_fault_key, I64{0})
     ^_: jet_rt_test_fault_drop(I64{0}, state)
 }
 
 test_fault_observed: fn(index: I64) -> I64 {
     state: test_fault_state()
     if (state == I64{0}) { return I64{0} }
-    count: shared3.word8(wrapping(state + I64{8}))
+    count: trap_word(wrapping(state + I64{8}))
     if (index < I64{0} || index >= count) { return I64{0} }
-    rows: shared3.word8(wrapping(state + I64{16}))
-    shared3.word8(wrapping(wrapping(rows + index * TEST_FAULT_ROW_BYTES) + TEST_FAULT_ROW_COUNT))
+    rows: trap_word(wrapping(state + I64{16}))
+    trap_word(wrapping(wrapping(rows + index * TEST_FAULT_ROW_BYTES) + TEST_FAULT_ROW_COUNT))
 }
 
 test_fault_covers: fn(bound: I64, observed: I64) -> Bool {
-    length: shared3.rt_text_len(bound)
-    observed_length: shared3.rt_text_len(observed)
+    length: rt_text_len(bound)
+    observed_length: rt_text_len(observed)
     if (observed_length < length) { return false }
-    if !shared3.rt_text_equal_bytes(shared3.rt_text_data(bound), shared3.rt_text_data(observed), length) { return false }
-    observed_length == length || shared3.rt_text_byte(wrapping(shared3.rt_text_data(observed) + length)) == I64{46}
+    if !rt_text_equal_bytes(rt_text_data(bound), rt_text_data(observed), length) { return false }
+    observed_length == length || rt_text_byte(wrapping(rt_text_data(observed) + length)) == I64{46}
 }
 
 // Probe called by failing `#Effect` providers (`FaultingFS`, `FaultingRand`,
@@ -172,18 +175,18 @@ test_fault_covers: fn(bound: I64, observed: I64) -> Bool {
 #Export(c) jet_test_fault_probe: fn(selector: I64) -> Bool {
     state: test_fault_state()
     if (state == I64{0}) { return false }
-    count: shared3.word8(wrapping(state + I64{8}))
-    rows: shared3.word8(wrapping(state + I64{16}))
-    fail_nth: shared3.word8(state)
-    active: shared3.word8(wrapping(state + I64{24}))
+    count: trap_word(wrapping(state + I64{8}))
+    rows: trap_word(wrapping(state + I64{16}))
+    fail_nth: trap_word(state)
+    active: trap_word(wrapping(state + I64{24}))
     ^injected: false
     ^at: I64{0}
     loop at < count {
         row: wrapping(rows + at * TEST_FAULT_ROW_BYTES)
         if test_fault_covers(row, selector) {
-            old: shared3.word8(wrapping(row + TEST_FAULT_ROW_COUNT))
+            old: trap_word(wrapping(row + TEST_FAULT_ROW_COUNT))
             observed: if (old == I64{-1}) { old } else { wrapping(old + I64{1}) }
-            shared3.store7(wrapping(row + TEST_FAULT_ROW_COUNT), observed)
+            trap_store(wrapping(row + TEST_FAULT_ROW_COUNT), observed)
             if (active == at && fail_nth != I64{0} && observed == fail_nth) {
                 injected = true
             }
@@ -203,21 +206,21 @@ test_fault_covers: fn(bound: I64, observed: I64) -> Bool {
 // outcome unchanged. A property test (`property`) runs all its generated cases
 // each time.
 #Export(c) jet_rt_test_unit_faults: fn(name: I64, expected: Bool, env: I64, invoke: I64, selectors: I64, property: Bool) -> I64 {
-    data_value: shared3.rt_text_data(selectors)
-    length: shared3.rt_text_len(selectors)
+    data_value: rt_text_data(selectors)
+    length: rt_text_len(selectors)
     ^count: I64{0}
     ^at: I64{0}
     loop at <= length {
-        if (at == length || shared3.byte4(wrapping(data_value + at)) == I64{10}) { count += I64{1} }
+        if (at == length || trap_byte(wrapping(data_value + at)) == I64{10}) { count += I64{1} }
         at += I64{1}
     }
-    rows: alloc.jet_rt_alloc(count * shared3.RT_TEXT_VALUE_BYTES, I64{8})
+    rows: jet_rt_alloc(count * RT_TEXT_VALUE_BYTES, I64{8})
     ^start: I64{0}
     ^row: I64{0}
     at = I64{0}
     loop at <= length {
-        if (at == length || shared3.byte4(wrapping(data_value + at)) == I64{10}) {
-            shared3.rt_text_copy_into(wrapping(rows + row * shared3.RT_TEXT_VALUE_BYTES), wrapping(data_value + start), at - start)
+        if (at == length || trap_byte(wrapping(data_value + at)) == I64{10}) {
+            rt_text_copy_into(wrapping(rows + row * RT_TEXT_VALUE_BYTES), wrapping(data_value + start), at - start)
             row += I64{1}
             start = at + I64{1}
         }
@@ -225,28 +228,28 @@ test_fault_covers: fn(bound: I64, observed: I64) -> Bool {
     }
     test_fault_arm(rows, count, I64{-1}, I64{0})
     ^outcome: test_fault_run(name, expected, env, invoke, property)
-    observed: alloc.jet_rt_alloc(count * I64{8}, I64{8})
+    observed: jet_rt_alloc(count * I64{8}, I64{8})
     row = I64{0}
     loop row < count {
-        shared3.store7(wrapping(observed + row * I64{8}), test_fault_observed(row))
+        trap_store(wrapping(observed + row * I64{8}), test_fault_observed(row))
         row += I64{1}
     }
-    flags: shared3.word8(outcome)
+    flags: trap_word(outcome)
     if (!expected && flags & I64{5} == I64{1}) {
         row = I64{0}
         loop row < count {
             ^nth: I64{1}
-            loop nth <= shared3.word8(wrapping(observed + row * I64{8})) {
+            loop nth <= trap_word(wrapping(observed + row * I64{8})) {
                 test_fault_arm(rows, count, row, nth)
                 injected: test_fault_run(name, expected, env, invoke, property)
-                if (shared3.word8(injected) & I64{1} == I64{0}) {
-                    test.jet_rt_test_outcome_drop(outcome)
-                    test_fault_report(injected, wrapping(rows + row * shared3.RT_TEXT_VALUE_BYTES), nth)
+                if (trap_word(injected) & I64{1} == I64{0}) {
+                    jet_rt_test_outcome_drop(outcome)
+                    test_fault_report(injected, wrapping(rows + row * RT_TEXT_VALUE_BYTES), nth)
                     outcome = injected
                     row = count
                     break
                 }
-                test.jet_rt_test_outcome_drop(injected)
+                jet_rt_test_outcome_drop(injected)
                 nth += I64{1}
             }
             row += I64{1}
@@ -255,61 +258,61 @@ test_fault_covers: fn(bound: I64, observed: I64) -> Bool {
     test_fault_clear()
     row = I64{0}
     loop row < count {
-        text_mod.jet_rt_string_drop(wrapping(rows + row * shared3.RT_TEXT_VALUE_BYTES))
+        jet_rt_string_drop(wrapping(rows + row * RT_TEXT_VALUE_BYTES))
         row += I64{1}
     }
-    alloc.jet_rt_free(rows, count * shared3.RT_TEXT_VALUE_BYTES, I64{8})
-    alloc.jet_rt_free(observed, count * I64{8}, I64{8})
+    jet_rt_free(rows, count * RT_TEXT_VALUE_BYTES, I64{8})
+    jet_rt_free(observed, count * I64{8}, I64{8})
     outcome
 }
 
 test_fault_run: fn(name: I64, expected: Bool, env: I64, invoke: I64, property: Bool) -> I64 {
-    if property { return test_property.jet_rt_test_property(name, expected, env, invoke) }
+    if property { return jet_rt_test_property(name, expected, env, invoke) }
     jet_rt_test_unit(name, expected, env, invoke)
 }
 
 // Heads a failed injected run's report with the fault it injected:
 // "fault injected: <selector> call <nth>\n".
 test_fault_report: fn(outcome: I64, selector: I64, nth: I64) {
-    report: shared3.word8(wrapping(outcome + I64{24}))
-    head: shared3.rt_static_text("fault injected: ")
-    call: shared3.rt_static_text(" call ")
-    selector_len: shared3.rt_text_len(selector)
-    report_len: shared3.rt_text_len(report)
-    text: shared3.text_new2(shared3.rt_text_len(head) + selector_len + shared3.rt_text_len(call) + I64{20} + I64{1} + report_len)
-    out: shared3.rt_text_data(text)
+    report: trap_word(wrapping(outcome + I64{24}))
+    head: rt_static_text("fault injected: ")
+    call: rt_static_text(" call ")
+    selector_len: rt_text_len(selector)
+    report_len: rt_text_len(report)
+    text: test_text_new(rt_text_len(head) + selector_len + rt_text_len(call) + I64{20} + I64{1} + report_len)
+    out: rt_text_data(text)
     ^used: I64{0}
-    shared3.copy_bytes(wrapping(out + used), shared3.rt_text_data(head), shared3.rt_text_len(head))
-    used += shared3.rt_text_len(head)
-    shared3.copy_bytes(wrapping(out + used), shared3.rt_text_data(selector), selector_len)
+    test_copy_bytes(wrapping(out + used), rt_text_data(head), rt_text_len(head))
+    used += rt_text_len(head)
+    test_copy_bytes(wrapping(out + used), rt_text_data(selector), selector_len)
     used += selector_len
-    shared3.copy_bytes(wrapping(out + used), shared3.rt_text_data(call), shared3.rt_text_len(call))
-    used += shared3.rt_text_len(call)
-    used += shared3.decimal_bytes(wrapping(out + used), nth)
-    shared3.put3(wrapping(out + used), I64{10})
+    test_copy_bytes(wrapping(out + used), rt_text_data(call), rt_text_len(call))
+    used += rt_text_len(call)
+    used += test_decimal_bytes(wrapping(out + used), nth)
+    trap_put(wrapping(out + used), I64{10})
     used += I64{1}
-    shared3.copy_bytes(wrapping(out + used), shared3.rt_text_data(report), report_len)
+    test_copy_bytes(wrapping(out + used), rt_text_data(report), report_len)
     used += report_len
-    shared3.store7(wrapping(text + I64{8}), used)
-    shared3.text_drop(report)
-    shared3.store7(wrapping(outcome + I64{24}), text)
+    trap_store(wrapping(text + I64{8}), used)
+    test_text_drop(report)
+    trap_store(wrapping(outcome + I64{24}), text)
 }
 
 // `invoke(env)` returns one owned outcome; `release(env)` runs shielded once.
 #Export(c) jet_rt_test_spawn: fn(env: I64, invoke: I64, release: I64) -> I64 {
-    outcome: shared3.coll_call1(invoke, env)
-    shared3.test_drain()
-    scheduler.jet_scheduler_shield_enter()
-    shared3.coll_call1_unit(release, env)
-    scheduler.jet_scheduler_shield_leave()
-    cell: alloc.jet_rt_alloc(I64{8}, I64{8})
-    shared3.rt_text_store(cell, outcome)
+    outcome: coll_call1(invoke, env)
+    task_test_drain()
+    jet_scheduler_shield_enter()
+    coll_call1_unit(release, env)
+    jet_scheduler_shield_leave()
+    cell: jet_rt_alloc(I64{8}, I64{8})
+    rt_text_store(cell, outcome)
     cell
 }
 
 #Export(c) jet_rt_test_join: fn(cell: I64) -> I64 {
-    outcome: shared3.rt_text_word(cell)
-    alloc.jet_rt_free(cell, I64{8}, I64{8})
+    outcome: rt_text_word(cell)
+    jet_rt_free(cell, I64{8}, I64{8})
     outcome
 }
 
@@ -326,80 +329,62 @@ TEST_FLAG_CHECKED_SWEEP: I64{16}
     if (handle == I64{0}) {
         return
     }
-    outcome: shared3.rt_text_word(handle)
+    outcome: rt_text_word(handle)
     if (outcome == I64{0}) {
         return
     }
-    report: alloc.jet_rt_alloc_check_test_sweep(handle, extra_root_a, extra_root_b)
+    report: jet_rt_alloc_check_test_sweep(handle, extra_root_a, extra_root_b)
     if (report == I64{-1}) {
         return
     }
-    ^flags: shared3.word8(outcome) | TEST_FLAG_CHECKED_SWEEP
+    ^flags: trap_word(outcome) | TEST_FLAG_CHECKED_SWEEP
     if (report != I64{0}) {
         flags = flags &~ I64{1}
-        existing: shared3.word8(wrapping(outcome + I64{24}))
-        existing_len: shared3.rt_text_len(existing)
+        existing: trap_word(wrapping(outcome + I64{24}))
+        existing_len: rt_text_len(existing)
         if (existing_len == I64{0}) {
-            shared3.text_drop(existing)
-            shared3.store7(wrapping(outcome + I64{24}), report)
+            test_text_drop(existing)
+            trap_store(wrapping(outcome + I64{24}), report)
         } else {
-            report_len: shared3.rt_text_len(report)
-            need_nl: shared3.byte4(wrapping(wrapping(shared3.rt_text_data(existing) + existing_len) - I64{1})) != I64{10}
+            report_len: rt_text_len(report)
+            need_nl: trap_byte(wrapping(wrapping(rt_text_data(existing) + existing_len) - I64{1})) != I64{10}
             sep: if need_nl { I64{1} } else { I64{0} }
-            combined: shared3.text_new2(existing_len + sep + report_len)
-            out: shared3.rt_text_data(combined)
-            shared3.copy_bytes(out, shared3.rt_text_data(existing), existing_len)
-            if need_nl { shared3.put3(wrapping(out + existing_len), I64{10}) }
-            shared3.copy_bytes(wrapping(out + existing_len + sep), shared3.rt_text_data(report), report_len)
-            shared3.store7(wrapping(combined + I64{8}), existing_len + sep + report_len)
-            shared3.text_drop(existing)
-            shared3.text_drop(report)
-            shared3.store7(wrapping(outcome + I64{24}), combined)
+            combined: test_text_new(existing_len + sep + report_len)
+            out: rt_text_data(combined)
+            test_copy_bytes(out, rt_text_data(existing), existing_len)
+            if need_nl { trap_put(wrapping(out + existing_len), I64{10}) }
+            test_copy_bytes(wrapping(out + existing_len + sep), rt_text_data(report), report_len)
+            trap_store(wrapping(combined + I64{8}), existing_len + sep + report_len)
+            test_text_drop(existing)
+            test_text_drop(report)
+            trap_store(wrapping(outcome + I64{24}), combined)
         }
     }
-    shared3.store7(outcome, flags)
+    trap_store(outcome, flags)
 }
 
 // 1 after appending all of `text` to `path`, or 0 with the IOError in `error`.
 #Export(c) jet_rt_test_append: fn(path: I64, text: I64, error: I64) -> I64 {
-    compiler_fs.jet_files_append_bytes_os(path, shared3.rt_text_data(text), shared3.rt_text_len(text), error)
+    jet_files_append_bytes_os(path, rt_text_data(text), rt_text_len(text), error)
 }
 
 // 1 with the file's text as the String value at `ok` (24 bytes), or 0 with
 // the IOError in `error`.
 // The harness wrote this file itself, so its bytes are the text it appended.
 #Export(c) jet_rt_test_read: fn(path: I64, ok: I64, error: I64) -> I64 {
-    cells: alloc.jet_rt_alloc(I64{16}, I64{8})
-    if (compiler_fs.jet_files_read_bytes_os(path, cells, wrapping(cells + I64{8}), error) == I64{0}) {
-        alloc.jet_rt_free(cells, I64{16}, I64{8})
+    cells: jet_rt_alloc(I64{16}, I64{8})
+    if (jet_files_read_bytes_os(path, cells, wrapping(cells + I64{8}), error) == I64{0}) {
+        jet_rt_free(cells, I64{16}, I64{8})
         return I64{0}
     }
-    data_value: shared3.rt_text_word(cells)
-    length: shared3.rt_text_word(wrapping(cells + I64{8}))
-    alloc.jet_rt_free(cells, I64{16}, I64{8})
-    shared3.rt_text_copy_into(ok, data_value, length)
-    if (length != I64{0}) { alloc.jet_rt_free(data_value, length, I64{8}) }
+    data_value: rt_text_word(cells)
+    length: rt_text_word(wrapping(cells + I64{8}))
+    jet_rt_free(cells, I64{16}, I64{8})
+    rt_text_copy_into(ok, data_value, length)
+    if (length != I64{0}) { jet_rt_free(data_value, length, I64{8}) }
     I64{1}
 }
 
 #Export(c) jet_rt_test_eprint: fn(message: I64) {
-    _: shared3.text_failure(message, true, true, true)
-}
-
-shared3: module {
-// The failure text an invoke that returned without a stop (`record` 0)
-// wrote to the cell `message`, as an owned handle; 0 for a pass or a stop.
-// Frees the cell.
-test_invoke_error: fn(record: I64, failed: I64, message: I64) -> I64 {
-    ^error: I64{0}
-    if (record == I64{0} && failed != I64{0}) {
-        // The value moves into an owner: its own owner when it covers that
-        // owner's text, else a fresh one, and then the value is released.
-        lent: rt_text_lend(message)
-        if lent.boxed { text_mod.jet_rt_string_drop(message) }
-        error = lent.handle
-    }
-    alloc.jet_rt_free(message, I64{24}, I64{8})
-    error
-}
+    _: host_stdio_text_failure(message, true, true, true)
 }

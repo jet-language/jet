@@ -1,5 +1,3 @@
-use alloc
-
 // Native exact-Int's ONE hazard domain, port. Root16: hazards0, retired8;
 // Hazard16: protectedNode0, next8. Hazard records are append-only
 // PROCESS-LIFETIME; the TCB word INT_HAZARD_TCB_RECORD holds this thread's
@@ -7,125 +5,133 @@ use alloc
 // (int_hazard_lend). Numeric nodes use Int.jet's established immutable
 // Node48/limbs ABI. Native arithmetic and carrier sites retire nodes through
 // this Jet domain.
-^hazard_root: I64{0}
+^int_hazard_root: I64{0}
 
 // The TCB word of this thread's hazard record (Thread.jet's layout).
-TCB_RECORD: I64{736}
+INT_HAZARD_TCB_RECORD: I64{736}
 
 // Allocator init0 precedes this root. Any code that reads the root keeps this
 // guarded hook, whose init-array run precedes all user code/Int spills.
-#[Export(c), Startup(4, if_linked: [hazard_root])]
+#[Export(c), Startup(4, if_linked: [int_hazard_root])]
 priv jet_rt_int_hazard_init: fn() {
-    if (hazard_root != I64{0}) {
+    if (int_hazard_root != I64{0}) {
         return
     }
-    root: alloc.jet_rt_alloc(I64{16}, I64{8})
-    hazard_root = root
-    shared3.zero3(hazard_root, I64{16})
+    root: jet_rt_alloc(I64{16}, I64{8})
+    int_hazard_root = root
+    thread_zero(int_hazard_root, I64{16})
 }
 
 #Export(c) jet_rt_int_hazard_enter: fn() -> I64 {
-    base: shared3.base2()
-    ^record: shared3.sync_load(wrapping(base + TCB_RECORD))
+    base: thread_base()
+    ^record: sync_load(wrapping(base + INT_HAZARD_TCB_RECORD))
     if (record != I64{0}) { return record }
-    record = alloc.jet_rt_alloc(I64{16}, I64{8})
-    shared3.sync_store(record, I64{0})
+    record = jet_rt_alloc(I64{16}, I64{8})
+    sync_store(record, I64{0})
     loop {
-        head: shared3.sync_load(hazard_root)
-        shared3.sync_store(wrapping(record + I64{8}), head)
-        if shared3.sync_cas(hazard_root, head, record) == head { break }
+        head: sync_load(int_hazard_root)
+        sync_store(wrapping(record + I64{8}), head)
+        if sync_cas(int_hazard_root, head, record) == head { break }
     }
-    shared3.sync_store(wrapping(base + TCB_RECORD), record)
+    sync_store(wrapping(base + INT_HAZARD_TCB_RECORD), record)
     record
+}
+
+// Hands the hazard record `from`'s TCB holds to `to`'s: a carrier lends its
+// record to the fiber it switches to and takes back the one the fiber holds
+// when it switches out, so the carrier keeps a record the fiber made. No
+// guard spans a switch, so the running TCB alone uses the record.
+int_hazard_lend: fn(from: I64, to: I64) {
+    sync_store(wrapping(to + INT_HAZARD_TCB_RECORD), sync_load(wrapping(from + INT_HAZARD_TCB_RECORD)))
 }
 
 #Export(c) jet_rt_int_hazard_protect: fn(record: I64, node: I64) {
     // SeqCst publication before the atomic word is reloaded/validated.
-    ^_: shared3.sync_swap(record, node)
+    ^_: sync_swap(record, node)
 }
 
-contains: fn(node: I64) -> Bool {
-    ^record: shared3.sync_load(hazard_root)
+int_hazard_contains: fn(node: I64) -> Bool {
+    ^record: sync_load(int_hazard_root)
     loop record != (I64{0}) {
-        if shared3.sync_load(record) == node { return true }
-        record = shared3.sync_load(wrapping(record + I64{8}))
+        if sync_load(record) == node { return true }
+        record = sync_load(wrapping(record + I64{8}))
     }
     false
 }
 
-push_retired: fn(node: I64) {
-    head_slot: wrapping(hazard_root + I64{8})
+int_hazard_push_retired: fn(node: I64) {
+    head_slot: wrapping(int_hazard_root + I64{8})
     loop {
-        head: shared3.sync_load(head_slot)
-        shared3.store4(wrapping(node + I64{8}), head)
-        if shared3.sync_cas(head_slot, head, node) == head {
+        head: sync_load(head_slot)
+        int_store(wrapping(node + I64{8}), head)
+        if sync_cas(head_slot, head, node) == head {
             return
         }
     }
 }
 
 #Export(c) jet_rt_int_hazard_reclaim: fn() {
-    ^cursor: shared3.sync_swap(wrapping(hazard_root + I64{8}), I64{0})
+    ^cursor: sync_swap(wrapping(int_hazard_root + I64{8}), I64{0})
     loop cursor != (I64{0}) {
-        next_node: shared3.load2(wrapping(cursor + I64{8}))
-        if contains(cursor) { push_retired(cursor) } else {
-            shared3.free_node(cursor)
+        next_node: int_load(wrapping(cursor + I64{8}))
+        if int_hazard_contains(cursor) { int_hazard_push_retired(cursor) } else {
+            int_free_node(cursor)
         }
         cursor = next_node
     }
 }
 
 #Export(c) jet_rt_int_hazard_clear: fn(record: I64) {
-    shared3.sync_store(record, I64{0})
+    sync_store(record, I64{0})
     // Seed threshold is ANY pending node, not a new batch.
-    if (shared3.sync_load(wrapping(hazard_root + I64{8})) != I64{0}) { jet_rt_int_hazard_reclaim() }
+    if (sync_load(wrapping(int_hazard_root + I64{8})) != I64{0}) { jet_rt_int_hazard_reclaim() }
 }
 
 #Export(c) jet_rt_int_retire_zero: fn(node: I64) {
     // refs already0 and the publication owner has been removed. A reader
     // publishing after this scan MUST revalidate before any node dereference.
-    if contains(node) { push_retired(node) } else { shared3.free_node(node) }
-    if (shared3.sync_load(wrapping(hazard_root + I64{8})) != I64{0}) { jet_rt_int_hazard_reclaim() }
+    if int_hazard_contains(node) { int_hazard_push_retired(node) } else { int_free_node(node) }
+    if (sync_load(wrapping(int_hazard_root + I64{8})) != I64{0}) { jet_rt_int_hazard_reclaim() }
 }
 
 #Export(c) jet_rt_int_hazard_try_retain: fn(node: I64) -> Bool {
     loop {
-        refs: shared3.load2(node)
+        refs: int_load(node)
         if (refs == I64{0}) { return false }
         if (refs < I64{0} || refs == I64{9223372036854775807}) {
-            shared3.via_jet_rt_unreachable(I64{0}, I64{0})
+            jet_rt_unreachable(I64{0}, I64{0})
         }
-        if shared3.sync_cas(node, refs, refs + I64{1}) == refs { return true }
+        if sync_cas(node, refs, refs + I64{1}) == refs { return true }
     }
 }
 
-reload: fn(place: I64, callback: I64, context: I64) -> I64 {
-    if (callback == I64{0}) { return shared3.sync_load(place) }
+int_hazard_reload: fn(place: I64, callback: I64, context: I64) -> I64 {
+    if (callback == I64{0}) { return sync_load(place) }
     // The native numeric forwarder lends a pure reload callback and its live
     // closure context for this synchronous call.
-    shared3.coll_call_box(callback, context)
+    coll_call_box(callback, context)
 }
 
-hazard_clone: fn(place: I64, initial: I64, callback: I64, context: I64) -> I64 {
+int_hazard_clone: fn(place: I64, initial: I64, callback: I64, context: I64) -> I64 {
     ^raw: initial
     ^record: I64{0}
     loop {
-        current: reload(place, callback, context)
+        current: int_hazard_reload(place, callback, context)
         if current != raw { raw = current }
-        if shared3.inline(raw) {
+        if int_inline(raw) {
             if (record != I64{0}) { jet_rt_int_hazard_clear(record) }
             return raw
         }
         if (record == I64{0}) { record = jet_rt_int_hazard_enter() }
-        jet_rt_int_hazard_protect(record, shared3.node2(raw))
-        validated: reload(place, callback, context)
+        jet_rt_int_hazard_protect(record, int_node(raw))
+        validated: int_hazard_reload(place, callback, context)
         if validated != raw {
             raw = validated
             jet_rt_int_hazard_clear(record)
             skip
         }
-        if !jet_rt_int_hazard_try_retain(shared3.node2(raw)) {
-            raw = reload(place, callback, context)
+        if !jet_rt_int_hazard_try_retain(int_node(raw)) {
+            raw = int_hazard_reload(place, callback, context)
             jet_rt_int_hazard_clear(record)
             skip
         }
@@ -135,20 +141,9 @@ hazard_clone: fn(place: I64, initial: I64, callback: I64, context: I64) -> I64 {
 }
 
 #Export(c) jet_rt_int_clone_atomic: fn(place: I64) -> I64 {
-    hazard_clone(place, shared3.sync_load(place), I64{0}, I64{0})
+    int_hazard_clone(place, sync_load(place), I64{0}, I64{0})
 }
 
 #Export(c) jet_rt_int_clone_atomic_reload: fn(initial: I64, callback: I64, context: I64) -> I64 {
-    hazard_clone(I64{0}, initial, callback, context)
-}
-
-shared3: module {
-// Hands the hazard record `from`'s TCB holds to `to`'s: a carrier lends its
-// record to the fiber it switches to and takes back the one the fiber holds
-// when it switches out, so the carrier keeps a record the fiber made. No
-// guard spans a switch, so the running TCB alone uses the record.
-lend: fn(from: I64, to: I64) {
-    sync_store(wrapping(to + TCB_RECORD), sync_load(wrapping(from + TCB_RECORD)))
-}
-via_jet_rt_int_retire_zero: fn(node: I64) { jet_rt_int_retire_zero(node) }
+    int_hazard_clone(I64{0}, initial, callback, context)
 }

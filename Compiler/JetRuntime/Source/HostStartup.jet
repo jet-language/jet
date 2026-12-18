@@ -8,15 +8,50 @@
 // The native logical cell alone owns environment writes; this index is startup.
 // All storage uses the one IR .Global mechanism, never foreign data imports.
 
-use {
-    alloc
-    journey_tls
-    trap
+// The allocator page exists even in images without a thread registry.
+// Zero: sole process. -pid: the leader is replacing the startup snapshot.
+// +pid: a second thread was admitted, even if it has since exited. A fork
+// child inherits a different pid and can claim the snapshot for itself.
+STARTUP_ADMISSION: I64{4008}
+
+// Called before the first priority-zero publication (fresh page), and for
+// a writing registration or restart (no page). The loader serializes init
+// arrays. Neither GS nor a registered TCB is available at the first call.
+startup_claim: fn(fresh: I64) {
+    pid: os_getpid_i64()
+    if (os_gettid_i64() != pid) { trap_startup_unattached() }
+    if (fresh != I64{0}) {
+        #Raw("only the process leader publishes the fresh allocator page, once, before any scheduled writer") {
+            if (alloc_root != I64{0}) { trap_startup_unattached() }
+            alloc_root = fresh
+        }
+        return
+    }
+    word: wrapping(alloc_root + STARTUP_ADMISSION)
+    prior: sync_load(word)
+    if (prior == pid || prior == -pid || sync_cas(word, prior, -pid) != prior) {
+        trap_startup_unattached()
+    }
+}
+
+// Only paired with startup_claim(0); a fresh page already starts at zero.
+startup_release: fn() {
+    sync_store(wrapping(alloc_root + STARTUP_ADMISSION), I64{0})
 }
 
 ^host_argc: I64{-1}
 
 ^host_argv: I64{0}
+
+^host_envp: I64{0}
+
+// 1 when host_envp is a main's startup stack, whose pointer array and strings
+// live as long as the process; an entryless host only lends its envp.
+^host_envp_lives: I64{0}
+
+^host_env_rows: I64{0}
+
+^host_env_length: I64{0}
 
 // A main's startup environment until it is indexed: once state @0, entry
 // count @8, the copied envp pointers @16 (host_environment_require). 0 when
@@ -34,24 +69,24 @@ use {
 // tell the copy was never made.
 ^host_env_capture_code: I64{0}
 
-#[Export(c), Startup(4, if_linked: [shared3.host_env_rows, shared3.host_env_length, shared3.logical_env_root])]
+#[Export(c), Startup(4, if_linked: [host_env_rows, host_env_length, logical_env_root])]
 priv jet_rt_host_env_init: fn() {
     host_env_capture_code = rt_host_env_capture_address()
 }
 
 rt_host_env_capture_address: fn() -> I64 {
     // Native-approved RuntimeLibrary FunctionAddress intrinsic (arity 1).
-    loop { trap.jet_rt_unreachable(I64{0}, I64{0}) }
+    loop { jet_rt_unreachable(I64{0}, I64{0}) }
 }
 
 // Environment parsing: search '=' AFTER byte zero, permit names starting
 // '=', skip malformed rows.
 host_environment_split: fn(bytes: I64) -> I64 {
     // `bytes` borrows one live NUL-terminated startup string.
-    if (shared3.rt_text_byte(bytes) == I64{0}) { return I64{-1} }
+    if (rt_text_byte(bytes) == I64{0}) { return I64{-1} }
     ^index: I64{1}
     loop {
-        byte: shared3.rt_text_byte(wrapping(bytes + index))
+        byte: rt_text_byte(wrapping(bytes + index))
         if (byte == I64{0}) { return I64{-1} }
         if (byte == I64{61}) { return index }
         index = wrapping(index + I64{1})
@@ -80,7 +115,7 @@ priv jet_rt_host_main_arguments: fn(argc: I64, argv: I64, envp: I64) {
 // no main registered the startup stack. Runtime test: HostRestartTests.jet.
 #[Export(c), Startup]
 priv jet_rt_host_restart: fn(argc: I64, argv: I64, envp: I64) -> I64 {
-    if (host_argc == I64{-1} || shared3.host_envp_lives != I64{1}) { return I64{-1} }
+    if (host_argc == I64{-1} || host_envp_lives != I64{1}) { return I64{-1} }
     host_arguments_register(argc, argv, envp, true, true)
     I64{0}
 }
@@ -93,23 +128,23 @@ priv host_arguments_register: fn(argc: I64, argv: I64, envp: I64, main: Bool, re
     // range; discard unspecified upper register bits before any other use.
     count: argc & I64{4294967295}
     if (host_argc != I64{-1} && !restart) {
-        if !(host_argc == count && host_argv == argv && shared3.host_envp == envp) {
-            shared3.host_arguments_refused()
+        if !(host_argc == count && host_argv == argv && host_envp == envp) {
+            host_arguments_refused()
         }
         return
     }
-    shared3.startup_claim(I64{0})
+    startup_claim(I64{0})
     host_argv = argv
-    shared3.host_envp = envp
-    shared3.host_envp_lives = if main { I64{1} } else { I64{0} }
+    host_envp = envp
+    host_envp_lives = if main { I64{1} } else { I64{0} }
     capture: host_env_capture_code
     if (capture != I64{0}) {
         // The envp array is word aligned: bit 0 tells capture it is a main's.
-        ^_: shared3.coll_call1(capture, if main { envp | I64{1} } else { envp })
+        ^_: coll_call1(capture, if main { envp | I64{1} } else { envp })
     }
     host_argc = count
-    shared3.leaf_fault_init_from_env()
-    shared3.startup_release()
+    leaf_fault_init_from_env()
+    startup_release()
 }
 
 // Creates the logical environment its first use seeds and takes the startup
@@ -121,15 +156,15 @@ priv host_arguments_register: fn(argc: I64, argv: I64, envp: I64, main: Bool, re
 priv jet_rt_host_env_capture: fn(startup: I64) -> I64 {
     // The indirect capture is valid only during the leader's registration,
     // not on the later, lazy indexing path.
-    if (shared3.sync_load(wrapping(shared3.root2 + shared3.STARTUP_ADMISSION)) != -os_gettid_i64()) { shared3.startup_unattached() }
+    if (sync_load(wrapping(alloc_root + STARTUP_ADMISSION)) != -os_gettid_i64()) { trap_startup_unattached() }
     envp: startup & I64{-2}
-    shared3.logical_environment_startup()
+    logical_environment_startup()
     ^raw_count: I64{0}
     // `startup` lends the immutable, null-terminated envp pointer array and its
     // NUL-terminated entries.
     if (envp != I64{0}) {
         loop {
-            entry: shared3.rt_text_word(wrapping(envp + raw_count * I64{8}))
+            entry: rt_text_word(wrapping(envp + raw_count * I64{8}))
             if (entry == I64{0}) { break }
             raw_count = wrapping(raw_count + I64{1})
         }
@@ -138,24 +173,24 @@ priv jet_rt_host_env_capture: fn(startup: I64) -> I64 {
         host_environment_index(envp, raw_count)
         return I64{0}
     }
-    pending: alloc.jet_rt_alloc(wrapping(raw_count + I64{2}) * I64{8}, I64{8})
+    pending: jet_rt_alloc(wrapping(raw_count + I64{2}) * I64{8}, I64{8})
     // `pending` exclusively owns raw_count + 2 words.
-    shared3.rt_text_store(pending, I64{0})
-    shared3.rt_text_store(wrapping(pending + I64{8}), raw_count)
-    shared3.rt_text_bytes_copy(wrapping(pending + I64{16}), envp, raw_count * I64{8})
+    rt_text_store(pending, I64{0})
+    rt_text_store(wrapping(pending + I64{8}), raw_count)
+    rt_text_bytes_copy(wrapping(pending + I64{16}), envp, raw_count * I64{8})
     host_env_pending = pending
     I64{0}
 }
 
 // Whether `entry[0..<split]` names the private launch handoff handle.
 host_is_launch_handoff_name: fn(entry: I64, split: I64) -> Bool {
-    key: shared3.env_name_jet_launch_handoff()
-    key_len: shared3.rt_text_len(key)
+    key: env_name_jet_launch_handoff()
+    key_len: rt_text_len(key)
     if (split != key_len) { return false }
-    key_data: shared3.rt_text_data(key)
+    key_data: rt_text_data(key)
     ^at: I64{0}
     loop at < key_len {
-        if (shared3.rt_text_byte(wrapping(entry + at)) != shared3.rt_text_byte(wrapping(key_data + at))) {
+        if (rt_text_byte(wrapping(entry + at)) != rt_text_byte(wrapping(key_data + at))) {
             return false
         }
         at = wrapping(at + I64{1})
@@ -178,30 +213,30 @@ host_environment_index: fn(envp: I64, raw_count: I64) {
     // `rows` exclusively owns raw_count index records; startup lends every
     // pointed-to NUL string.
     loop index < raw_count {
-        entry: shared3.rt_text_word(wrapping(envp + index * I64{8}))
+        entry: rt_text_word(wrapping(envp + index * I64{8}))
         split: host_environment_split(entry)
         if (split >= I64{0}) {
             if host_is_launch_handoff_name(entry, split) {
                 if (handoff == I64{0}) {
                     handoff = wrapping(entry + split + I64{1})
-                    handoff_len = shared3.byte_length(handoff)
+                    handoff_len = host_startup_byte_length(handoff)
                 }
                 index = wrapping(index + I64{1})
                 skip
             }
-            if (rows == I64{0}) { rows = alloc.jet_rt_alloc(raw_count * I64{24}, I64{8}) }
-            length: shared3.byte_length(entry)
+            if (rows == I64{0}) { rows = jet_rt_alloc(raw_count * I64{24}, I64{8}) }
+            length: host_startup_byte_length(entry)
             total_bytes = total_bytes + length + I64{1}
             row: wrapping(rows + valid * I64{24})
-            shared3.rt_text_store(row, entry)
-            shared3.rt_text_store(wrapping(row + I64{8}), split)
+            rt_text_store(row, entry)
+            rt_text_store(wrapping(row + I64{8}), split)
             // Temporarily retain length while the private index is built.
-            shared3.rt_text_store(wrapping(row + I64{16}), length)
+            rt_text_store(wrapping(row + I64{16}), length)
             valid = wrapping(valid + I64{1})
         }
         index = wrapping(index + I64{1})
     }
-    storage: if (total_bytes == I64{0}) { I64{0} } else { alloc.jet_rt_alloc(total_bytes, I64{1}) }
+    storage: if (total_bytes == I64{0}) { I64{0} } else { jet_rt_alloc(total_bytes, I64{1}) }
     ^cursor: storage
     index = I64{0}
     // `storage` exclusively owns total_bytes; each source row lends its NUL
@@ -209,326 +244,25 @@ host_environment_index: fn(envp: I64, raw_count: I64) {
     // owned block.
     loop index < valid {
         row: wrapping(rows + index * I64{24})
-        length: shared3.rt_text_word(wrapping(row + I64{16}))
+        length: rt_text_word(wrapping(row + I64{16}))
         span: wrapping(length + I64{1})
-        shared3.rt_text_bytes_copy(cursor, shared3.rt_text_word(row), span)
-        shared3.rt_text_store(row, cursor)
-        shared3.rt_text_store(wrapping(row + I64{16}), wrapping(shared3.rt_text_word(wrapping(row + I64{8})) + I64{1}))
+        rt_text_bytes_copy(cursor, rt_text_word(row), span)
+        rt_text_store(row, cursor)
+        rt_text_store(wrapping(row + I64{16}), wrapping(rt_text_word(wrapping(row + I64{8})) + I64{1}))
         cursor = wrapping(cursor + span)
         index = wrapping(index + I64{1})
     }
     ^handoff_copy: I64{0}
     if (handoff != I64{0}) {
-        handoff_copy = alloc.jet_rt_alloc(wrapping(handoff_len + I64{1}), I64{1})
-        shared3.rt_text_bytes_copy(handoff_copy, handoff, wrapping(handoff_len + I64{1}))
+        handoff_copy = jet_rt_alloc(wrapping(handoff_len + I64{1}), I64{1})
+        rt_text_bytes_copy(handoff_copy, handoff, wrapping(handoff_len + I64{1}))
     }
     #Raw("the index is published once: by single-threaded registration, or inside host_environment_require's once before it completes") {
-        shared3.host_env_rows = rows
-        shared3.host_env_length = valid
+        host_env_rows = rows
+        host_env_length = valid
         host_handoff_bytes = handoff_copy
     }
 }
-
-host_environment_row: fn(index: I64) -> I64 {
-    shared3.host_environment_require()
-    if (index < I64{0} || index >= shared3.host_env_length) { shared3.host_environment_index_refused() }
-    wrapping(shared3.host_env_rows + index * I64{24})
-}
-
-// Native [U8] is packed. Empty data is null; capacity is exactly length,
-// and the sole owner releases length bytes at the native list alignment 8.
-startup_bytes: fn(bytes: I64, length: I64) -> I64 {
-    if (length == I64{0}) { return I64{0} }
-    data_value: alloc.jet_rt_alloc(length, I64{8})
-    ^source: bytes
-    ^destination: data_value
-    ^remaining: length
-    // Startup lends `length` bytes; `data` exclusively owns `length`
-    // initialized packed bytes.
-    loop remaining > (I64{0}) {
-        shared3.rt_text_put(destination, shared3.rt_text_byte(source))
-        source = wrapping(source + I64{1})
-        destination = wrapping(destination + I64{1})
-        remaining = wrapping(remaining - I64{1})
-    }
-    data_value
-}
-
-startup_list: fn(bytes: I64, length: I64, output: I64) {
-    data_value: startup_bytes(bytes, length)
-    // `output` lends a 24-byte native [U8] header and receives ownership of
-    // `data`.
-    shared3.rt_text_store(output, length)
-    shared3.rt_text_store(wrapping(output + I64{8}), length)
-    shared3.rt_text_store(wrapping(output + I64{16}), data_value)
-}
-
-#Export(c) jet_rt_env_count: fn() -> I64 {
-    shared3.host_environment_require()
-    shared3.host_env_length
-}
-
-#Export(c) jet_rt_env_entry: fn(index: I64, key_out: I64, value_out: I64) {
-    row: host_environment_row(index)
-    // `row` borrows a complete immutable startup index record.
-    bytes: shared3.rt_text_word(row)
-    key_length: shared3.rt_text_word(wrapping(row + I64{8}))
-    value: wrapping(bytes + shared3.rt_text_word(wrapping(row + I64{16})))
-    startup_list(bytes, key_length, key_out)
-    startup_list(value, shared3.byte_length(value), value_out)
-}
-
-// Private Core primitive adapters use the generated list-out ABI, not a
-// temporary native header. They transfer the same packed buffer allocator/owner.
-#Export(c) jet_sys_startup_env_count_raw: fn() -> I64 { jet_rt_env_count() }
-
-#Export(c) jet_sys_startup_env_name_raw: fn(index: I64, data_out: I64) -> I64 {
-    row: host_environment_row(index)
-    // `row` borrows its immutable record; `data_out` lends one writable
-    // pointer word.
-    length: shared3.rt_text_word(wrapping(row + I64{8}))
-    shared3.rt_text_store(data_out, startup_bytes(shared3.rt_text_word(row), length))
-    length
-}
-
-#Export(c) jet_sys_startup_env_value_raw: fn(index: I64, data_out: I64) -> I64 {
-    row: host_environment_row(index)
-    // `row` borrows its immutable record; `data_out` lends one writable
-    // pointer word.
-    bytes: wrapping(shared3.rt_text_word(row) + shared3.rt_text_word(wrapping(row + I64{16})))
-    length: shared3.byte_length(bytes)
-    shared3.rt_text_store(data_out, startup_bytes(bytes, length))
-    length
-}
-
-#Export(c) jet_rt_arg_count: fn() -> I64 {
-    shared3.host_arguments_require()
-    host_argc
-}
-
-#Export(c) jet_rt_arg_entry: fn(index: I64, output: I64) {
-    shared3.host_arguments_require()
-    if (index < I64{0} || index >= host_argc) { shared3.host_argument_index_refused() }
-    // Startup lends argc initialized argv pointers and their immutable NUL
-    // strings.
-    bytes: shared3.rt_text_word(wrapping(host_argv + index * I64{8}))
-    startup_list(bytes, shared3.byte_length(bytes), output)
-}
-
-// 1 when the program's first word (argv[1]) is the
-// `length` bytes at `data`, the name of a job the entry function runs in
-// place of `run: fn` (JetIR ir_entry_function); 0 otherwise.
-#Export(c) jet_rt_entry_job_selected: fn(data_value: I64, length: I64) -> I64 {
-    shared3.host_arguments_require()
-    if (host_argc < I64{2}) { return I64{0} }
-    bytes: host_argument_bytes(I64{1})
-    if (shared3.byte_length(bytes) != length) { return I64{0} }
-    // argv[1] is an immutable startup string of `length` bytes; `data` lends
-    // the job name's static bytes.
-    ^at: I64{0}
-    loop at < length {
-        if (shared3.rt_text_byte(wrapping(bytes + at)) != shared3.rt_text_byte(wrapping(data_value + at))) {
-            return I64{0}
-        }
-        at = wrapping(at + I64{1})
-    }
-    I64{1}
-}
-
-// E1294: after the job branches of a program whose argv can
-// select a job (JetIR ir_entry_unknown_job), a first word (argv[1]) that is
-// not a flag names no job: end the process with the report `prefix`, the
-// word, then `suffix` (which lists the declared jobs). Without such a word,
-// return and the entry runs.
-#Export(c) jet_rt_entry_job_unknown: fn(prefix: I64, prefix_length: I64, suffix: I64, suffix_length: I64) {
-    shared3.host_arguments_require()
-    if (host_argc < I64{2}) {
-        return
-    }
-    bytes: host_argument_bytes(I64{1})
-    length: shared3.byte_length(bytes)
-    ^first: I64{0}
-    if (length > I64{0}) {
-        // argv[1] is an immutable startup string of `length` bytes.
-        first = shared3.rt_text_byte(bytes)
-    }
-    if (first == I64{45}) {
-        return
-    }
-    text: shared3.rt_text_copy(prefix, prefix_length)
-    shared3.rt_text_append(text, bytes, length)
-    shared3.rt_text_append(text, suffix, suffix_length)
-    journey_tls.jet_rt_entry_error_exit(text)
-}
-
-// jet_std_io_args: every process argument, argv[0] first, through the
-// generated list-out ABI (an exact column of owned String values, 0 when
-// empty). A non-UTF-8 argument panics. A recording logs the count and each
-// argument; a replay answers the recorded ones (RecordReplay.jet).
-#Export(c) jet_std_io_args: fn(output: I64) -> I64 {
-    shared3.host_arguments_require()
-    count: host_argc
-    ^index: I64{0}
-    loop index < count {
-        bytes: host_argument_bytes(index)
-        length: shared3.byte_length(bytes)
-        ^at: I64{0}
-        loop at < length {
-            width: shared3.rt_text_valid_width(wrapping(bytes + at), wrapping(length - at), I64{1})
-            if (width < I64{0}) {
-                message: shared3.rt_static_text("invalid UTF-8 process argument")
-                trap.jet_rt_panic_message(shared3.rt_text_data(message), shared3.rt_text_len(message))
-                shared3.rt_text_store(output, I64{0})
-                return I64{0}
-            }
-            at = wrapping(at + width)
-        }
-        index = wrapping(index + I64{1})
-    }
-    listed: shared3.replay_word(shared3.REPLAY_ARGUMENTS, count)
-    data_value: if (listed <= I64{0}) { I64{0} } else { alloc.jet_rt_alloc(listed * shared3.RT_TEXT_VALUE_BYTES, I64{8}) }
-    index = I64{0}
-    loop index < listed {
-        given: if (index < count) { shared3.rt_text_copy(host_argument_bytes(index), shared3.byte_length(host_argument_bytes(index))) } else { I64{0} }
-        shared3.rt_text_settle(wrapping(data_value + index * shared3.RT_TEXT_VALUE_BYTES), shared3.replay_text(shared3.REPLAY_ARGUMENT, given))
-        index = wrapping(index + I64{1})
-    }
-    shared3.rt_text_store(output, data_value)
-    if (listed < I64{0}) { I64{0} } else { listed }
-}
-
-host_argument_bytes: fn(index: I64) -> I64 {
-    // Startup lends argc initialized argv pointers and their immutable NUL
-    // strings.
-    shared3.rt_text_word(wrapping(host_argv + index * I64{8}))
-}
-
-host_environment_value_bytes: fn(key_data: I64, key_length: I64) -> I64 {
-    shared3.host_environment_require()
-    ^index: I64{0}
-    // The startup index and key bytes are immutable borrowed data.
-    loop index < shared3.host_env_length {
-        row: wrapping(shared3.host_env_rows + index * I64{24})
-        if (shared3.rt_text_word(wrapping(row + I64{8})) == key_length) {
-            bytes: shared3.rt_text_word(row)
-            ^matched: true
-            ^at: I64{0}
-            loop at < key_length {
-                if (shared3.rt_text_byte(wrapping(bytes + at)) != shared3.rt_text_byte(wrapping(key_data + at))) {
-                    matched = false
-                    break
-                }
-                at = wrapping(at + I64{1})
-            }
-            if matched { return wrapping(bytes + shared3.rt_text_word(wrapping(row + I64{16}))) }
-        }
-        index = wrapping(index + I64{1})
-    }
-    I64{0}
-}
-
-// The raw value bytes of the first row named `key` in the null-terminated
-// envp pointer array `envp`, or 0. A row's name ends at its first `=` after
-// byte zero (host_environment_split), so a key with `=` after byte zero names
-// no row. A row is compared only when its first byte matches, and the compare
-// stops at the row's NUL, so it never reads past a row.
-host_envp_value: fn(envp: I64, key_data: I64, key_length: I64) -> I64 {
-    if (envp == I64{0} || key_length == I64{0}) { return I64{0} }
-    ^at: I64{1}
-    loop at < key_length {
-        if (shared3.rt_text_byte(wrapping(key_data + at)) == I64{61}) { return I64{0} }
-        at = wrapping(at + I64{1})
-    }
-    first: shared3.rt_text_byte(key_data)
-    ^cursor: envp
-    // `envp` is a live null-terminated pointer array of NUL-terminated rows.
-    loop {
-        entry: shared3.rt_text_word(cursor)
-        if (entry == I64{0}) { return I64{0} }
-        if (shared3.rt_text_byte(entry) == first) {
-            at = I64{1}
-            loop at < key_length && shared3.rt_text_byte(wrapping(entry + at)) == shared3.rt_text_byte(wrapping(key_data + at)) {
-                at = wrapping(at + I64{1})
-            }
-            if (at == key_length && shared3.rt_text_byte(wrapping(entry + key_length)) == I64{61}) {
-                return wrapping(entry + key_length + I64{1})
-            }
-        }
-        cursor = wrapping(cursor + I64{8})
-    }
-}
-
-// The raw NUL-terminated bytes of the private JET_LAUNCH_HANDOFF handle:
-// straight from a main's live envp (zero allocation, zero env-index touch), or
-// from the entryless host's owned capture.
-host_handoff_raw: fn() -> I64 {
-    if (shared3.host_envp_lives != I64{0}) {
-        key: shared3.env_name_jet_launch_handoff()
-        return host_envp_value(shared3.host_envp, shared3.rt_text_data(key), shared3.rt_text_len(key))
-    }
-    shared3.host_environment_require()
-    host_handoff_bytes
-}
-
-// Whether the `length` bytes at `value` are valid UTF-8.
-host_handoff_slice_valid: fn(value: I64, length: I64) -> Bool {
-    ^at: I64{0}
-    loop at < length {
-        width: shared3.rt_text_valid_width(wrapping(value + at), wrapping(length - at), I64{1})
-        if (width < I64{0}) { return false }
-        at = wrapping(at + width)
-    }
-    true
-}
-
-// Runtime-private owned startup value for source capability and launch-handoff inputs.
-#Export(c) jet_rt_env_get: fn(key: I64) -> I64 {
-    found: shared3.rt_handoff_get(key)
-    if (found != I64{0}) { return found }
-    shared3.rt_env_get(key)
-}
-
-shared3: module {
-// The allocator page exists even in images without a thread registry.
-// Zero: sole process. -pid: the leader is replacing the startup snapshot.
-// +pid: a second thread was admitted, even if it has since exited. A fork
-// child inherits a different pid and can claim the snapshot for itself.
-STARTUP_ADMISSION: I64{4008}
-
-// Called before the first priority-zero publication (fresh page), and for
-// a writing registration or restart (no page). The loader serializes init
-// arrays. Neither GS nor a registered TCB is available at the first call.
-startup_claim: fn(fresh: I64) {
-    pid: os_getpid_i64()
-    if (os_gettid_i64() != pid) { startup_unattached() }
-    if (fresh != I64{0}) {
-        #Raw("only the process leader publishes the fresh allocator page, once, before any scheduled writer") {
-            if (root2 != I64{0}) { startup_unattached() }
-            root2 = fresh
-        }
-        return
-    }
-    word: wrapping(root2 + STARTUP_ADMISSION)
-    prior: sync_load(word)
-    if (prior == pid || prior == -pid || sync_cas(word, prior, -pid) != prior) {
-        startup_unattached()
-    }
-}
-
-// Only paired with startup_claim(0); a fresh page already starts at zero.
-startup_release: fn() {
-    sync_store(wrapping(root2 + STARTUP_ADMISSION), I64{0})
-}
-
-^host_envp: I64{0}
-
-// 1 when host_envp is a main's startup stack, whose pointer array and strings
-// live as long as the process; an entryless host only lends its envp.
-^host_envp_lives: I64{0}
-
-^host_env_rows: I64{0}
-
-^host_env_length: I64{0}
 
 host_arguments_require: fn() {
     if (host_argc == I64{-1}) { host_arguments_refused() }
@@ -542,17 +276,191 @@ host_environment_require: fn() {
     if (pending == I64{0} || sync_load(pending) == I64{2}) {
         return
     }
-    if once_enter(pending) {
+    if sync_once_enter(pending) {
         host_environment_index(wrapping(pending + I64{16}), rt_text_word(wrapping(pending + I64{8})))
-        once_complete(pending)
+        sync_once_complete(pending)
     }
 }
 
-byte_length: fn(bytes: I64) -> I64 {
+host_environment_row: fn(index: I64) -> I64 {
+    host_environment_require()
+    if (index < I64{0} || index >= host_env_length) { host_environment_index_refused() }
+    wrapping(host_env_rows + index * I64{24})
+}
+
+host_startup_byte_length: fn(bytes: I64) -> I64 {
     ^count: I64{0}
     // `bytes` lends one live NUL-terminated startup string.
     loop rt_text_byte(wrapping(bytes + count)) != (I64{0}) { count = wrapping(count + I64{1}) }
     count
+}
+
+// Native [U8] is packed. Empty data is null; capacity is exactly length,
+// and the sole owner releases length bytes at the native list alignment 8.
+host_startup_bytes: fn(bytes: I64, length: I64) -> I64 {
+    if (length == I64{0}) { return I64{0} }
+    data_value: jet_rt_alloc(length, I64{8})
+    ^source: bytes
+    ^destination: data_value
+    ^remaining: length
+    // Startup lends `length` bytes; `data` exclusively owns `length`
+    // initialized packed bytes.
+    loop remaining > (I64{0}) {
+        rt_text_put(destination, rt_text_byte(source))
+        source = wrapping(source + I64{1})
+        destination = wrapping(destination + I64{1})
+        remaining = wrapping(remaining - I64{1})
+    }
+    data_value
+}
+
+host_startup_list: fn(bytes: I64, length: I64, output: I64) {
+    data_value: host_startup_bytes(bytes, length)
+    // `output` lends a 24-byte native [U8] header and receives ownership of
+    // `data`.
+    rt_text_store(output, length)
+    rt_text_store(wrapping(output + I64{8}), length)
+    rt_text_store(wrapping(output + I64{16}), data_value)
+}
+
+#Export(c) jet_rt_env_count: fn() -> I64 {
+    host_environment_require()
+    host_env_length
+}
+
+#Export(c) jet_rt_env_entry: fn(index: I64, key_out: I64, value_out: I64) {
+    row: host_environment_row(index)
+    // `row` borrows a complete immutable startup index record.
+    bytes: rt_text_word(row)
+    key_length: rt_text_word(wrapping(row + I64{8}))
+    value: wrapping(bytes + rt_text_word(wrapping(row + I64{16})))
+    host_startup_list(bytes, key_length, key_out)
+    host_startup_list(value, host_startup_byte_length(value), value_out)
+}
+
+// Private Core primitive adapters use the generated list-out ABI, not a
+// temporary native header. They transfer the same packed buffer allocator/owner.
+#Export(c) jet_sys_startup_env_count_raw: fn() -> I64 { jet_rt_env_count() }
+
+#Export(c) jet_sys_startup_env_name_raw: fn(index: I64, data_out: I64) -> I64 {
+    row: host_environment_row(index)
+    // `row` borrows its immutable record; `data_out` lends one writable
+    // pointer word.
+    length: rt_text_word(wrapping(row + I64{8}))
+    rt_text_store(data_out, host_startup_bytes(rt_text_word(row), length))
+    length
+}
+
+#Export(c) jet_sys_startup_env_value_raw: fn(index: I64, data_out: I64) -> I64 {
+    row: host_environment_row(index)
+    // `row` borrows its immutable record; `data_out` lends one writable
+    // pointer word.
+    bytes: wrapping(rt_text_word(row) + rt_text_word(wrapping(row + I64{16})))
+    length: host_startup_byte_length(bytes)
+    rt_text_store(data_out, host_startup_bytes(bytes, length))
+    length
+}
+
+#Export(c) jet_rt_arg_count: fn() -> I64 {
+    host_arguments_require()
+    host_argc
+}
+
+#Export(c) jet_rt_arg_entry: fn(index: I64, output: I64) {
+    host_arguments_require()
+    if (index < I64{0} || index >= host_argc) { host_argument_index_refused() }
+    // Startup lends argc initialized argv pointers and their immutable NUL
+    // strings.
+    bytes: rt_text_word(wrapping(host_argv + index * I64{8}))
+    host_startup_list(bytes, host_startup_byte_length(bytes), output)
+}
+
+// 1 when the program's first word (argv[1]) is the
+// `length` bytes at `data`, the name of a job the entry function runs in
+// place of `run: fn` (JetIR ir_entry_function); 0 otherwise.
+#Export(c) jet_rt_entry_job_selected: fn(data_value: I64, length: I64) -> I64 {
+    host_arguments_require()
+    if (host_argc < I64{2}) { return I64{0} }
+    bytes: host_argument_bytes(I64{1})
+    if (host_startup_byte_length(bytes) != length) { return I64{0} }
+    // argv[1] is an immutable startup string of `length` bytes; `data` lends
+    // the job name's static bytes.
+    ^at: I64{0}
+    loop at < length {
+        if (rt_text_byte(wrapping(bytes + at)) != rt_text_byte(wrapping(data_value + at))) {
+            return I64{0}
+        }
+        at = wrapping(at + I64{1})
+    }
+    I64{1}
+}
+
+// E1294: after the job branches of a program whose argv can
+// select a job (JetIR ir_entry_unknown_job), a first word (argv[1]) that is
+// not a flag names no job: end the process with the report `prefix`, the
+// word, then `suffix` (which lists the declared jobs). Without such a word,
+// return and the entry runs.
+#Export(c) jet_rt_entry_job_unknown: fn(prefix: I64, prefix_length: I64, suffix: I64, suffix_length: I64) {
+    host_arguments_require()
+    if (host_argc < I64{2}) {
+        return
+    }
+    bytes: host_argument_bytes(I64{1})
+    length: host_startup_byte_length(bytes)
+    ^first: I64{0}
+    if (length > I64{0}) {
+        // argv[1] is an immutable startup string of `length` bytes.
+        first = rt_text_byte(bytes)
+    }
+    if (first == I64{45}) {
+        return
+    }
+    text: rt_text_copy(prefix, prefix_length)
+    rt_text_append(text, bytes, length)
+    rt_text_append(text, suffix, suffix_length)
+    jet_rt_entry_error_exit(text)
+}
+
+// jet_std_io_args: every process argument, argv[0] first, through the
+// generated list-out ABI (an exact column of owned String values, 0 when
+// empty). A non-UTF-8 argument panics. A recording logs the count and each
+// argument; a replay answers the recorded ones (RecordReplay.jet).
+#Export(c) jet_std_io_args: fn(output: I64) -> I64 {
+    host_arguments_require()
+    count: host_argc
+    ^index: I64{0}
+    loop index < count {
+        bytes: host_argument_bytes(index)
+        length: host_startup_byte_length(bytes)
+        ^at: I64{0}
+        loop at < length {
+            width: rt_text_valid_width(wrapping(bytes + at), wrapping(length - at), I64{1})
+            if (width < I64{0}) {
+                message: rt_static_text("invalid UTF-8 process argument")
+                jet_rt_panic_message(rt_text_data(message), rt_text_len(message))
+                rt_text_store(output, I64{0})
+                return I64{0}
+            }
+            at = wrapping(at + width)
+        }
+        index = wrapping(index + I64{1})
+    }
+    listed: replay_word(REPLAY_ARGUMENTS, count)
+    data_value: if (listed <= I64{0}) { I64{0} } else { jet_rt_alloc(listed * RT_TEXT_VALUE_BYTES, I64{8}) }
+    index = I64{0}
+    loop index < listed {
+        given: if (index < count) { rt_text_copy(host_argument_bytes(index), host_startup_byte_length(host_argument_bytes(index))) } else { I64{0} }
+        rt_text_settle(wrapping(data_value + index * RT_TEXT_VALUE_BYTES), replay_text(REPLAY_ARGUMENT, given))
+        index = wrapping(index + I64{1})
+    }
+    rt_text_store(output, data_value)
+    if (listed < I64{0}) { I64{0} } else { listed }
+}
+
+host_argument_bytes: fn(index: I64) -> I64 {
+    // Startup lends argc initialized argv pointers and their immutable NUL
+    // strings.
+    rt_text_word(wrapping(host_argv + index * I64{8}))
 }
 
 // Read-only runtime configuration exception: scheduler/deadline bootstrap
@@ -565,16 +473,40 @@ host_environment_value: fn(key: I64) -> I64 {
     host_environment_value_bytes(key_data, key_length)
 }
 
+host_environment_value_bytes: fn(key_data: I64, key_length: I64) -> I64 {
+    host_environment_require()
+    ^index: I64{0}
+    // The startup index and key bytes are immutable borrowed data.
+    loop index < host_env_length {
+        row: wrapping(host_env_rows + index * I64{24})
+        if (rt_text_word(wrapping(row + I64{8})) == key_length) {
+            bytes: rt_text_word(row)
+            ^matched: true
+            ^at: I64{0}
+            loop at < key_length {
+                if (rt_text_byte(wrapping(bytes + at)) != rt_text_byte(wrapping(key_data + at))) {
+                    matched = false
+                    break
+                }
+                at = wrapping(at + I64{1})
+            }
+            if matched { return wrapping(bytes + rt_text_word(wrapping(row + I64{16}))) }
+        }
+        index = wrapping(index + I64{1})
+    }
+    I64{0}
+}
+
 // The startup value of `key` read straight from a main's live envp: the first
 // matching row (the index's rule), invalid UTF-8 as absent, and 0 for an
 // entryless host. No index and no allocation, so a root stop that reads it
 // (ProductionReceipt.jet) links neither the environment capture nor the
 // allocator.
-environment_value: fn(key: I64) -> I64 {
+host_startup_environment_value: fn(key: I64) -> I64 {
     if (host_envp_lives == I64{0}) { return I64{0} }
     value: host_envp_value(host_envp, rt_text_data(key), rt_text_len(key))
     if (value == I64{0}) { return I64{0} }
-    length: byte_length(value)
+    length: host_startup_byte_length(value)
     ^at: I64{0}
     loop at < length {
         width: rt_text_valid_width(wrapping(value + at), wrapping(length - at), I64{1})
@@ -584,11 +516,42 @@ environment_value: fn(key: I64) -> I64 {
     value
 }
 
+// The raw value bytes of the first row named `key` in the null-terminated
+// envp pointer array `envp`, or 0. A row's name ends at its first `=` after
+// byte zero (host_environment_split), so a key with `=` after byte zero names
+// no row. A row is compared only when its first byte matches, and the compare
+// stops at the row's NUL, so it never reads past a row.
+host_envp_value: fn(envp: I64, key_data: I64, key_length: I64) -> I64 {
+    if (envp == I64{0} || key_length == I64{0}) { return I64{0} }
+    ^at: I64{1}
+    loop at < key_length {
+        if (rt_text_byte(wrapping(key_data + at)) == I64{61}) { return I64{0} }
+        at = wrapping(at + I64{1})
+    }
+    first: rt_text_byte(key_data)
+    ^cursor: envp
+    // `envp` is a live null-terminated pointer array of NUL-terminated rows.
+    loop {
+        entry: rt_text_word(cursor)
+        if (entry == I64{0}) { return I64{0} }
+        if (rt_text_byte(entry) == first) {
+            at = I64{1}
+            loop at < key_length && rt_text_byte(wrapping(entry + at)) == rt_text_byte(wrapping(key_data + at)) {
+                at = wrapping(at + I64{1})
+            }
+            if (at == key_length && rt_text_byte(wrapping(entry + key_length)) == I64{61}) {
+                return wrapping(entry + key_length + I64{1})
+            }
+        }
+        cursor = wrapping(cursor + I64{8})
+    }
+}
+
 // std.env.var parity for internal runtime flags: invalid UTF-8 is absent.
 rt_env_get: fn(key: I64) -> I64 {
     value: host_environment_value(key)
     if (value == I64{0}) { return I64{0} }
-    length: byte_length(value)
+    length: host_startup_byte_length(value)
     ^at: I64{0}
     loop at < length {
         width: rt_text_valid_width(wrapping(value + at), wrapping(length - at), I64{1})
@@ -601,7 +564,19 @@ rt_env_get: fn(key: I64) -> I64 {
 // std.env.var_os(...).to_string_lossy parity for private time-zone lookup.
 rt_env_get_lossy: fn(key: I64) -> I64 {
     value: host_environment_value(key)
-    if (value == I64{0}) { I64{0} } else { rt_text_lossy(value, byte_length(value)) }
+    if (value == I64{0}) { I64{0} } else { rt_text_lossy(value, host_startup_byte_length(value)) }
+}
+
+// The raw NUL-terminated bytes of the private JET_LAUNCH_HANDOFF handle:
+// straight from a main's live envp (zero allocation, zero env-index touch), or
+// from the entryless host's owned capture.
+host_handoff_raw: fn() -> I64 {
+    if (host_envp_lives != I64{0}) {
+        key: env_name_jet_launch_handoff()
+        return host_envp_value(host_envp, rt_text_data(key), rt_text_len(key))
+    }
+    host_environment_require()
+    host_handoff_bytes
 }
 
 // Byte length of a handoff value ending at ASCII RS (byte 30) or NUL (byte 0).
@@ -645,10 +620,21 @@ host_handoff_find_bytes: fn(key_data: I64, key_length: I64) -> I64 {
     }
 }
 
+// Whether the `length` bytes at `value` are valid UTF-8.
+host_handoff_slice_valid: fn(value: I64, length: I64) -> Bool {
+    ^at: I64{0}
+    loop at < length {
+        width: rt_text_valid_width(wrapping(value + at), wrapping(length - at), I64{1})
+        if (width < I64{0}) { return false }
+        at = wrapping(at + width)
+    }
+    true
+}
+
 // Zero-allocation startup handoff lookup from a main's live envp (for root
 // stop receipt rendering in ProductionReceipt.jet): returns borrowed value
 // bytes ending at RS or NUL, or 0 when absent or invalid UTF-8.
-handoff_value: fn(key: I64) -> I64 {
+host_startup_handoff_value: fn(key: I64) -> I64 {
     if (host_envp_lives == I64{0}) { return I64{0} }
     value: host_handoff_find_bytes(rt_text_data(key), rt_text_len(key))
     if (value == I64{0}) { return I64{0} }
@@ -665,4 +651,10 @@ rt_handoff_get: fn(key: I64) -> I64 {
     if !host_handoff_slice_valid(value, length) { return I64{0} }
     rt_text_copy(value, length)
 }
+
+// Runtime-private owned startup value for source capability and launch-handoff inputs.
+#Export(c) jet_rt_env_get: fn(key: I64) -> I64 {
+    found: rt_handoff_get(key)
+    if (found != I64{0}) { return found }
+    rt_env_get(key)
 }

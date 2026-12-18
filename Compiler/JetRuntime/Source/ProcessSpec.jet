@@ -1,534 +1,3 @@
-use {
-    alloc
-    host_files
-    scheduler
-    text_debug
-    text_mod: text
-    ui_carriers_basic
-}
-
-// ONE private public ProcessSpec value carrier.
-SPEC_BYTES: I64{272}
-
-PROCESS_MEMORY_SCOPE_SET: I64{1}
-
-CWD_TEXT: I64{192}
-
-POLICY_TEXT: I64{216}
-
-DEFAULT_OUTPUT_LIMIT: I64{67108864}
-
-process_optional_raw_clone: fn(value: I64) -> I64 {
-    if (value == I64{0}) { I64{0} } else { shared3.encoding_enum_clone(value) }
-}
-
-// Sets optional text `field` of `result`, a bitwise copy of `value`, to a
-// clone of value's held at `slot`, or leaves the copied 0.
-process_optional_text_clone_into: fn(result: I64, value: I64, field: I64, slot: I64) {
-    text: shared3.encoding_word(wrapping(value + field))
-    if (text == I64{0}) { return }
-    text_mod.jet_rt_string_clone_into(wrapping(result + slot), text)
-    shared3.encoding_store(wrapping(result + field), wrapping(result + slot))
-}
-
-process_optional_text_eq: fn(a: I64, b: I64) -> Bool {
-    if (a == I64{0} || b == I64{0}) { return a == b }
-    text_mod.jet_rt_string_eq(a, b)
-}
-
-process_optional_raw_eq: fn(a: I64, b: I64) -> Bool {
-    if (a == I64{0} || b == I64{0}) { return a == b }
-    shared3.encoding_enum_eq(a, b)
-}
-
-// An owned List24 of plain words (`.cpu_affinity`'s CPUs), or 0 when unset.
-process_word_list_clone: fn(value: I64) -> I64 {
-    if (value == I64{0}) { return I64{0} }
-    length: shared3.encoding_word(wrapping(value + shared3.DATA_SEQUENCE_LENGTH))
-    result: shared3.data_sequence_new(length, shared3.ELEMENT_BYTES)
-    shared3.coll_copy(shared3.encoding_word(wrapping(value + shared3.DATA_SEQUENCE_DATA)), shared3.encoding_word(wrapping(result + shared3.DATA_SEQUENCE_DATA)), length * shared3.ELEMENT_BYTES)
-    shared3.encoding_store(wrapping(result + shared3.DATA_SEQUENCE_LENGTH), length)
-    result
-}
-
-process_word_list_drop: fn(value: I64) {
-    if (value == I64{0}) {
-        return
-    }
-    capacity: shared3.encoding_word(wrapping(value + shared3.DATA_SEQUENCE_CAPACITY))
-    if (capacity != I64{0}) {
-        alloc.jet_rt_free(shared3.encoding_word(wrapping(value + shared3.DATA_SEQUENCE_DATA)), capacity * shared3.ELEMENT_BYTES, I64{8})
-    }
-    alloc.jet_rt_free(value, shared3.DATA_SEQUENCE_BYTES, I64{8})
-}
-
-process_word_list_eq: fn(a: I64, b: I64) -> Bool {
-    if (a == I64{0} || b == I64{0}) { return a == b }
-    length: shared3.encoding_word(wrapping(a + shared3.DATA_SEQUENCE_LENGTH))
-    if length != shared3.encoding_word(wrapping(b + shared3.DATA_SEQUENCE_LENGTH)) { return false }
-    left: shared3.encoding_word(wrapping(a + shared3.DATA_SEQUENCE_DATA))
-    right: shared3.encoding_word(wrapping(b + shared3.DATA_SEQUENCE_DATA))
-    ^at: I64{0}
-    loop at < length * shared3.ELEMENT_BYTES {
-        if shared3.encoding_word(wrapping(left + at)) != shared3.encoding_word(wrapping(right + at)) { return false }
-        at += shared3.ELEMENT_BYTES
-    }
-    true
-}
-
-#Export(c) jet_rt_handle_clone_process_spec: fn(value: I64) -> I64 {
-    shared3.spec_clone(value, true)
-}
-
-#Export(c) jet_rt_handle_drop_process_spec: fn(value: I64) {
-    if (value == I64{0}) {
-        return
-    }
-    shared3.process_text_list_drop(shared3.encoding_word(wrapping(value + shared3.CMD)), false)
-    text_mod.jet_rt_string_drop(shared3.encoding_word(wrapping(value + shared3.CWD)))
-    shared3.process_text_list_drop(shared3.encoding_word(wrapping(value + shared3.ENV_SET)), true)
-    shared3.process_text_list_drop(shared3.encoding_word(wrapping(value + shared3.ENV_REMOVE)), false)
-    shared3.encoding_enum_drop(shared3.encoding_word(wrapping(value + shared3.STDIN)))
-    ^field: shared3.TIMEOUT
-    loop field <= shared3.OPEN_FILE_LIMIT {
-        shared3.encoding_enum_drop(shared3.encoding_word(wrapping(value + field)))
-        field += shared3.ELEMENT_BYTES
-    }
-    ui_carriers_basic.jet_rt_handle_drop_terminal_policy(shared3.encoding_word(wrapping(value + shared3.TERMINAL)))
-    text_mod.jet_rt_string_drop(shared3.encoding_word(wrapping(value + shared3.POLICY_WIRE)))
-    process_word_list_drop(shared3.encoding_word(wrapping(value + shared3.CPU_AFFINITY)))
-    binds: shared3.encoding_word(wrapping(value + shared3.BINDS))
-    if (binds != I64{0}) { shared3.process_text_list_drop(binds, true) }
-    directories: shared3.encoding_word(wrapping(value + shared3.DIRECTORIES))
-    if directories != (I64{0}) {
-        ^index: I64{0}
-        loop index < shared3.encoding_word(directories) {
-            host_files.jet_fd_drop_raw(shared3.encoding_word(wrapping(shared3.encoding_word(wrapping(directories + I64{16})) + index * I64{24})))
-            index += I64{1}
-        }
-        shared3.spawn_list_free(directories, I64{24})
-    }
-    alloc.jet_rt_free(value, SPEC_BYTES, I64{8})
-}
-
-#Export(c) jet_rt_handle_eq_process_spec: fn(a: I64, b: I64) -> Bool {
-    if !shared3.process_text_list_eq(shared3.encoding_word(wrapping(a + shared3.CMD)), shared3.encoding_word(wrapping(b + shared3.CMD)), false) {
-        return false
-    }
-    if !process_optional_text_eq(shared3.encoding_word(wrapping(a + shared3.CWD)), shared3.encoding_word(wrapping(b + shared3.CWD))) {
-        return false
-    }
-    if (shared3.encoding_word(wrapping(a + shared3.ENV_CLEAR)) & I64{255}) != (shared3.encoding_word(wrapping(b + shared3.ENV_CLEAR)) & I64{255}) {
-        return false
-    }
-    if !shared3.process_text_list_eq(shared3.encoding_word(wrapping(a + shared3.ENV_SET)), shared3.encoding_word(wrapping(b + shared3.ENV_SET)), true) {
-        return false
-    }
-    if !shared3.process_text_list_eq(shared3.encoding_word(wrapping(a + shared3.ENV_REMOVE)), shared3.encoding_word(wrapping(b + shared3.ENV_REMOVE)), false) {
-        return false
-    }
-    if !process_optional_raw_eq(shared3.encoding_word(wrapping(a + shared3.STDIN)), shared3.encoding_word(wrapping(b + shared3.STDIN))) {
-        return false
-    }
-    if shared3.encoding_word(wrapping(a + shared3.STDOUT)) != shared3.encoding_word(wrapping(b + shared3.STDOUT)) {
-        return false
-    }
-    if shared3.encoding_word(wrapping(a + shared3.STDERR)) != shared3.encoding_word(wrapping(b + shared3.STDERR)) {
-        return false
-    }
-    ^field: shared3.TIMEOUT
-    loop field <= shared3.OPEN_FILE_LIMIT {
-        if !process_optional_raw_eq(shared3.encoding_word(wrapping(a + field)), shared3.encoding_word(wrapping(b + field))) {
-            return false
-        }
-        field += shared3.ELEMENT_BYTES
-    }
-    if (shared3.encoding_word(wrapping(a + shared3.DETACHED)) & I64{255}) != (shared3.encoding_word(wrapping(b + shared3.DETACHED)) & I64{255}) {
-        return false
-    }
-    if shared3.encoding_word(wrapping(a + shared3.PARENT_DEATH)) != shared3.encoding_word(wrapping(b + shared3.PARENT_DEATH)) {
-        return false
-    }
-    if !process_word_list_eq(shared3.encoding_word(wrapping(a + shared3.CPU_AFFINITY)), shared3.encoding_word(wrapping(b + shared3.CPU_AFFINITY))) {
-        return false
-    }
-    if shared3.encoding_word(wrapping(a + shared3.IO_PRIORITY)) != shared3.encoding_word(wrapping(b + shared3.IO_PRIORITY)) {
-        return false
-    }
-    if shared3.encoding_word(wrapping(a + shared3.IO_PRIORITY_LEVEL)) != shared3.encoding_word(wrapping(b + shared3.IO_PRIORITY_LEVEL)) {
-        return false
-    }
-    if shared3.encoding_word(wrapping(a + shared3.MEMORY_SCOPE)) != shared3.encoding_word(wrapping(b + shared3.MEMORY_SCOPE)) {
-        return false
-    }
-    if shared3.encoding_word(wrapping(a + shared3.MEMORY_SCOPE_BYTES)) != shared3.encoding_word(wrapping(b + shared3.MEMORY_SCOPE_BYTES)) {
-        return false
-    }
-    if shared3.encoding_word(wrapping(a + shared3.MEMORY_SCOPE_HIGH)) != shared3.encoding_word(wrapping(b + shared3.MEMORY_SCOPE_HIGH)) {
-        return false
-    }
-    if shared3.encoding_word(wrapping(a + shared3.MEMORY_SCOPE_SWAP)) != shared3.encoding_word(wrapping(b + shared3.MEMORY_SCOPE_SWAP)) {
-        return false
-    }
-    if shared3.encoding_word(wrapping(a + shared3.ISOLATE)) != shared3.encoding_word(wrapping(b + shared3.ISOLATE)) {
-        return false
-    }
-    left_binds: shared3.encoding_word(wrapping(a + shared3.BINDS))
-    right_binds: shared3.encoding_word(wrapping(b + shared3.BINDS))
-    if (left_binds == I64{0} || right_binds == I64{0}) {
-        if left_binds != right_binds { return false }
-    } else if !shared3.process_text_list_eq(left_binds, right_binds, true) { return false }
-    if shared3.encoding_word(wrapping(a + shared3.KEEP_REFUSAL)) != shared3.encoding_word(wrapping(b + shared3.KEEP_REFUSAL)) {
-        return false
-    }
-    left: shared3.encoding_word(wrapping(a + shared3.TERMINAL))
-    right: shared3.encoding_word(wrapping(b + shared3.TERMINAL))
-    if (left == I64{0} || right == I64{0}) {
-        if left != right { return false }
-    } else if !ui_carriers_basic.jet_rt_handle_eq_terminal_policy(left, right) { return false }
-    if !process_optional_text_eq(shared3.encoding_word(wrapping(a + shared3.POLICY_WIRE)), shared3.encoding_word(wrapping(b + shared3.POLICY_WIRE))) {
-        return false
-    }
-    left_directories: shared3.encoding_word(wrapping(a + shared3.DIRECTORIES))
-    right_directories: shared3.encoding_word(wrapping(b + shared3.DIRECTORIES))
-    left_count: if left_directories == (I64{0}) {
-        I64{0}
-    } else {
-        shared3.encoding_word(left_directories)
-    }
-    right_count: if right_directories == (I64{0}) {
-        I64{0}
-    } else {
-        shared3.encoding_word(right_directories)
-    }
-    if left_count != right_count { return false }
-    if left_count == (I64{0}) { return true }
-    left_data: shared3.encoding_word(wrapping(left_directories + I64{16}))
-    right_data: shared3.encoding_word(wrapping(right_directories + I64{16}))
-    ^offset: I64{0}
-    loop offset < left_count * (I64{24}) {
-        if shared3.encoding_word(wrapping(left_data + offset)) != shared3.encoding_word(wrapping(right_data + offset)) {
-            return false
-        }
-        offset += I64{8}
-    }
-    true
-}
-
-#Export(c) jet_rt_handle_field_process_spec_env_clear: fn(value: I64) -> I64 {
-    value + shared3.ENV_CLEAR
-}
-
-#Export(c) jet_rt_handle_field_process_spec_detached: fn(value: I64) -> I64 {
-    value + shared3.DETACHED
-}
-
-#Export(c) jet_rt_handle_show_process_spec_into: fn(out: I64, value: I64) {
-    result: text_mod.jet_rt_string_builder_new()
-    shared3.rt_text_push_word(result, I64{6013276806766883408}, I64{8})  // ProcessS
-    shared3.rt_text_push_word(result, I64{391519626608}, I64{5})  // pec([
-    cmd: shared3.encoding_word(wrapping(value + shared3.CMD))
-    length: shared3.encoding_word(wrapping(cmd + shared3.DATA_SEQUENCE_LENGTH))
-    ^at: I64{0}
-    loop at < length {
-        if (at != I64{0}) { shared3.rt_text_push_word(result, I64{8236}, I64{2}) }
-        text_debug.rt_text_push_rust_debug_str(result, shared3.process_text_at(cmd, at))
-        at += I64{1}
-    }
-    shared3.rt_text_push_word(result, I64{10589}, I64{2})  // ])
-    text_mod.jet_rt_string_builder_finish_into(out, result)
-}
-
-// The command's column holds String values, as list_in passes them.
-#Export(c) jet_std_process_cmd: fn(data_value: I64, length: I64) -> I64 {
-    // list_in treats null data or nonpositive length as empty.
-    count: if (length <= I64{0} || data_value == I64{0}) { I64{0} } else { length }
-    cmd: shared3.process_text_list_new(count)
-    ^at: I64{0}
-    loop at < count {
-        shared3.process_text_list_push(cmd, wrapping(data_value + at * shared3.RT_TEXT_VALUE_BYTES))
-        at += I64{1}
-    }
-    shared3.jet_std_process_cmd_owned(cmd)
-}
-
-// Each builder consumes the spec it is given (the route's receiver is moved,
-// RouteHandle `process.spec.*`) and returns it changed in place, so the rows
-// it owns, held directories included, have exactly one owner.
-#Export(c) jet_process_spec_arg: fn(value: I64, extra: I64) -> I64 {
-    result: value
-    shared3.process_text_list_push(shared3.encoding_word(wrapping(result + shared3.CMD)), extra)
-    result
-}
-
-// The arguments' column holds String values, as does the spec's command.
-#Export(c) jet_process_spec_args_extend: fn(value: I64, data_value: I64, length: I64) -> I64 {
-    result: value
-    if (data_value == I64{0}) { return result }
-    cmd: shared3.encoding_word(wrapping(result + shared3.CMD))
-    ^at: I64{0}
-    loop at < length {
-        shared3.process_text_list_push(cmd, wrapping(data_value + at * shared3.RT_TEXT_VALUE_BYTES))
-        at += I64{1}
-    }
-    result
-}
-
-#Export(c) jet_process_spec_cwd: fn(value: I64, cwd: I64) -> I64 {
-    result: value
-    text_mod.jet_rt_string_drop(shared3.encoding_word(wrapping(result + shared3.CWD)))
-    text_mod.jet_rt_string_clone_into(wrapping(result + CWD_TEXT), cwd)
-    shared3.encoding_store(wrapping(result + shared3.CWD), wrapping(result + CWD_TEXT))
-    result
-}
-
-// The last env/env_remove for a name wins: each forgets the other's earlier rows for it.
-// Set rows are name/value String values; dropped rows drop both.
-env_forget_set: fn(list: I64, name: I64) {
-    length: shared3.encoding_word(wrapping(list + shared3.DATA_SEQUENCE_LENGTH))
-    data_value: shared3.encoding_word(wrapping(list + shared3.DATA_SEQUENCE_DATA))
-    ^kept: I64{0}
-    ^at: I64{0}
-    loop at < length {
-        row: wrapping(data_value + at * shared3.PROCESS_ENV_ROW_BYTES)
-        if text_mod.jet_rt_string_eq(row, name) {
-            text_mod.jet_rt_string_drop(row)
-            text_mod.jet_rt_string_drop(wrapping(row + shared3.PROCESS_ENV_ROW_TEXT))
-        } else {
-            if (kept != at) { shared3.coll_copy(row, wrapping(data_value + kept * shared3.PROCESS_ENV_ROW_BYTES), shared3.PROCESS_ENV_ROW_BYTES) }
-            kept += I64{1}
-        }
-        at += I64{1}
-    }
-    shared3.encoding_store(wrapping(list + shared3.DATA_SEQUENCE_LENGTH), kept)
-}
-
-// Removal names are a process text list.
-env_forget_removal: fn(list: I64, name: I64) {
-    length: shared3.encoding_word(wrapping(list + shared3.DATA_SEQUENCE_LENGTH))
-    ^kept: I64{0}
-    ^at: I64{0}
-    loop at < length {
-        row: shared3.process_text_at(list, at)
-        if text_mod.jet_rt_string_eq(row, name) { text_mod.jet_rt_string_drop(row) } else {
-            if (kept != at) { shared3.coll_copy(row, shared3.process_text_at(list, kept), shared3.RT_TEXT_VALUE_BYTES) }
-            kept += I64{1}
-        }
-        at += I64{1}
-    }
-    shared3.encoding_store(wrapping(list + shared3.DATA_SEQUENCE_LENGTH), kept)
-}
-
-#Export(c) jet_process_spec_env: fn(value: I64, name: I64, text: I64) -> I64 {
-    result: value
-    env_forget_removal(shared3.encoding_word(wrapping(result + shared3.ENV_REMOVE)), name)
-    env_forget_set(shared3.encoding_word(wrapping(result + shared3.ENV_SET)), name)
-    list: shared3.encoding_word(wrapping(result + shared3.ENV_SET))
-    slot: shared3.data_sequence_reserve(list, shared3.PROCESS_ENV_ROW_BYTES)
-    text_mod.jet_rt_string_clone_into(slot, name)
-    text_mod.jet_rt_string_clone_into(wrapping(slot + shared3.PROCESS_ENV_ROW_TEXT), text)
-    shared3.encoding_store(wrapping(list + shared3.DATA_SEQUENCE_LENGTH), shared3.encoding_word(wrapping(list + shared3.DATA_SEQUENCE_LENGTH)) + I64{1})
-    result
-}
-
-#Export(c) jet_process_spec_env_remove: fn(value: I64, name: I64) -> I64 {
-    result: value
-    env_forget_set(shared3.encoding_word(wrapping(result + shared3.ENV_SET)), name)
-    env_forget_removal(shared3.encoding_word(wrapping(result + shared3.ENV_REMOVE)), name)
-    shared3.process_text_list_push(shared3.encoding_word(wrapping(result + shared3.ENV_REMOVE)), name)
-    result
-}
-
-#Export(c) jet_process_spec_env_clear: fn(value: I64) -> I64 {
-    result: value
-    shared3.encoding_store(wrapping(result + shared3.ENV_CLEAR), I64{1})
-    result
-}
-
-#Export(c) jet_process_spec_detached: fn(value: I64) -> I64 {
-    result: value
-    shared3.encoding_store(wrapping(result + shared3.DETACHED), I64{1})
-    result
-}
-
-// jet.runtime.process.spec_parent_death (process.run_all): the child gets
-// SIGKILL when this process dies (PR_SET_PDEATHSIG); a detached spec ignores
-// it.
-#Export(c) jet_process_spec_parent_death: fn(value: I64) -> I64 {
-    result: value
-    shared3.encoding_store(wrapping(result + shared3.PARENT_DEATH), I64{1})
-    result
-}
-
-raw_replace: fn(value: I64, field: I64, raw: I64) -> I64 {
-    result: value
-    shared3.encoding_enum_drop(shared3.encoding_word(wrapping(result + field)))
-    shared3.encoding_store(wrapping(result + field), shared3.process_raw_box(raw))
-    result
-}
-
-jet_process_limit_i64: fn(value: I64) -> I64 {
-    if shared3.negative2(value) { return I64{0} }
-    if !shared3.fits2(value, U64{9223372036854775807}) { return I64{9223372036854775807} }
-    shared3.word5(value)
-}
-
-#Export(c) jet_process_spec_output_limit: fn(value: I64, limit: I64) -> I64 {
-    raw_replace(value, shared3.OUTPUT_LIMIT, jet_process_limit_i64(limit))
-}
-
-#Export(c) jet_process_spec_memory_limit: fn(value: I64, limit: I64) -> I64 {
-    raw_replace(value, shared3.MEMORY_LIMIT, jet_process_limit_i64(limit))
-}
-
-#Export(c) jet_process_spec_open_file_limit: fn(value: I64, limit: I64) -> I64 {
-    raw_replace(value, shared3.OPEN_FILE_LIMIT, jet_process_limit_i64(limit))
-}
-
-// `.cpu_affinity(cpus)`: the CPUs the child may run on, set with
-// sched_setaffinity in the child before exec. The list is kept as given;
-// launch refuses an empty one or a CPU outside the PROCESS_CPU_SET_CPUS set
-// (process_execution_affinity_mask).
-#Export(c) jet_process_spec_cpu_affinity: fn(value: I64, data_value: I64, length: I64) -> I64 {
-    result: value
-    process_word_list_drop(shared3.encoding_word(wrapping(result + shared3.CPU_AFFINITY)))
-    count: if (length <= I64{0} || data_value == I64{0}) { I64{0} } else { length }
-    cpus: shared3.data_sequence_new(count, shared3.ELEMENT_BYTES)
-    target: shared3.encoding_word(wrapping(cpus + shared3.DATA_SEQUENCE_DATA))
-    ^at: I64{0}
-    loop at < count {
-        shared3.encoding_store(wrapping(target + at * shared3.ELEMENT_BYTES), shared3.saturated(shared3.encoding_word(wrapping(data_value + at * shared3.ELEMENT_BYTES))))
-        at += I64{1}
-    }
-    shared3.encoding_store(wrapping(cpus + shared3.DATA_SEQUENCE_LENGTH), count)
-    shared3.encoding_store(wrapping(result + shared3.CPU_AFFINITY), cpus)
-    result
-}
-
-// `.io_priority(level)`: the best-effort I/O class at `level`, set with
-// ioprio_set in the child before exec. Both words are plain, so clone copies
-// them; launch refuses a level outside 0..PROCESS_IO_PRIORITY_LEVELS-1
-// (process_execution_io_priority_refusal).
-#Export(c) jet_process_spec_io_priority: fn(value: I64, level: I64) -> I64 {
-    result: value
-    shared3.encoding_store(wrapping(result + shared3.IO_PRIORITY), shared3.PROCESS_IO_PRIORITY_BEST_EFFORT)
-    shared3.encoding_store(wrapping(result + shared3.IO_PRIORITY_LEVEL), shared3.saturated(level))
-    result
-}
-
-// `.io_idle()`: the idle I/O class, which gets the disk only when no other
-// process wants it. It replaces any `.io_priority(level)`, and that replaces it.
-#Export(c) jet_process_spec_io_idle: fn(value: I64) -> I64 {
-    result: value
-    shared3.encoding_store(wrapping(result + shared3.IO_PRIORITY), shared3.PROCESS_IO_PRIORITY_IDLE)
-    shared3.encoding_store(wrapping(result + shared3.IO_PRIORITY_LEVEL), I64{0})
-    result
-}
-
-// `.memory_scope(bytes, high:, swap:)`: the child and its descendants run in
-// a cgroup v2 scope capped at `bytes` (memory.max), throttled past `high`
-// (memory.high) when `has_high`, with `swap` bytes of swap (memory.swap.max)
-// (ProcessScope.jet). Every word is plain, so clone copies them; launch
-// refuses a cap below 1, a high outside 1..cap, and a negative swap.
-#Export(c) jet_process_spec_memory_scope: fn(value: I64, bytes: I64, has_high: Bool, high: I64, swap_limit: I64) -> I64 {
-    result: value
-    shared3.encoding_store(wrapping(result + shared3.MEMORY_SCOPE), if has_high { PROCESS_MEMORY_SCOPE_SET | shared3.PROCESS_MEMORY_SCOPE_HAS_HIGH } else { PROCESS_MEMORY_SCOPE_SET })
-    shared3.encoding_store(wrapping(result + shared3.MEMORY_SCOPE_BYTES), shared3.saturated(bytes))
-    shared3.encoding_store(wrapping(result + shared3.MEMORY_SCOPE_HIGH), if has_high { shared3.saturated(high) } else { I64{0} })
-    shared3.encoding_store(wrapping(result + shared3.MEMORY_SCOPE_SWAP), shared3.saturated(swap_limit))
-    result
-}
-
-// `.isolate(ids:, network:)`: the child starts in a user and a mount
-// namespace of its own, and a network namespace with only its loopback up
-// unless `host_network`; the caller's uid and gid map to 0, or to themselves
-// when `caller_ids` (process_execution_isolation, HostSpawn's child).
-#Export(c) jet_process_spec_isolate: fn(value: I64, caller_ids: Bool, host_network: Bool) -> I64 {
-    result: value
-    ^flags: shared3.PROCESS_ISOLATE_SET
-    if caller_ids { flags |= shared3.PROCESS_ISOLATE_CALLER_IDS }
-    if host_network { flags |= shared3.PROCESS_ISOLATE_HOST_NETWORK }
-    shared3.encoding_store(wrapping(result + shared3.ISOLATE), flags)
-    result
-}
-
-// `.bind(source, target)`: one more bind mount of `source` onto `target`,
-// made in the child's own mount namespace after the ones before it, before
-// exec. Launch refuses it without `.isolate()`.
-#Export(c) jet_process_spec_bind: fn(value: I64, source: I64, target: I64) -> I64 {
-    result: value
-    ^list: shared3.encoding_word(wrapping(result + shared3.BINDS))
-    if (list == I64{0}) {
-        list = shared3.data_sequence_new(I64{1}, shared3.PROCESS_ENV_ROW_BYTES)
-        shared3.encoding_store(wrapping(result + shared3.BINDS), list)
-    }
-    slot: shared3.data_sequence_reserve(list, shared3.PROCESS_ENV_ROW_BYTES)
-    text_mod.jet_rt_string_clone_into(slot, source)
-    text_mod.jet_rt_string_clone_into(wrapping(slot + shared3.PROCESS_ENV_ROW_TEXT), target)
-    shared3.encoding_store(wrapping(list + shared3.DATA_SEQUENCE_LENGTH), shared3.encoding_word(wrapping(list + shared3.DATA_SEQUENCE_LENGTH)) + I64{1})
-    result
-}
-
-spec_mode: fn(value: I64, mode: I64, field: I64) -> I64 {
-    // Frozen CAbiRoutes range_stop, not exact Int native() conversion.
-    if (mode < PROCESS_STREAM_STREAM || mode > PROCESS_STREAM_STDOUT) {
-        shared3.native_index_range_stop()
-        if (scheduler.jet_scheduler_native_propagate() != I64{0}) {
-            jet_rt_handle_drop_process_spec(value)
-            return I64{0}
-        }
-    }
-    if (field == shared3.STDIN) { return raw_replace(value, field, mode) }
-    result: value
-    shared3.encoding_store(wrapping(result + field), mode)
-    result
-}
-
-#Export(c) jet_process_spec_stdin: fn(value: I64, mode: I64) -> I64 {
-    spec_mode(value, mode, shared3.STDIN)
-}
-
-#Export(c) jet_process_spec_stdout: fn(value: I64, mode: I64) -> I64 {
-    spec_mode(value, mode, shared3.STDOUT)
-}
-
-#Export(c) jet_process_spec_stderr: fn(value: I64, mode: I64) -> I64 {
-    spec_mode(value, mode, shared3.STDERR)
-}
-
-#Export(c) jet_process_spec_terminal: fn(value: I64) -> I64 {
-    result: value
-    ui_carriers_basic.jet_rt_handle_drop_terminal_policy(shared3.encoding_word(wrapping(result + shared3.TERMINAL)))
-    shared3.encoding_store(wrapping(result + shared3.TERMINAL), shared3.ui_carrier_terminal_policy_new(I64{80}, I64{24}, I64{1}))
-    result
-}
-
-#Export(c) jet_process_spec_terminal_with_policy: fn(value: I64, policy: I64) -> I64 {
-    result: value
-    ui_carriers_basic.jet_rt_handle_drop_terminal_policy(shared3.encoding_word(wrapping(result + shared3.TERMINAL)))
-    shared3.encoding_store(wrapping(result + shared3.TERMINAL), ui_carriers_basic.jet_rt_handle_clone_terminal_policy(policy))
-    result
-}
-
-// A Duration's ns crosses as a lent exact-Int carrier, from the Core.rows
-// Word route (Routes.jet lower_route_word_getter, CAbiRoutes `Duration { ns:
-// native(word) }`) and from the jet.runtime.process spec_timeout and
-// spec_cpu_time_limit bindings alike; a Duration always fits i64.
-process_duration_millis: fn(nanos: I64) -> I64 {
-    // Truncate towards zero before max(0).
-    millis: shared3.host_native_int(nanos) /% I64{1000000}
-    if (millis < I64{0}) { I64{0} } else { millis }
-}
-
-#Export(c) jet_process_spec_timeout: fn(value: I64, timeout: I64) -> I64 {
-    raw_replace(value, shared3.TIMEOUT, process_duration_millis(timeout))
-}
-
-#Export(c) jet_process_spec_cpu_time_limit: fn(value: I64, timeout: I64) -> I64 {
-    raw_replace(value, shared3.CPU_TIME_LIMIT, process_duration_millis(timeout))
-}
-
-shared3: module {
 // Spec240 is a native private value carrier, not HostSpawn Spec256.
 // CAbiRoutes builders BORROW parent/inputs and return an independent clone.
 // TextDebug and UICarriersBasic own nested codecs; ProcessSpec owns its offsets.
@@ -536,51 +5,54 @@ shared3: module {
 // word after ProcessStreamMode's cases (CoreEnumABI's PROCESS_STREAM_*).
 PROCESS_STREAM_NULL: I64{4}
 
-CMD: I64{0}
+// ONE private public ProcessSpec value carrier.
+PROCESS_SPEC_BYTES: I64{272}
+
+PROCESS_SPEC_CMD: I64{0}
 
 // The cwd and the policy wire are String values held in place at
 // PROCESS_SPEC_CWD_TEXT and PROCESS_SPEC_POLICY_TEXT. Each one's word holds
 // that value's address when it is set and 0 when it is not, so a reader tests
 // and borrows a single word.
-CWD: I64{8}
+PROCESS_SPEC_CWD: I64{8}
 
-ENV_CLEAR: I64{16}
+PROCESS_SPEC_ENV_CLEAR: I64{16}
 
-ENV_SET: I64{24}
+PROCESS_SPEC_ENV_SET: I64{24}
 
-ENV_REMOVE: I64{32}
+PROCESS_SPEC_ENV_REMOVE: I64{32}
 
-STDIN: I64{40}
+PROCESS_SPEC_STDIN: I64{40}
 
-STDOUT: I64{48}
+PROCESS_SPEC_STDOUT: I64{48}
 
-STDERR: I64{56}
+PROCESS_SPEC_STDERR: I64{56}
 
-TIMEOUT: I64{64}
+PROCESS_SPEC_TIMEOUT: I64{64}
 
-OUTPUT_LIMIT: I64{72}
+PROCESS_SPEC_OUTPUT_LIMIT: I64{72}
 
-CPU_TIME_LIMIT: I64{80}
+PROCESS_SPEC_CPU_TIME_LIMIT: I64{80}
 
-MEMORY_LIMIT: I64{88}
+PROCESS_SPEC_MEMORY_LIMIT: I64{88}
 
-OPEN_FILE_LIMIT: I64{96}
+PROCESS_SPEC_OPEN_FILE_LIMIT: I64{96}
 
-DETACHED: I64{104}
+PROCESS_SPEC_DETACHED: I64{104}
 
-TERMINAL: I64{112}
+PROCESS_SPEC_TERMINAL: I64{112}
 
-POLICY_WIRE: I64{120}
+PROCESS_SPEC_POLICY_WIRE: I64{120}
 
 // Private retained FD72 directory rows; all existing field offsets stay fixed.
-DIRECTORIES: I64{128}
+PROCESS_SPEC_DIRECTORIES: I64{128}
 
 // process.run_all's private parent-death word (0/1); no public spec field.
-PARENT_DEATH: I64{136}
+PROCESS_SPEC_PARENT_DEATH: I64{136}
 
 // `.cpu_affinity(cpus)`: an owned List24 of the asked CPUs as saturated words
 // (0 = unset), checked at launch against the PROCESS_CPU_SET_CPUS set.
-CPU_AFFINITY: I64{144}
+PROCESS_SPEC_CPU_AFFINITY: I64{144}
 
 // The runtime's affinity mask: 1024 CPUs, the 128-byte cpu_set_t
 // sched_setaffinity reads.
@@ -592,9 +64,9 @@ PROCESS_CPU_SET_BYTES: I64{128}
 // PROCESS_IO_PRIORITY_IDLE, or PROCESS_IO_PRIORITY_BEST_EFFORT) and the
 // best-effort level as a saturated word, checked at launch against
 // 0..PROCESS_IO_PRIORITY_LEVELS-1.
-IO_PRIORITY: I64{152}
+PROCESS_SPEC_IO_PRIORITY: I64{152}
 
-IO_PRIORITY_LEVEL: I64{160}
+PROCESS_SPEC_IO_PRIORITY_LEVEL: I64{160}
 
 PROCESS_IO_PRIORITY_IDLE: I64{1}
 
@@ -605,20 +77,22 @@ PROCESS_IO_PRIORITY_LEVELS: I64{8}
 // `.memory_scope(bytes, high:, swap:)`: the PROCESS_MEMORY_SCOPE_* bits (0
 // unset), the cap, memory.high and memory.swap.max as saturated words,
 // checked at launch (process_execution_memory_scope_refusal).
-MEMORY_SCOPE: I64{168}
+PROCESS_SPEC_MEMORY_SCOPE: I64{168}
 
-MEMORY_SCOPE_BYTES: I64{176}
+PROCESS_SPEC_MEMORY_SCOPE_BYTES: I64{176}
 
-MEMORY_SCOPE_HIGH: I64{256}
+PROCESS_SPEC_MEMORY_SCOPE_HIGH: I64{256}
 
-MEMORY_SCOPE_SWAP: I64{264}
+PROCESS_SPEC_MEMORY_SCOPE_SWAP: I64{264}
+
+PROCESS_MEMORY_SCOPE_SET: I64{1}
 
 PROCESS_MEMORY_SCOPE_HAS_HIGH: I64{2}
 
 // `.isolate(ids:, network:)`: 0 unset, else PROCESS_ISOLATE_SET or'd with
 // PROCESS_ISOLATE_CALLER_IDS (the caller's uid and gid kept 1:1, not mapped
 // to 0) and PROCESS_ISOLATE_HOST_NETWORK (no network namespace of its own).
-ISOLATE: I64{240}
+PROCESS_SPEC_ISOLATE: I64{240}
 
 PROCESS_ISOLATE_SET: I64{1}
 
@@ -628,16 +102,22 @@ PROCESS_ISOLATE_HOST_NETWORK: I64{4}
 
 // `.bind(source, target)` rows in order: an owned list of source/target
 // String pairs (PROCESS_ENV_ROW_BYTES rows), or 0 when there is none.
-BINDS: I64{248}
+PROCESS_SPEC_BINDS: I64{248}
 
 // The first refused `.keep_open(handle, at:)`, reported by spawn, run,
 // run_checked and plan before any child exists: 0 none, an errno for a failed
 // duplication, or one of the PROCESS_KEEP_REFUSED_* codes below.
-KEEP_REFUSAL: I64{184}
+PROCESS_SPEC_KEEP_REFUSAL: I64{184}
+
+PROCESS_SPEC_CWD_TEXT: I64{192}
+
+PROCESS_SPEC_POLICY_TEXT: I64{216}
 
 PROCESS_KEEP_REFUSED_SLOT: I64{-1}
 
 PROCESS_KEEP_REFUSED_TAKEN: I64{-2}
+
+PROCESS_SPEC_DEFAULT_OUTPUT_LIMIT: I64{67108864}
 
 // One env row: the name's String value at 0 and the value's at
 // PROCESS_ENV_ROW_TEXT.
@@ -646,9 +126,32 @@ PROCESS_ENV_ROW_BYTES: I64{48}
 PROCESS_ENV_ROW_TEXT: I64{24}
 
 process_raw_box: fn(value: I64) -> I64 {
-    result: alloc.jet_rt_alloc(ENCODING_ENUM_BYTES, I64{8})
+    result: jet_rt_alloc(ENCODING_ENUM_BYTES, I64{8})
     encoding_store(result, value)
     result
+}
+
+process_optional_raw_clone: fn(value: I64) -> I64 {
+    if (value == I64{0}) { I64{0} } else { encoding_enum_clone(value) }
+}
+
+// Sets optional text `field` of `result`, a bitwise copy of `value`, to a
+// clone of value's held at `slot`, or leaves the copied 0.
+process_optional_text_clone_into: fn(result: I64, value: I64, field: I64, slot: I64) {
+    text: encoding_word(wrapping(value + field))
+    if (text == I64{0}) { return }
+    jet_rt_string_clone_into(wrapping(result + slot), text)
+    encoding_store(wrapping(result + field), wrapping(result + slot))
+}
+
+process_optional_text_eq: fn(a: I64, b: I64) -> Bool {
+    if (a == I64{0} || b == I64{0}) { return a == b }
+    jet_rt_string_eq(a, b)
+}
+
+process_optional_raw_eq: fn(a: I64, b: I64) -> Bool {
+    if (a == I64{0} || b == I64{0}) { return a == b }
+    encoding_enum_eq(a, b)
 }
 
 // A process text list is an owned List24 of String values (RT_TEXT_VALUE_BYTES
@@ -663,7 +166,7 @@ process_text_at: fn(list: I64, at: I64) -> I64 {
 
 process_text_list_clone: fn(value: I64, pairs: Bool) -> I64 {
     if !pairs {
-        result: alloc.jet_rt_alloc(DATA_SEQUENCE_BYTES, I64{8})
+        result: jet_rt_alloc(DATA_SEQUENCE_BYTES, I64{8})
         data_text_list_copy_into(value, result)
         return result
     }
@@ -674,7 +177,7 @@ process_text_list_clone: fn(value: I64, pairs: Bool) -> I64 {
     target: encoding_word(wrapping(result + DATA_SEQUENCE_DATA))
     ^at: I64{0}
     loop at < length * stride {
-        text_mod.jet_rt_string_clone_into(wrapping(target + at), wrapping(source + at))
+        jet_rt_string_clone_into(wrapping(target + at), wrapping(source + at))
         at += RT_TEXT_VALUE_BYTES
     }
     encoding_store(wrapping(result + DATA_SEQUENCE_LENGTH), length)
@@ -687,13 +190,13 @@ process_text_list_drop: fn(value: I64, pairs: Bool) {
         buf_data: encoding_word(wrapping(value + DATA_SEQUENCE_DATA))
         ^at: I64{0}
         loop at < length * PROCESS_ENV_ROW_BYTES {
-            text_mod.jet_rt_string_drop(wrapping(buf_data + at))
+            jet_rt_string_drop(wrapping(buf_data + at))
             at += RT_TEXT_VALUE_BYTES
         }
         capacity: encoding_word(wrapping(value + DATA_SEQUENCE_CAPACITY))
-        if (capacity != I64{0}) { alloc.jet_rt_free(buf_data, capacity * PROCESS_ENV_ROW_BYTES, I64{8}) }
+        if (capacity != I64{0}) { jet_rt_free(buf_data, capacity * PROCESS_ENV_ROW_BYTES, I64{8}) }
     }
-    alloc.jet_rt_free(value, DATA_SEQUENCE_BYTES, I64{8})
+    jet_rt_free(value, DATA_SEQUENCE_BYTES, I64{8})
 }
 
 process_text_list_eq: fn(a: I64, b: I64, pairs: Bool) -> Bool {
@@ -702,7 +205,7 @@ process_text_list_eq: fn(a: I64, b: I64, pairs: Bool) -> Bool {
     if !pairs {
         ^index: I64{0}
         loop index < length {
-            if !text_mod.jet_rt_string_eq(process_text_at(a, index), process_text_at(b, index)) { return false }
+            if !jet_rt_string_eq(process_text_at(a, index), process_text_at(b, index)) { return false }
             index += I64{1}
         }
         return true
@@ -711,7 +214,7 @@ process_text_list_eq: fn(a: I64, b: I64, pairs: Bool) -> Bool {
     right: encoding_word(wrapping(b + DATA_SEQUENCE_DATA))
     ^at: I64{0}
     loop at < length * PROCESS_ENV_ROW_BYTES {
-        if !text_mod.jet_rt_string_eq(wrapping(left + at), wrapping(right + at)) {
+        if !jet_rt_string_eq(wrapping(left + at), wrapping(right + at)) {
             return false
         }
         at += RT_TEXT_VALUE_BYTES
@@ -721,7 +224,7 @@ process_text_list_eq: fn(a: I64, b: I64, pairs: Bool) -> Bool {
 
 process_text_list_push: fn(list: I64, text: I64) {
     slot: data_sequence_reserve(list, RT_TEXT_VALUE_BYTES)
-    text_mod.jet_rt_string_clone_into(slot, text)
+    jet_rt_string_clone_into(slot, text)
     encoding_store(wrapping(list + DATA_SEQUENCE_LENGTH), encoding_word(wrapping(list + DATA_SEQUENCE_LENGTH)) + I64{1})
 }
 
@@ -745,45 +248,531 @@ process_text_list_next: fn(list: I64) -> I64 {
     slot
 }
 
+// An owned List24 of plain words (`.cpu_affinity`'s CPUs), or 0 when unset.
+process_word_list_clone: fn(value: I64) -> I64 {
+    if (value == I64{0}) { return I64{0} }
+    length: encoding_word(wrapping(value + DATA_SEQUENCE_LENGTH))
+    result: data_sequence_new(length, DYN_ELEMENT_BYTES)
+    coll_copy(encoding_word(wrapping(value + DATA_SEQUENCE_DATA)), encoding_word(wrapping(result + DATA_SEQUENCE_DATA)), length * DYN_ELEMENT_BYTES)
+    encoding_store(wrapping(result + DATA_SEQUENCE_LENGTH), length)
+    result
+}
+
+process_word_list_drop: fn(value: I64) {
+    if (value == I64{0}) {
+        return
+    }
+    capacity: encoding_word(wrapping(value + DATA_SEQUENCE_CAPACITY))
+    if (capacity != I64{0}) {
+        jet_rt_free(encoding_word(wrapping(value + DATA_SEQUENCE_DATA)), capacity * DYN_ELEMENT_BYTES, I64{8})
+    }
+    jet_rt_free(value, DATA_SEQUENCE_BYTES, I64{8})
+}
+
+process_word_list_eq: fn(a: I64, b: I64) -> Bool {
+    if (a == I64{0} || b == I64{0}) { return a == b }
+    length: encoding_word(wrapping(a + DATA_SEQUENCE_LENGTH))
+    if length != encoding_word(wrapping(b + DATA_SEQUENCE_LENGTH)) { return false }
+    left: encoding_word(wrapping(a + DATA_SEQUENCE_DATA))
+    right: encoding_word(wrapping(b + DATA_SEQUENCE_DATA))
+    ^at: I64{0}
+    loop at < length * DYN_ELEMENT_BYTES {
+        if encoding_word(wrapping(left + at)) != encoding_word(wrapping(right + at)) { return false }
+        at += DYN_ELEMENT_BYTES
+    }
+    true
+}
+
+#Export(c) jet_rt_handle_clone_process_spec: fn(value: I64) -> I64 {
+    process_spec_clone(value, true)
+}
+
 // A launched execution keeps its spec for the receipt and limits, not for its
 // passed directories: the child already holds those, so the parent's copies
 // close when the spec that passed them ends, not when the collector lets go.
-spec_clone: fn(value: I64, directories: Bool) -> I64 {
-    result: alloc.jet_rt_alloc(SPEC_BYTES, I64{8})
-    coll_copy(value, result, SPEC_BYTES)
+process_spec_clone: fn(value: I64, directories: Bool) -> I64 {
+    result: jet_rt_alloc(PROCESS_SPEC_BYTES, I64{8})
+    coll_copy(value, result, PROCESS_SPEC_BYTES)
     // Field helpers lend Bool bytes, so ignore padding and normalize clone words.
-    encoding_store(wrapping(result + ENV_CLEAR), if ((encoding_word(wrapping(value + ENV_CLEAR)) & I64{255}) == I64{0}) { I64{0} } else { I64{1} })
-    encoding_store(wrapping(result + DETACHED), if ((encoding_word(wrapping(value + DETACHED)) & I64{255}) == I64{0}) { I64{0} } else { I64{1} })
-    encoding_store(wrapping(result + CMD), process_text_list_clone(encoding_word(wrapping(value + CMD)), false))
-    process_optional_text_clone_into(result, value, CWD, CWD_TEXT)
-    encoding_store(wrapping(result + ENV_SET), process_text_list_clone(encoding_word(wrapping(value + ENV_SET)), true))
-    encoding_store(wrapping(result + ENV_REMOVE), process_text_list_clone(encoding_word(wrapping(value + ENV_REMOVE)), false))
-    encoding_store(wrapping(result + STDIN), process_optional_raw_clone(encoding_word(wrapping(value + STDIN))))
-    ^field: TIMEOUT
-    loop field <= OPEN_FILE_LIMIT {
+    encoding_store(wrapping(result + PROCESS_SPEC_ENV_CLEAR), if ((encoding_word(wrapping(value + PROCESS_SPEC_ENV_CLEAR)) & I64{255}) == I64{0}) { I64{0} } else { I64{1} })
+    encoding_store(wrapping(result + PROCESS_SPEC_DETACHED), if ((encoding_word(wrapping(value + PROCESS_SPEC_DETACHED)) & I64{255}) == I64{0}) { I64{0} } else { I64{1} })
+    encoding_store(wrapping(result + PROCESS_SPEC_CMD), process_text_list_clone(encoding_word(wrapping(value + PROCESS_SPEC_CMD)), false))
+    process_optional_text_clone_into(result, value, PROCESS_SPEC_CWD, PROCESS_SPEC_CWD_TEXT)
+    encoding_store(wrapping(result + PROCESS_SPEC_ENV_SET), process_text_list_clone(encoding_word(wrapping(value + PROCESS_SPEC_ENV_SET)), true))
+    encoding_store(wrapping(result + PROCESS_SPEC_ENV_REMOVE), process_text_list_clone(encoding_word(wrapping(value + PROCESS_SPEC_ENV_REMOVE)), false))
+    encoding_store(wrapping(result + PROCESS_SPEC_STDIN), process_optional_raw_clone(encoding_word(wrapping(value + PROCESS_SPEC_STDIN))))
+    ^field: PROCESS_SPEC_TIMEOUT
+    loop field <= PROCESS_SPEC_OPEN_FILE_LIMIT {
         encoding_store(wrapping(result + field), process_optional_raw_clone(encoding_word(wrapping(value + field))))
-        field += ELEMENT_BYTES
+        field += DYN_ELEMENT_BYTES
     }
-    terminal: encoding_word(wrapping(value + TERMINAL))
-    encoding_store(wrapping(result + TERMINAL), if (terminal == I64{0}) { I64{0} } else { ui_carriers_basic.jet_rt_handle_clone_terminal_policy(terminal) })
-    process_optional_text_clone_into(result, value, POLICY_WIRE, POLICY_TEXT)
-    encoding_store(wrapping(result + DIRECTORIES), if directories { spawn_dirs_clone(encoding_word(wrapping(value + DIRECTORIES))) } else { I64{0} })
-    encoding_store(wrapping(result + CPU_AFFINITY), process_word_list_clone(encoding_word(wrapping(value + CPU_AFFINITY))))
-    binds: encoding_word(wrapping(value + BINDS))
-    encoding_store(wrapping(result + BINDS), if (binds == I64{0}) { I64{0} } else { process_text_list_clone(binds, true) })
+    terminal: encoding_word(wrapping(value + PROCESS_SPEC_TERMINAL))
+    encoding_store(wrapping(result + PROCESS_SPEC_TERMINAL), if (terminal == I64{0}) { I64{0} } else { jet_rt_handle_clone_terminal_policy(terminal) })
+    process_optional_text_clone_into(result, value, PROCESS_SPEC_POLICY_WIRE, PROCESS_SPEC_POLICY_TEXT)
+    encoding_store(wrapping(result + PROCESS_SPEC_DIRECTORIES), if directories { spawn_dirs_clone(encoding_word(wrapping(value + PROCESS_SPEC_DIRECTORIES))) } else { I64{0} })
+    encoding_store(wrapping(result + PROCESS_SPEC_CPU_AFFINITY), process_word_list_clone(encoding_word(wrapping(value + PROCESS_SPEC_CPU_AFFINITY))))
+    binds: encoding_word(wrapping(value + PROCESS_SPEC_BINDS))
+    encoding_store(wrapping(result + PROCESS_SPEC_BINDS), if (binds == I64{0}) { I64{0} } else { process_text_list_clone(binds, true) })
     result
+}
+
+#Export(c) jet_rt_handle_drop_process_spec: fn(value: I64) {
+    if (value == I64{0}) {
+        return
+    }
+    process_text_list_drop(encoding_word(wrapping(value + PROCESS_SPEC_CMD)), false)
+    jet_rt_string_drop(encoding_word(wrapping(value + PROCESS_SPEC_CWD)))
+    process_text_list_drop(encoding_word(wrapping(value + PROCESS_SPEC_ENV_SET)), true)
+    process_text_list_drop(encoding_word(wrapping(value + PROCESS_SPEC_ENV_REMOVE)), false)
+    encoding_enum_drop(encoding_word(wrapping(value + PROCESS_SPEC_STDIN)))
+    ^field: PROCESS_SPEC_TIMEOUT
+    loop field <= PROCESS_SPEC_OPEN_FILE_LIMIT {
+        encoding_enum_drop(encoding_word(wrapping(value + field)))
+        field += DYN_ELEMENT_BYTES
+    }
+    jet_rt_handle_drop_terminal_policy(encoding_word(wrapping(value + PROCESS_SPEC_TERMINAL)))
+    jet_rt_string_drop(encoding_word(wrapping(value + PROCESS_SPEC_POLICY_WIRE)))
+    process_word_list_drop(encoding_word(wrapping(value + PROCESS_SPEC_CPU_AFFINITY)))
+    binds: encoding_word(wrapping(value + PROCESS_SPEC_BINDS))
+    if (binds != I64{0}) { process_text_list_drop(binds, true) }
+    directories: encoding_word(wrapping(value + PROCESS_SPEC_DIRECTORIES))
+    if directories != (I64{0}) {
+        ^index: I64{0}
+        loop index < encoding_word(directories) {
+            jet_fd_drop_raw(encoding_word(wrapping(encoding_word(wrapping(directories + I64{16})) + index * I64{24})))
+            index += I64{1}
+        }
+        spawn_list_free(directories, I64{24})
+    }
+    jet_rt_free(value, PROCESS_SPEC_BYTES, I64{8})
+}
+
+#Export(c) jet_rt_handle_eq_process_spec: fn(a: I64, b: I64) -> Bool {
+    if !process_text_list_eq(encoding_word(wrapping(a + PROCESS_SPEC_CMD)), encoding_word(wrapping(b + PROCESS_SPEC_CMD)), false) {
+        return false
+    }
+    if !process_optional_text_eq(encoding_word(wrapping(a + PROCESS_SPEC_CWD)), encoding_word(wrapping(b + PROCESS_SPEC_CWD))) {
+        return false
+    }
+    if (encoding_word(wrapping(a + PROCESS_SPEC_ENV_CLEAR)) & I64{255}) != (encoding_word(wrapping(b + PROCESS_SPEC_ENV_CLEAR)) & I64{255}) {
+        return false
+    }
+    if !process_text_list_eq(encoding_word(wrapping(a + PROCESS_SPEC_ENV_SET)), encoding_word(wrapping(b + PROCESS_SPEC_ENV_SET)), true) {
+        return false
+    }
+    if !process_text_list_eq(encoding_word(wrapping(a + PROCESS_SPEC_ENV_REMOVE)), encoding_word(wrapping(b + PROCESS_SPEC_ENV_REMOVE)), false) {
+        return false
+    }
+    if !process_optional_raw_eq(encoding_word(wrapping(a + PROCESS_SPEC_STDIN)), encoding_word(wrapping(b + PROCESS_SPEC_STDIN))) {
+        return false
+    }
+    if encoding_word(wrapping(a + PROCESS_SPEC_STDOUT)) != encoding_word(wrapping(b + PROCESS_SPEC_STDOUT)) {
+        return false
+    }
+    if encoding_word(wrapping(a + PROCESS_SPEC_STDERR)) != encoding_word(wrapping(b + PROCESS_SPEC_STDERR)) {
+        return false
+    }
+    ^field: PROCESS_SPEC_TIMEOUT
+    loop field <= PROCESS_SPEC_OPEN_FILE_LIMIT {
+        if !process_optional_raw_eq(encoding_word(wrapping(a + field)), encoding_word(wrapping(b + field))) {
+            return false
+        }
+        field += DYN_ELEMENT_BYTES
+    }
+    if (encoding_word(wrapping(a + PROCESS_SPEC_DETACHED)) & I64{255}) != (encoding_word(wrapping(b + PROCESS_SPEC_DETACHED)) & I64{255}) {
+        return false
+    }
+    if encoding_word(wrapping(a + PROCESS_SPEC_PARENT_DEATH)) != encoding_word(wrapping(b + PROCESS_SPEC_PARENT_DEATH)) {
+        return false
+    }
+    if !process_word_list_eq(encoding_word(wrapping(a + PROCESS_SPEC_CPU_AFFINITY)), encoding_word(wrapping(b + PROCESS_SPEC_CPU_AFFINITY))) {
+        return false
+    }
+    if encoding_word(wrapping(a + PROCESS_SPEC_IO_PRIORITY)) != encoding_word(wrapping(b + PROCESS_SPEC_IO_PRIORITY)) {
+        return false
+    }
+    if encoding_word(wrapping(a + PROCESS_SPEC_IO_PRIORITY_LEVEL)) != encoding_word(wrapping(b + PROCESS_SPEC_IO_PRIORITY_LEVEL)) {
+        return false
+    }
+    if encoding_word(wrapping(a + PROCESS_SPEC_MEMORY_SCOPE)) != encoding_word(wrapping(b + PROCESS_SPEC_MEMORY_SCOPE)) {
+        return false
+    }
+    if encoding_word(wrapping(a + PROCESS_SPEC_MEMORY_SCOPE_BYTES)) != encoding_word(wrapping(b + PROCESS_SPEC_MEMORY_SCOPE_BYTES)) {
+        return false
+    }
+    if encoding_word(wrapping(a + PROCESS_SPEC_MEMORY_SCOPE_HIGH)) != encoding_word(wrapping(b + PROCESS_SPEC_MEMORY_SCOPE_HIGH)) {
+        return false
+    }
+    if encoding_word(wrapping(a + PROCESS_SPEC_MEMORY_SCOPE_SWAP)) != encoding_word(wrapping(b + PROCESS_SPEC_MEMORY_SCOPE_SWAP)) {
+        return false
+    }
+    if encoding_word(wrapping(a + PROCESS_SPEC_ISOLATE)) != encoding_word(wrapping(b + PROCESS_SPEC_ISOLATE)) {
+        return false
+    }
+    left_binds: encoding_word(wrapping(a + PROCESS_SPEC_BINDS))
+    right_binds: encoding_word(wrapping(b + PROCESS_SPEC_BINDS))
+    if (left_binds == I64{0} || right_binds == I64{0}) {
+        if left_binds != right_binds { return false }
+    } else if !process_text_list_eq(left_binds, right_binds, true) { return false }
+    if encoding_word(wrapping(a + PROCESS_SPEC_KEEP_REFUSAL)) != encoding_word(wrapping(b + PROCESS_SPEC_KEEP_REFUSAL)) {
+        return false
+    }
+    left: encoding_word(wrapping(a + PROCESS_SPEC_TERMINAL))
+    right: encoding_word(wrapping(b + PROCESS_SPEC_TERMINAL))
+    if (left == I64{0} || right == I64{0}) {
+        if left != right { return false }
+    } else if !jet_rt_handle_eq_terminal_policy(left, right) { return false }
+    if !process_optional_text_eq(encoding_word(wrapping(a + PROCESS_SPEC_POLICY_WIRE)), encoding_word(wrapping(b + PROCESS_SPEC_POLICY_WIRE))) {
+        return false
+    }
+    left_directories: encoding_word(wrapping(a + PROCESS_SPEC_DIRECTORIES))
+    right_directories: encoding_word(wrapping(b + PROCESS_SPEC_DIRECTORIES))
+    left_count: if left_directories == (I64{0}) {
+        I64{0}
+    } else {
+        encoding_word(left_directories)
+    }
+    right_count: if right_directories == (I64{0}) {
+        I64{0}
+    } else {
+        encoding_word(right_directories)
+    }
+    if left_count != right_count { return false }
+    if left_count == (I64{0}) { return true }
+    left_data: encoding_word(wrapping(left_directories + I64{16}))
+    right_data: encoding_word(wrapping(right_directories + I64{16}))
+    ^offset: I64{0}
+    loop offset < left_count * (I64{24}) {
+        if encoding_word(wrapping(left_data + offset)) != encoding_word(wrapping(right_data + offset)) {
+            return false
+        }
+        offset += I64{8}
+    }
+    true
+}
+
+#Export(c) jet_rt_handle_field_process_spec_env_clear: fn(value: I64) -> I64 {
+    value + PROCESS_SPEC_ENV_CLEAR
+}
+
+#Export(c) jet_rt_handle_field_process_spec_detached: fn(value: I64) -> I64 {
+    value + PROCESS_SPEC_DETACHED
+}
+
+#Export(c) jet_rt_handle_show_process_spec_into: fn(out: I64, value: I64) {
+    result: jet_rt_string_builder_new()
+    rt_text_push_word(result, I64{6013276806766883408}, I64{8})  // ProcessS
+    rt_text_push_word(result, I64{391519626608}, I64{5})  // pec([
+    cmd: encoding_word(wrapping(value + PROCESS_SPEC_CMD))
+    length: encoding_word(wrapping(cmd + DATA_SEQUENCE_LENGTH))
+    ^at: I64{0}
+    loop at < length {
+        if (at != I64{0}) { rt_text_push_word(result, I64{8236}, I64{2}) }
+        rt_text_push_rust_debug_str(result, process_text_at(cmd, at))
+        at += I64{1}
+    }
+    rt_text_push_word(result, I64{10589}, I64{2})  // ])
+    jet_rt_string_builder_finish_into(out, result)
 }
 
 // Real pure-data producer, consumes an already-owned native [Text] holder.
 jet_std_process_cmd_owned: fn(cmd: I64) -> I64 {
-    result: alloc.jet_rt_alloc(SPEC_BYTES, I64{8})
-    coll_zero(result, SPEC_BYTES)
-    encoding_store(wrapping(result + CMD), cmd)
-    encoding_store(wrapping(result + ENV_SET), data_sequence_new(I64{0}, PROCESS_ENV_ROW_BYTES))
-    encoding_store(wrapping(result + ENV_REMOVE), process_text_list_new(I64{0}))
-    encoding_store(wrapping(result + STDOUT), PROCESS_STREAM_CAPTURE)
-    encoding_store(wrapping(result + STDERR), PROCESS_STREAM_CAPTURE)
-    encoding_store(wrapping(result + OUTPUT_LIMIT), process_raw_box(DEFAULT_OUTPUT_LIMIT))
+    result: jet_rt_alloc(PROCESS_SPEC_BYTES, I64{8})
+    coll_zero(result, PROCESS_SPEC_BYTES)
+    encoding_store(wrapping(result + PROCESS_SPEC_CMD), cmd)
+    encoding_store(wrapping(result + PROCESS_SPEC_ENV_SET), data_sequence_new(I64{0}, PROCESS_ENV_ROW_BYTES))
+    encoding_store(wrapping(result + PROCESS_SPEC_ENV_REMOVE), process_text_list_new(I64{0}))
+    encoding_store(wrapping(result + PROCESS_SPEC_STDOUT), PROCESS_STREAM_CAPTURE)
+    encoding_store(wrapping(result + PROCESS_SPEC_STDERR), PROCESS_STREAM_CAPTURE)
+    encoding_store(wrapping(result + PROCESS_SPEC_OUTPUT_LIMIT), process_raw_box(PROCESS_SPEC_DEFAULT_OUTPUT_LIMIT))
     result
 }
+
+// The command's column holds String values, as list_in passes them.
+#Export(c) jet_std_process_cmd: fn(data_value: I64, length: I64) -> I64 {
+    // list_in treats null data or nonpositive length as empty.
+    count: if (length <= I64{0} || data_value == I64{0}) { I64{0} } else { length }
+    cmd: process_text_list_new(count)
+    ^at: I64{0}
+    loop at < count {
+        process_text_list_push(cmd, wrapping(data_value + at * RT_TEXT_VALUE_BYTES))
+        at += I64{1}
+    }
+    jet_std_process_cmd_owned(cmd)
+}
+
+// Each builder consumes the spec it is given (the route's receiver is moved,
+// RouteHandle `process.spec.*`) and returns it changed in place, so the rows
+// it owns, held directories included, have exactly one owner.
+#Export(c) jet_process_spec_arg: fn(value: I64, extra: I64) -> I64 {
+    result: value
+    process_text_list_push(encoding_word(wrapping(result + PROCESS_SPEC_CMD)), extra)
+    result
+}
+
+// The arguments' column holds String values, as does the spec's command.
+#Export(c) jet_process_spec_args_extend: fn(value: I64, data_value: I64, length: I64) -> I64 {
+    result: value
+    if (data_value == I64{0}) { return result }
+    cmd: encoding_word(wrapping(result + PROCESS_SPEC_CMD))
+    ^at: I64{0}
+    loop at < length {
+        process_text_list_push(cmd, wrapping(data_value + at * RT_TEXT_VALUE_BYTES))
+        at += I64{1}
+    }
+    result
+}
+
+#Export(c) jet_process_spec_cwd: fn(value: I64, cwd: I64) -> I64 {
+    result: value
+    jet_rt_string_drop(encoding_word(wrapping(result + PROCESS_SPEC_CWD)))
+    jet_rt_string_clone_into(wrapping(result + PROCESS_SPEC_CWD_TEXT), cwd)
+    encoding_store(wrapping(result + PROCESS_SPEC_CWD), wrapping(result + PROCESS_SPEC_CWD_TEXT))
+    result
+}
+
+// The last env/env_remove for a name wins: each forgets the other's earlier rows for it.
+// Set rows are name/value String values; dropped rows drop both.
+process_spec_env_forget_set: fn(list: I64, name: I64) {
+    length: encoding_word(wrapping(list + DATA_SEQUENCE_LENGTH))
+    data_value: encoding_word(wrapping(list + DATA_SEQUENCE_DATA))
+    ^kept: I64{0}
+    ^at: I64{0}
+    loop at < length {
+        row: wrapping(data_value + at * PROCESS_ENV_ROW_BYTES)
+        if jet_rt_string_eq(row, name) {
+            jet_rt_string_drop(row)
+            jet_rt_string_drop(wrapping(row + PROCESS_ENV_ROW_TEXT))
+        } else {
+            if (kept != at) { coll_copy(row, wrapping(data_value + kept * PROCESS_ENV_ROW_BYTES), PROCESS_ENV_ROW_BYTES) }
+            kept += I64{1}
+        }
+        at += I64{1}
+    }
+    encoding_store(wrapping(list + DATA_SEQUENCE_LENGTH), kept)
+}
+
+// Removal names are a process text list.
+process_spec_env_forget_removal: fn(list: I64, name: I64) {
+    length: encoding_word(wrapping(list + DATA_SEQUENCE_LENGTH))
+    ^kept: I64{0}
+    ^at: I64{0}
+    loop at < length {
+        row: process_text_at(list, at)
+        if jet_rt_string_eq(row, name) { jet_rt_string_drop(row) } else {
+            if (kept != at) { coll_copy(row, process_text_at(list, kept), RT_TEXT_VALUE_BYTES) }
+            kept += I64{1}
+        }
+        at += I64{1}
+    }
+    encoding_store(wrapping(list + DATA_SEQUENCE_LENGTH), kept)
+}
+
+#Export(c) jet_process_spec_env: fn(value: I64, name: I64, text: I64) -> I64 {
+    result: value
+    process_spec_env_forget_removal(encoding_word(wrapping(result + PROCESS_SPEC_ENV_REMOVE)), name)
+    process_spec_env_forget_set(encoding_word(wrapping(result + PROCESS_SPEC_ENV_SET)), name)
+    list: encoding_word(wrapping(result + PROCESS_SPEC_ENV_SET))
+    slot: data_sequence_reserve(list, PROCESS_ENV_ROW_BYTES)
+    jet_rt_string_clone_into(slot, name)
+    jet_rt_string_clone_into(wrapping(slot + PROCESS_ENV_ROW_TEXT), text)
+    encoding_store(wrapping(list + DATA_SEQUENCE_LENGTH), encoding_word(wrapping(list + DATA_SEQUENCE_LENGTH)) + I64{1})
+    result
+}
+
+#Export(c) jet_process_spec_env_remove: fn(value: I64, name: I64) -> I64 {
+    result: value
+    process_spec_env_forget_set(encoding_word(wrapping(result + PROCESS_SPEC_ENV_SET)), name)
+    process_spec_env_forget_removal(encoding_word(wrapping(result + PROCESS_SPEC_ENV_REMOVE)), name)
+    process_text_list_push(encoding_word(wrapping(result + PROCESS_SPEC_ENV_REMOVE)), name)
+    result
+}
+
+#Export(c) jet_process_spec_env_clear: fn(value: I64) -> I64 {
+    result: value
+    encoding_store(wrapping(result + PROCESS_SPEC_ENV_CLEAR), I64{1})
+    result
+}
+
+#Export(c) jet_process_spec_detached: fn(value: I64) -> I64 {
+    result: value
+    encoding_store(wrapping(result + PROCESS_SPEC_DETACHED), I64{1})
+    result
+}
+
+// jet.runtime.process.spec_parent_death (process.run_all): the child gets
+// SIGKILL when this process dies (PR_SET_PDEATHSIG); a detached spec ignores
+// it.
+#Export(c) jet_process_spec_parent_death: fn(value: I64) -> I64 {
+    result: value
+    encoding_store(wrapping(result + PROCESS_SPEC_PARENT_DEATH), I64{1})
+    result
+}
+
+process_spec_raw_replace: fn(value: I64, field: I64, raw: I64) -> I64 {
+    result: value
+    encoding_enum_drop(encoding_word(wrapping(result + field)))
+    encoding_store(wrapping(result + field), process_raw_box(raw))
+    result
+}
+
+jet_process_limit_i64: fn(value: I64) -> I64 {
+    if int_negative(value) { return I64{0} }
+    if !int_fits(value, U64{9223372036854775807}) { return I64{9223372036854775807} }
+    int_word(value)
+}
+
+#Export(c) jet_process_spec_output_limit: fn(value: I64, limit: I64) -> I64 {
+    process_spec_raw_replace(value, PROCESS_SPEC_OUTPUT_LIMIT, jet_process_limit_i64(limit))
+}
+
+#Export(c) jet_process_spec_memory_limit: fn(value: I64, limit: I64) -> I64 {
+    process_spec_raw_replace(value, PROCESS_SPEC_MEMORY_LIMIT, jet_process_limit_i64(limit))
+}
+
+#Export(c) jet_process_spec_open_file_limit: fn(value: I64, limit: I64) -> I64 {
+    process_spec_raw_replace(value, PROCESS_SPEC_OPEN_FILE_LIMIT, jet_process_limit_i64(limit))
+}
+
+// `.cpu_affinity(cpus)`: the CPUs the child may run on, set with
+// sched_setaffinity in the child before exec. The list is kept as given;
+// launch refuses an empty one or a CPU outside the PROCESS_CPU_SET_CPUS set
+// (process_execution_affinity_mask).
+#Export(c) jet_process_spec_cpu_affinity: fn(value: I64, data_value: I64, length: I64) -> I64 {
+    result: value
+    process_word_list_drop(encoding_word(wrapping(result + PROCESS_SPEC_CPU_AFFINITY)))
+    count: if (length <= I64{0} || data_value == I64{0}) { I64{0} } else { length }
+    cpus: data_sequence_new(count, DYN_ELEMENT_BYTES)
+    target: encoding_word(wrapping(cpus + DATA_SEQUENCE_DATA))
+    ^at: I64{0}
+    loop at < count {
+        encoding_store(wrapping(target + at * DYN_ELEMENT_BYTES), int_saturated(encoding_word(wrapping(data_value + at * DYN_ELEMENT_BYTES))))
+        at += I64{1}
+    }
+    encoding_store(wrapping(cpus + DATA_SEQUENCE_LENGTH), count)
+    encoding_store(wrapping(result + PROCESS_SPEC_CPU_AFFINITY), cpus)
+    result
+}
+
+// `.io_priority(level)`: the best-effort I/O class at `level`, set with
+// ioprio_set in the child before exec. Both words are plain, so clone copies
+// them; launch refuses a level outside 0..PROCESS_IO_PRIORITY_LEVELS-1
+// (process_execution_io_priority_refusal).
+#Export(c) jet_process_spec_io_priority: fn(value: I64, level: I64) -> I64 {
+    result: value
+    encoding_store(wrapping(result + PROCESS_SPEC_IO_PRIORITY), PROCESS_IO_PRIORITY_BEST_EFFORT)
+    encoding_store(wrapping(result + PROCESS_SPEC_IO_PRIORITY_LEVEL), int_saturated(level))
+    result
+}
+
+// `.io_idle()`: the idle I/O class, which gets the disk only when no other
+// process wants it. It replaces any `.io_priority(level)`, and that replaces it.
+#Export(c) jet_process_spec_io_idle: fn(value: I64) -> I64 {
+    result: value
+    encoding_store(wrapping(result + PROCESS_SPEC_IO_PRIORITY), PROCESS_IO_PRIORITY_IDLE)
+    encoding_store(wrapping(result + PROCESS_SPEC_IO_PRIORITY_LEVEL), I64{0})
+    result
+}
+
+// `.memory_scope(bytes, high:, swap:)`: the child and its descendants run in
+// a cgroup v2 scope capped at `bytes` (memory.max), throttled past `high`
+// (memory.high) when `has_high`, with `swap` bytes of swap (memory.swap.max)
+// (ProcessScope.jet). Every word is plain, so clone copies them; launch
+// refuses a cap below 1, a high outside 1..cap, and a negative swap.
+#Export(c) jet_process_spec_memory_scope: fn(value: I64, bytes: I64, has_high: Bool, high: I64, swap_limit: I64) -> I64 {
+    result: value
+    encoding_store(wrapping(result + PROCESS_SPEC_MEMORY_SCOPE), if has_high { PROCESS_MEMORY_SCOPE_SET | PROCESS_MEMORY_SCOPE_HAS_HIGH } else { PROCESS_MEMORY_SCOPE_SET })
+    encoding_store(wrapping(result + PROCESS_SPEC_MEMORY_SCOPE_BYTES), int_saturated(bytes))
+    encoding_store(wrapping(result + PROCESS_SPEC_MEMORY_SCOPE_HIGH), if has_high { int_saturated(high) } else { I64{0} })
+    encoding_store(wrapping(result + PROCESS_SPEC_MEMORY_SCOPE_SWAP), int_saturated(swap_limit))
+    result
+}
+
+// `.isolate(ids:, network:)`: the child starts in a user and a mount
+// namespace of its own, and a network namespace with only its loopback up
+// unless `host_network`; the caller's uid and gid map to 0, or to themselves
+// when `caller_ids` (process_execution_isolation, HostSpawn's child).
+#Export(c) jet_process_spec_isolate: fn(value: I64, caller_ids: Bool, host_network: Bool) -> I64 {
+    result: value
+    ^flags: PROCESS_ISOLATE_SET
+    if caller_ids { flags |= PROCESS_ISOLATE_CALLER_IDS }
+    if host_network { flags |= PROCESS_ISOLATE_HOST_NETWORK }
+    encoding_store(wrapping(result + PROCESS_SPEC_ISOLATE), flags)
+    result
+}
+
+// `.bind(source, target)`: one more bind mount of `source` onto `target`,
+// made in the child's own mount namespace after the ones before it, before
+// exec. Launch refuses it without `.isolate()`.
+#Export(c) jet_process_spec_bind: fn(value: I64, source: I64, target: I64) -> I64 {
+    result: value
+    ^list: encoding_word(wrapping(result + PROCESS_SPEC_BINDS))
+    if (list == I64{0}) {
+        list = data_sequence_new(I64{1}, PROCESS_ENV_ROW_BYTES)
+        encoding_store(wrapping(result + PROCESS_SPEC_BINDS), list)
+    }
+    slot: data_sequence_reserve(list, PROCESS_ENV_ROW_BYTES)
+    jet_rt_string_clone_into(slot, source)
+    jet_rt_string_clone_into(wrapping(slot + PROCESS_ENV_ROW_TEXT), target)
+    encoding_store(wrapping(list + DATA_SEQUENCE_LENGTH), encoding_word(wrapping(list + DATA_SEQUENCE_LENGTH)) + I64{1})
+    result
+}
+
+process_spec_mode: fn(value: I64, mode: I64, field: I64) -> I64 {
+    // Frozen CAbiRoutes range_stop, not exact Int native() conversion.
+    if (mode < PROCESS_STREAM_STREAM || mode > PROCESS_STREAM_STDOUT) {
+        trap_native_index_range_stop()
+        if (jet_scheduler_native_propagate() != I64{0}) {
+            jet_rt_handle_drop_process_spec(value)
+            return I64{0}
+        }
+    }
+    if (field == PROCESS_SPEC_STDIN) { return process_spec_raw_replace(value, field, mode) }
+    result: value
+    encoding_store(wrapping(result + field), mode)
+    result
+}
+
+#Export(c) jet_process_spec_stdin: fn(value: I64, mode: I64) -> I64 {
+    process_spec_mode(value, mode, PROCESS_SPEC_STDIN)
+}
+
+#Export(c) jet_process_spec_stdout: fn(value: I64, mode: I64) -> I64 {
+    process_spec_mode(value, mode, PROCESS_SPEC_STDOUT)
+}
+
+#Export(c) jet_process_spec_stderr: fn(value: I64, mode: I64) -> I64 {
+    process_spec_mode(value, mode, PROCESS_SPEC_STDERR)
+}
+
+#Export(c) jet_process_spec_terminal: fn(value: I64) -> I64 {
+    result: value
+    jet_rt_handle_drop_terminal_policy(encoding_word(wrapping(result + PROCESS_SPEC_TERMINAL)))
+    encoding_store(wrapping(result + PROCESS_SPEC_TERMINAL), ui_carrier_terminal_policy_new(I64{80}, I64{24}, I64{1}))
+    result
+}
+
+#Export(c) jet_process_spec_terminal_with_policy: fn(value: I64, policy: I64) -> I64 {
+    result: value
+    jet_rt_handle_drop_terminal_policy(encoding_word(wrapping(result + PROCESS_SPEC_TERMINAL)))
+    encoding_store(wrapping(result + PROCESS_SPEC_TERMINAL), jet_rt_handle_clone_terminal_policy(policy))
+    result
+}
+
+// A Duration's ns crosses as a lent exact-Int carrier, from the Core.rows
+// Word route (Routes.jet lower_route_word_getter, CAbiRoutes `Duration { ns:
+// native(word) }`) and from the jet.runtime.process spec_timeout and
+// spec_cpu_time_limit bindings alike; a Duration always fits i64.
+process_duration_millis: fn(nanos: I64) -> I64 {
+    // Truncate towards zero before max(0).
+    millis: host_native_int(nanos) /% I64{1000000}
+    if (millis < I64{0}) { I64{0} } else { millis }
+}
+
+#Export(c) jet_process_spec_timeout: fn(value: I64, timeout: I64) -> I64 {
+    process_spec_raw_replace(value, PROCESS_SPEC_TIMEOUT, process_duration_millis(timeout))
+}
+
+#Export(c) jet_process_spec_cpu_time_limit: fn(value: I64, timeout: I64) -> I64 {
+    process_spec_raw_replace(value, PROCESS_SPEC_CPU_TIME_LIMIT, process_duration_millis(timeout))
 }

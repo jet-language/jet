@@ -1,14 +1,7 @@
-use {
-    alloc
-    int
-    scheduler
-    text
-}
-
 // Current native C route ABI, reusing E4 ownership and Unicode/search kernels.
 // Lists return count plus an owned word-column, exactly as CAbiRoutes list_out.
 #Export(c) jet_string_count_bytes: fn(value: I64) -> I64 {
-    int.jet_int_owned_from_i64(shared3.rt_text_len(value))
+    jet_int_owned_from_i64(rt_text_len(value))
 }
 
 // `s.capacity()`: the bytes `s` holds before it must grow; a static text,
@@ -17,23 +10,23 @@ use {
 // An owned value covering its owner's whole text answers the owner's room,
 // and inline bytes RT_TEXT_VALUE_INLINE_MAX.
 #Export(c) jet_string_capacity: fn(value: I64) -> I64 {
-    tag: shared3.rt_text_tag(value)
-    len: shared3.rt_text_len(value)
-    owner: if shared3.rt_text_tag_owned(tag) { shared3.rt_text_owner(tag) } else { I64{0} }
-    whole: owner != I64{0} && shared3.rt_text_data(owner) == shared3.rt_text_data(value) && shared3.rt_text_len(owner) == len
+    tag: rt_text_tag(value)
+    len: rt_text_len(value)
+    owner: if rt_text_tag_owned(tag) { rt_text_owner(tag) } else { I64{0} }
+    whole: owner != I64{0} && rt_text_data(owner) == rt_text_data(value) && rt_text_len(owner) == len
     cap: if {
         (tag > I64{0}) -> tag
-        whole && shared3.rt_text_tag(owner) > I64{0} -> shared3.rt_text_tag(owner)
-        shared3.rt_text_tag_inline(tag) -> shared3.RT_TEXT_VALUE_INLINE_MAX
+        whole && rt_text_tag(owner) > I64{0} -> rt_text_tag(owner)
+        rt_text_tag_inline(tag) -> RT_TEXT_VALUE_INLINE_MAX
         else -> len
     }
-    int.jet_int_owned_from_i64(cap)
+    jet_int_owned_from_i64(cap)
 }
 
 // `s.compare(other)`: -1, 0 or 1 by lexicographic UTF-8 byte order, read in
 // place; a proper prefix orders first.
 #Export(c) jet_text_compare: fn(left: I64, right: I64) -> I64 {
-    int.jet_int_owned_from_i64(text.jet_rt_string_compare(left, right))
+    jet_int_owned_from_i64(jet_rt_string_compare(left, right))
 }
 
 // `s.hash()`: the U64 bits of a non-cryptographic hash of the UTF-8 bytes,
@@ -44,13 +37,13 @@ use {
 // are mapped, and the mask drops them. Equal strings hash equal; values are
 // stable within one process run only.
 #Export(c) jet_string_hash: fn(value: I64) -> I64 {
-    data_value: shared3.rt_text_data(value)
-    len: shared3.rt_text_len(value)
+    data_value: rt_text_data(value)
+    len: rt_text_len(value)
     ^hash: wrapping(len * I64{-7046029254386353131}) ~ I64{-3750763034362895579}
     words: len & I64{-8}
     ^at: I64{0}
     loop at < words {
-        mixed: wrapping((hash ~ shared3.rt_text_word(wrapping(data_value + at))) * I64{-7046029254386353131})
+        mixed: wrapping((hash ~ rt_text_word(wrapping(data_value + at))) * I64{-7046029254386353131})
         hash = mixed ~ ((mixed >> I64{29}) & I64{34359738367})
         at = wrapping(at + I64{8})
     }
@@ -60,12 +53,12 @@ use {
         // Any address at offset <= 4088 within a 4KiB page stays in the mapped page.
         addr: wrapping(data_value + at)
         if ((addr & I64{4095}) <= I64{4088}) {
-            tail = shared3.rt_text_word(addr) & wrapping((I64{1} << ((len & I64{7}) * I64{8})) - I64{1})
+            tail = rt_text_word(addr) & wrapping((I64{1} << ((len & I64{7}) * I64{8})) - I64{1})
         } else {
             ^end: len
             loop end > at {
                 end = wrapping(end - I64{1})
-                tail = (tail << I64{8}) | shared3.rt_text_byte(wrapping(data_value + end))
+                tail = (tail << I64{8}) | rt_text_byte(wrapping(data_value + end))
             }
         }
         mixed: wrapping((hash ~ tail) * I64{-7046029254386353131})
@@ -84,20 +77,20 @@ rt_text_hash_fold: fn(hash: I64, word: I64) -> I64 {
 }
 
 #Export(c) jet_string_chars: fn(value: I64, output: I64) -> I64 {
-    count: text.jet_char_len(value)
+    count: jet_char_len(value)
     if (count > I64{1152921504606846975}) {
-        shared3.rt_seq_capacity_overflow_stop()
+        rt_seq_capacity_overflow_stop()
         return I64{0}
     }
-    words: if (count == I64{0}) { I64{0} } else { alloc.jet_rt_alloc(count * I64{8}, I64{8}) }
-    shared3.rt_text_store(output, words)
-    bytes: shared3.rt_text_data(value)
-    length: shared3.rt_text_len(value)
+    words: if (count == I64{0}) { I64{0} } else { jet_rt_alloc(count * I64{8}, I64{8}) }
+    rt_text_store(output, words)
+    bytes: rt_text_data(value)
+    length: rt_text_len(value)
     ^at: I64{0}
     ^index: I64{0}
     loop at < length {
-        shared3.rt_text_store(wrapping(words + index * I64{8}), shared3.rt_text_decode(wrapping(bytes + at)))
-        at += shared3.rt_text_width(wrapping(bytes + at))
+        rt_text_store(wrapping(words + index * I64{8}), rt_text_decode(wrapping(bytes + at)))
+        at += rt_text_width(wrapping(bytes + at))
         index += I64{1}
     }
     count
@@ -108,37 +101,37 @@ rt_text_hash_fold: fn(hash: I64, word: I64) -> I64 {
 #Export(c) jet_string_lines: fn(value: I64, output: I64) -> I64 {
     // LF terminates, one preceding CR is removed; a trailing LF has no extra
     // empty line. A bare final CR is ordinary text.
-    bytes: shared3.rt_text_data(value)
-    length: shared3.rt_text_len(value)
+    bytes: rt_text_data(value)
+    length: rt_text_len(value)
     ^count: I64{0}
     ^at: I64{0}
     loop at < length {
-        if (shared3.rt_text_byte(wrapping(bytes + at)) == I64{10}) { count += I64{1} }
+        if (rt_text_byte(wrapping(bytes + at)) == I64{10}) { count += I64{1} }
         at += I64{1}
     }
-    if (length != I64{0} && shared3.rt_text_byte(wrapping(wrapping(bytes + length) - I64{1})) != I64{10}) {
+    if (length != I64{0} && rt_text_byte(wrapping(wrapping(bytes + length) - I64{1})) != I64{10}) {
         count += I64{1}
     }
-    if (count > I64{9223372036854775807} /% shared3.RT_TEXT_VALUE_BYTES) {
-        shared3.rt_seq_capacity_overflow_stop()
+    if (count > I64{9223372036854775807} /% RT_TEXT_VALUE_BYTES) {
+        rt_seq_capacity_overflow_stop()
         return I64{0}
     }
-    words: if (count == I64{0}) { I64{0} } else { alloc.jet_rt_alloc(count * shared3.RT_TEXT_VALUE_BYTES, I64{8}) }
-    shared3.rt_text_store(output, words)
+    words: if (count == I64{0}) { I64{0} } else { jet_rt_alloc(count * RT_TEXT_VALUE_BYTES, I64{8}) }
+    rt_text_store(output, words)
     ^start: I64{0}
     ^index: I64{0}
     at = I64{0}
     loop at < length {
-        if (shared3.rt_text_byte(wrapping(bytes + at)) == I64{10}) {
-            end: if (at > start && shared3.rt_text_byte(wrapping(wrapping(bytes + at) - I64{1})) == I64{13}) { at - I64{1} } else { at }
-            shared3.rt_text_slice_into(wrapping(words + index * shared3.RT_TEXT_VALUE_BYTES), value, start, end)
+        if (rt_text_byte(wrapping(bytes + at)) == I64{10}) {
+            end: if (at > start && rt_text_byte(wrapping(wrapping(bytes + at) - I64{1})) == I64{13}) { at - I64{1} } else { at }
+            rt_text_slice_into(wrapping(words + index * RT_TEXT_VALUE_BYTES), value, start, end)
             index += I64{1}
             start = at + I64{1}
         }
         at += I64{1}
     }
     if (start < length) {
-        shared3.rt_text_slice_into(wrapping(words + index * shared3.RT_TEXT_VALUE_BYTES), value, start, length)
+        rt_text_slice_into(wrapping(words + index * RT_TEXT_VALUE_BYTES), value, start, length)
     }
     count
 }
@@ -148,44 +141,44 @@ rt_text_hash_fold: fn(hash: I64, word: I64) -> I64 {
 // has none. An ASCII byte is tested in place (space and bytes 9 through 13
 // are its White_Space); only a multi-byte scalar is decoded and looked up.
 #Export(c) jet_string_words: fn(value: I64, output: I64) -> I64 {
-    bytes: shared3.rt_text_data(value)
-    length: shared3.rt_text_len(value)
+    bytes: rt_text_data(value)
+    length: rt_text_len(value)
     ^count: I64{0}
     ^inside: false
     ^at: I64{0}
     loop at < length {
-        lead: shared3.rt_text_byte(wrapping(bytes + at))
+        lead: rt_text_byte(wrapping(bytes + at))
         ascii: lead < I64{128}
-        space: if ascii { lead == I64{32} || (lead >= I64{9} && lead <= I64{13}) } else { shared3.unicode_is_white_space(shared3.rt_text_decode(wrapping(bytes + at))) }
+        space: if ascii { lead == I64{32} || (lead >= I64{9} && lead <= I64{13}) } else { unicode_is_white_space(rt_text_decode(wrapping(bytes + at))) }
         if (!space && !inside) { count += I64{1} }
         inside = !space
-        width: if ascii { I64{1} } else { shared3.rt_text_width(wrapping(bytes + at)) }
+        width: if ascii { I64{1} } else { rt_text_width(wrapping(bytes + at)) }
         at += width
     }
-    if (count > I64{9223372036854775807} /% shared3.RT_TEXT_VALUE_BYTES) {
-        shared3.rt_seq_capacity_overflow_stop()
+    if (count > I64{9223372036854775807} /% RT_TEXT_VALUE_BYTES) {
+        rt_seq_capacity_overflow_stop()
         return I64{0}
     }
-    words: if (count == I64{0}) { I64{0} } else { alloc.jet_rt_alloc(count * shared3.RT_TEXT_VALUE_BYTES, I64{8}) }
-    shared3.rt_text_store(output, words)
+    words: if (count == I64{0}) { I64{0} } else { jet_rt_alloc(count * RT_TEXT_VALUE_BYTES, I64{8}) }
+    rt_text_store(output, words)
     ^start: I64{-1}
     ^index: I64{0}
     at = I64{0}
     loop at < length {
-        lead: shared3.rt_text_byte(wrapping(bytes + at))
+        lead: rt_text_byte(wrapping(bytes + at))
         ascii: lead < I64{128}
-        space: if ascii { lead == I64{32} || (lead >= I64{9} && lead <= I64{13}) } else { shared3.unicode_is_white_space(shared3.rt_text_decode(wrapping(bytes + at))) }
+        space: if ascii { lead == I64{32} || (lead >= I64{9} && lead <= I64{13}) } else { unicode_is_white_space(rt_text_decode(wrapping(bytes + at))) }
         if (space && start >= I64{0}) {
-            shared3.rt_text_slice_into(wrapping(words + index * shared3.RT_TEXT_VALUE_BYTES), value, start, at)
+            rt_text_slice_into(wrapping(words + index * RT_TEXT_VALUE_BYTES), value, start, at)
             index += I64{1}
             start = I64{-1}
         }
         if (!space && start < I64{0}) { start = at }
-        width: if ascii { I64{1} } else { shared3.rt_text_width(wrapping(bytes + at)) }
+        width: if ascii { I64{1} } else { rt_text_width(wrapping(bytes + at)) }
         at += width
     }
     if (start >= I64{0}) {
-        shared3.rt_text_slice_into(wrapping(words + index * shared3.RT_TEXT_VALUE_BYTES), value, start, length)
+        rt_text_slice_into(wrapping(words + index * RT_TEXT_VALUE_BYTES), value, start, length)
     }
     count
 }
@@ -193,173 +186,42 @@ rt_text_hash_fold: fn(hash: I64, word: I64) -> I64 {
 // The `count` times repeated text of `value` as the value at `out`; a
 // negative count repeats none. A stop leaves the empty text.
 #Export(c) jet_string_repeat_into: fn(out: I64, value: I64, count: I64) {
-    length: shared3.rt_text_len(value)
-    native: int.jet_int_owned_to_i64(count)
+    length: rt_text_len(value)
+    native: jet_int_owned_to_i64(count)
     times: if (native < I64{0}) { I64{0} } else { native }
-    if (scheduler.jet_scheduler_native_propagate() != I64{0} || times == I64{0} || length == I64{0}) {
-        shared3.rt_text_put_inline(out, I64{0}, I64{0})
+    if (jet_scheduler_native_propagate() != I64{0} || times == I64{0} || length == I64{0}) {
+        rt_text_put_inline(out, I64{0}, I64{0})
         return
     }
     if (times > I64{9223372036854775807} /% length) {
-        shared3.rt_seq_capacity_overflow_stop()
-        shared3.rt_text_put_inline(out, I64{0}, I64{0})
+        rt_seq_capacity_overflow_stop()
+        rt_text_put_inline(out, I64{0}, I64{0})
         return
     }
     total: length * times
-    result: shared3.rt_text_builder_with_capacity(total)
+    result: rt_text_builder_with_capacity(total)
     if (result == I64{0}) {
-        shared3.rt_text_put_inline(out, I64{0}, I64{0})
+        rt_text_put_inline(out, I64{0}, I64{0})
         return
     }
-    data_value: shared3.rt_text_data(result)
-    shared3.rt_text_bytes_copy(data_value, shared3.rt_text_data(value), length)
+    data_value: rt_text_data(result)
+    rt_text_bytes_copy(data_value, rt_text_data(value), length)
     ^filled: length
     // Doubling copies already initialized bytes, avoiding per-repeat dispatch.
     loop filled < total {
         chunk: if (filled < total - filled) { filled } else { total - filled }
-        shared3.rt_text_bytes_copy(wrapping(data_value + filled), data_value, chunk)
+        rt_text_bytes_copy(wrapping(data_value + filled), data_value, chunk)
         filled += chunk
     }
-    shared3.rt_text_store(wrapping(result + I64{8}), total)
-    text.jet_rt_string_builder_finish_into(out, result)
+    rt_text_store(wrapping(result + I64{8}), total)
+    jet_rt_string_builder_finish_into(out, result)
 }
 
-// A text with nothing to replace is its own result, shared, not copied.
-#Export(c) jet_string_replace_into: fn(out: I64, value: I64, from: I64, to: I64) {
-    matches: shared3.text_replace_count(value, from)
-    if (matches == I64{0}) {
-        text.jet_rt_string_clone_into(out, value)
-        return
-    }
-    text.jet_rt_string_builder_finish_into(out, shared3.text_replace_build(value, from, to, matches))
-}
-
-// The ASCII letters from `first` (65, 'A': to lower case; 97, 'a': to upper
-// case) through the 25 after it, among the `length` bytes at `data_value`,
-// flipped in place to the other case; every other byte stays.
-text_ascii_case: fn(data_value: I64, length: I64, first: I64) {
-    ^at: I64{0}
-    loop at < length {
-        byte: shared3.rt_text_byte(wrapping(data_value + at))
-        if (byte >= first && byte <= first + I64{25}) {
-            shared3.rt_text_put(wrapping(data_value + at), byte ~ I64{32})
-        }
-        at += I64{1}
-    }
-}
-
-rt_text_ascii_upper: fn(value: I64) -> I64 { shared3.rt_text_ascii(value, true) }
-
-// A fresh copy (rt_text_copy_into) owns its bytes alone, so the case maps
-// in place there (text_ascii_case's `first`).
-text_ascii_case_into: fn(out: I64, value: I64, first: I64) {
-    shared3.rt_text_copy_into(out, shared3.rt_text_data(value), shared3.rt_text_len(value))
-    text_ascii_case(shared3.rt_text_data(out), shared3.rt_text_len(out), first)
-}
-
-// Layout A twins (Text.jet "Layout A entries"): the result is the value at `out`.
-#Export(c) jet_string_copy_into: fn(out: I64, value: I64) { text.jet_rt_string_clone_into(out, value) }
-
-// The end offset (past the last byte taken) of `text.byte_slice(start..<end)`
-// (`start..=end` when `exclusive` is 0) in the `len` bytes at `data`: -1 when
-// the range runs backwards or a bound lies outside the text, -2 when a bound
-// falls inside a UTF-8 character (rt_text_byte_boundary). An inclusive range
-// is refused at the last byte before its end moves past it, so no bound
-// overflows. Reads only the two bound bytes.
-rt_text_byte_cut_end: fn(data_value: I64, len: I64, start: I64, end: I64, exclusive: U8) -> I64 {
-    if (start < I64{0} || end < start) { return I64{-1} }
-    if (exclusive == U8{0} && end >= len) { return I64{-1} }
-    last: if (exclusive == U8{0}) { end + I64{1} } else { end }
-    if (last > len) { return I64{-1} }
-    if !shared3.rt_text_byte_boundary(data_value, len, start) || !shared3.rt_text_byte_boundary(data_value, len, last) { return I64{-2} }
-    last
-}
-
-// `text.byte_slice(start..<end)` (`..=` when `exclusive` is 0) into `out`: a
-// frame view of `value`'s bytes (rt_text_view_into) when `view`, else the
-// slice as its own String (rt_text_slice_into, held inline when short). Both
-// bounds must lie in the text and between characters: a bound past the text,
-// a backwards range or a bound inside a character stops at the call's
-// location, as `slice` does (rt_text_slice_range), and leaves the empty
-// text. The result is 1, or 0 on the stop.
-rt_text_byte_slice_into: fn(out: I64, value: I64, start: I64, end: I64, exclusive: U8, view: Bool, file: I64, file_len: I64, line: I64) -> I64 {
-    data_value: shared3.rt_text_data(value)
-    len: shared3.rt_text_len(value)
-    last: rt_text_byte_cut_end(data_value, len, start, end, exclusive)
-    if (last < I64{0}) {
-        message: text.jet_rt_string_builder_new()
-        text.jet_rt_string_builder_push(message, shared3.rt_static_text("can't byte-slice "))
-        shared3.rt_text_push_number(message, len)
-        text.jet_rt_string_builder_push(message, shared3.rt_static_text(" bytes from "))
-        shared3.rt_text_push_number(message, start)
-        text.jet_rt_string_builder_push(message, shared3.rt_static_text(" to "))
-        shared3.rt_text_push_number(message, end)
-        if (last == I64{-2}) {
-            // The first bound that splits a character: the start, else the end.
-            inside: if shared3.rt_text_byte_boundary(data_value, len, start) { if (exclusive == U8{0}) { end + I64{1} } else { end } } else { start }
-            text.jet_rt_string_builder_push(message, shared3.rt_static_text(": byte "))
-            shared3.rt_text_push_number(message, inside)
-            text.jet_rt_string_builder_push(message, shared3.rt_static_text(" is inside a character"))
-        } else if (exclusive != U8{0}) {
-            text.jet_rt_string_builder_push(message, shared3.rt_static_text(" (exclusive)"))
-        } else {
-            text.jet_rt_string_builder_push(message, shared3.rt_static_text(" (inclusive)"))
-        }
-        shared3.rt_text_edit_stop(message, file, file_len, line)
-        shared3.rt_text_put_inline(out, I64{0}, I64{0})
-        return I64{0}
-    }
-    if (start == last) {
-        shared3.rt_text_put_inline(out, I64{0}, I64{0})
-    } else if view {
-        shared3.rt_text_view_into(out, value, start, last)
-    } else {
-        shared3.rt_text_slice_into(out, value, start, last)
-    }
-    I64{1}
-}
-
-// `text.byte_slice(range)` as its own String (JetIR BuildExpr.jet
-// ir_text_byte_slice_owned).
-#Export(c) jet_rt_text_byte_slice_owned_into: fn(out: I64, value: I64, start: I64, end: I64, exclusive: U8, file: I64, file_len: I64, line: I64) -> I64 {
-    rt_text_byte_slice_into(out, value, start, end, exclusive, false, file, file_len, line)
-}
-
-// `text.byte_slice(range)` as a zero-copy frame view when `value` outlives
-// it (JetIR BuildExpr.jet ir_text_piece); it never allocates.
-#Export(c) jet_rt_text_byte_slice_frame_into: fn(out: I64, value: I64, start: I64, end: I64, exclusive: U8, file: I64, file_len: I64, line: I64) -> I64 {
-    rt_text_byte_slice_into(out, value, start, end, exclusive, true, file, file_len, line)
-}
-
-#Export(c) jet_text_ascii_lower_into: fn(out: I64, value: I64) { text_ascii_case_into(out, value, I64{65}) }
-
-#Export(c) jet_text_ascii_upper_into: fn(out: I64, value: I64) { text_ascii_case_into(out, value, I64{97}) }
-
-// A stop leaves the empty text at `out` (rt_text_slice_range).
-#Export(c) jet_string_slice_into: fn(out: I64, value: I64, start: I64, end: I64, file: I64, line: I64) {
-    native_line: int.jet_int_owned_to_i64(line)
-    ^ok: scheduler.jet_scheduler_native_propagate() == I64{0}
-    if (ok && (native_line < I64{0} || native_line > I64{4294967295})) {
-        shared3.native_index_range_stop()
-        ok = false
-    }
-    first: if ok { int.jet_int_owned_to_i64(start) } else { I64{0} }
-    if ok { ok = scheduler.jet_scheduler_native_propagate() == I64{0} }
-    last: if ok { int.jet_int_owned_to_i64(end) } else { I64{0} }
-    if ok { ok = scheduler.jet_scheduler_native_propagate() == I64{0} }
-    if !ok {
-        shared3.rt_text_put_inline(out, I64{0}, I64{0})
-        return
-    }
-    _: shared3.rt_text_slice_range(value, first, last, U8{1}, shared3.rt_text_data(file), shared3.rt_text_len(file), native_line, out)
-}
-
-shared3: module {
 // How many places `value.replace(from, to)` replaces: each non-overlapping
 // `from`, or every scalar boundary when `from` is empty.
 text_replace_count: fn(value: I64, from: I64) -> I64 {
     width: rt_text_len(from)
-    if (width == I64{0}) { return text.jet_char_len(value) + I64{1} }
+    if (width == I64{0}) { return jet_char_len(value) + I64{1} }
     length: rt_text_len(value)
     ^matches: I64{0}
     ^at: I64{0}
@@ -406,6 +268,30 @@ text_replace_build: fn(value: I64, from: I64, to: I64, matches: I64) -> I64 {
     result
 }
 
+// A text with nothing to replace is its own result, shared, not copied.
+#Export(c) jet_string_replace_into: fn(out: I64, value: I64, from: I64, to: I64) {
+    matches: text_replace_count(value, from)
+    if (matches == I64{0}) {
+        jet_rt_string_clone_into(out, value)
+        return
+    }
+    jet_rt_string_builder_finish_into(out, text_replace_build(value, from, to, matches))
+}
+
+// The ASCII letters from `first` (65, 'A': to lower case; 97, 'a': to upper
+// case) through the 25 after it, among the `length` bytes at `data_value`,
+// flipped in place to the other case; every other byte stays.
+text_ascii_case: fn(data_value: I64, length: I64, first: I64) {
+    ^at: I64{0}
+    loop at < length {
+        byte: rt_text_byte(wrapping(data_value + at))
+        if (byte >= first && byte <= first + I64{25}) {
+            rt_text_put(wrapping(data_value + at), byte ~ I64{32})
+        }
+        at += I64{1}
+    }
+}
+
 // A fresh copy: the argument may be shared or a static literal, so its
 // bytes are never rewritten. The handle form serves the runtime records
 // that still hold handles.
@@ -416,4 +302,109 @@ rt_text_ascii: fn(value: I64, upper: Bool) -> I64 {
 }
 
 rt_text_ascii_lower: fn(value: I64) -> I64 { rt_text_ascii(value, false) }
+
+rt_text_ascii_upper: fn(value: I64) -> I64 { rt_text_ascii(value, true) }
+
+// A fresh copy (rt_text_copy_into) owns its bytes alone, so the case maps
+// in place there (text_ascii_case's `first`).
+text_ascii_case_into: fn(out: I64, value: I64, first: I64) {
+    rt_text_copy_into(out, rt_text_data(value), rt_text_len(value))
+    text_ascii_case(rt_text_data(out), rt_text_len(out), first)
+}
+
+// Layout A twins (Text.jet "Layout A entries"): the result is the value at `out`.
+#Export(c) jet_string_copy_into: fn(out: I64, value: I64) { jet_rt_string_clone_into(out, value) }
+
+// The end offset (past the last byte taken) of `text.byte_slice(start..<end)`
+// (`start..=end` when `exclusive` is 0) in the `len` bytes at `data`: -1 when
+// the range runs backwards or a bound lies outside the text, -2 when a bound
+// falls inside a UTF-8 character (rt_text_byte_boundary). An inclusive range
+// is refused at the last byte before its end moves past it, so no bound
+// overflows. Reads only the two bound bytes.
+rt_text_byte_cut_end: fn(data_value: I64, len: I64, start: I64, end: I64, exclusive: U8) -> I64 {
+    if (start < I64{0} || end < start) { return I64{-1} }
+    if (exclusive == U8{0} && end >= len) { return I64{-1} }
+    last: if (exclusive == U8{0}) { end + I64{1} } else { end }
+    if (last > len) { return I64{-1} }
+    if !rt_text_byte_boundary(data_value, len, start) || !rt_text_byte_boundary(data_value, len, last) { return I64{-2} }
+    last
+}
+
+// `text.byte_slice(start..<end)` (`..=` when `exclusive` is 0) into `out`: a
+// frame view of `value`'s bytes (rt_text_view_into) when `view`, else the
+// slice as its own String (rt_text_slice_into, held inline when short). Both
+// bounds must lie in the text and between characters: a bound past the text,
+// a backwards range or a bound inside a character stops at the call's
+// location, as `slice` does (rt_text_slice_range), and leaves the empty
+// text. The result is 1, or 0 on the stop.
+rt_text_byte_slice_into: fn(out: I64, value: I64, start: I64, end: I64, exclusive: U8, view: Bool, file: I64, file_len: I64, line: I64) -> I64 {
+    data_value: rt_text_data(value)
+    len: rt_text_len(value)
+    last: rt_text_byte_cut_end(data_value, len, start, end, exclusive)
+    if (last < I64{0}) {
+        message: jet_rt_string_builder_new()
+        jet_rt_string_builder_push(message, rt_static_text("can't byte-slice "))
+        rt_text_push_number(message, len)
+        jet_rt_string_builder_push(message, rt_static_text(" bytes from "))
+        rt_text_push_number(message, start)
+        jet_rt_string_builder_push(message, rt_static_text(" to "))
+        rt_text_push_number(message, end)
+        if (last == I64{-2}) {
+            // The first bound that splits a character: the start, else the end.
+            inside: if rt_text_byte_boundary(data_value, len, start) { if (exclusive == U8{0}) { end + I64{1} } else { end } } else { start }
+            jet_rt_string_builder_push(message, rt_static_text(": byte "))
+            rt_text_push_number(message, inside)
+            jet_rt_string_builder_push(message, rt_static_text(" is inside a character"))
+        } else if (exclusive != U8{0}) {
+            jet_rt_string_builder_push(message, rt_static_text(" (exclusive)"))
+        } else {
+            jet_rt_string_builder_push(message, rt_static_text(" (inclusive)"))
+        }
+        rt_text_edit_stop(message, file, file_len, line)
+        rt_text_put_inline(out, I64{0}, I64{0})
+        return I64{0}
+    }
+    if (start == last) {
+        rt_text_put_inline(out, I64{0}, I64{0})
+    } else if view {
+        rt_text_view_into(out, value, start, last)
+    } else {
+        rt_text_slice_into(out, value, start, last)
+    }
+    I64{1}
+}
+
+// `text.byte_slice(range)` as its own String (JetIR BuildExpr.jet
+// ir_text_byte_slice_owned).
+#Export(c) jet_rt_text_byte_slice_owned_into: fn(out: I64, value: I64, start: I64, end: I64, exclusive: U8, file: I64, file_len: I64, line: I64) -> I64 {
+    rt_text_byte_slice_into(out, value, start, end, exclusive, false, file, file_len, line)
+}
+
+// `text.byte_slice(range)` as a zero-copy frame view when `value` outlives
+// it (JetIR BuildExpr.jet ir_text_piece); it never allocates.
+#Export(c) jet_rt_text_byte_slice_frame_into: fn(out: I64, value: I64, start: I64, end: I64, exclusive: U8, file: I64, file_len: I64, line: I64) -> I64 {
+    rt_text_byte_slice_into(out, value, start, end, exclusive, true, file, file_len, line)
+}
+
+#Export(c) jet_text_ascii_lower_into: fn(out: I64, value: I64) { text_ascii_case_into(out, value, I64{65}) }
+
+#Export(c) jet_text_ascii_upper_into: fn(out: I64, value: I64) { text_ascii_case_into(out, value, I64{97}) }
+
+// A stop leaves the empty text at `out` (rt_text_slice_range).
+#Export(c) jet_string_slice_into: fn(out: I64, value: I64, start: I64, end: I64, file: I64, line: I64) {
+    native_line: jet_int_owned_to_i64(line)
+    ^ok: jet_scheduler_native_propagate() == I64{0}
+    if (ok && (native_line < I64{0} || native_line > I64{4294967295})) {
+        trap_native_index_range_stop()
+        ok = false
+    }
+    first: if ok { jet_int_owned_to_i64(start) } else { I64{0} }
+    if ok { ok = jet_scheduler_native_propagate() == I64{0} }
+    last: if ok { jet_int_owned_to_i64(end) } else { I64{0} }
+    if ok { ok = jet_scheduler_native_propagate() == I64{0} }
+    if !ok {
+        rt_text_put_inline(out, I64{0}, I64{0})
+        return
+    }
+    _: rt_text_slice_range(value, first, last, U8{1}, rt_text_data(file), rt_text_len(file), native_line, out)
 }

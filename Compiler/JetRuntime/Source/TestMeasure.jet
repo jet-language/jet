@@ -22,14 +22,6 @@
 //   3 done), +16 iterations run in the current batch, +24 batch size,
 //   +32 batch start ns, +40 warmup or sample index, +48 sample totals.
 
-use {
-    alloc
-    environment_leaves
-    environment_names
-    test_capture
-    text
-}
-
 MEASURE_WARMUPS: I64{5}
 
 MEASURE_SAMPLES: I64{20}
@@ -41,14 +33,14 @@ MEASURE_MAX_BATCH: I64{1073741824}
 MEASURE_STATE_BYTES: I64{56}
 
 #Export(c) jet_rt_test_measure_begin: fn() -> I64 {
-    state: alloc.jet_rt_alloc(MEASURE_STATE_BYTES, I64{8})
-    shared3.zero3(state, MEASURE_STATE_BYTES)
-    measuring: environment_leaves.jet_rt_env_present(environment_names.env_name_jet_test_measure())
+    state: jet_rt_alloc(MEASURE_STATE_BYTES, I64{8})
+    thread_zero(state, MEASURE_STATE_BYTES)
+    measuring: jet_rt_env_present(env_name_jet_test_measure())
     if measuring {
-        shared3.store7(state, I64{1})
-        samples: alloc.jet_rt_alloc(MEASURE_SAMPLES * I64{8}, I64{8})
-        shared3.zero3(samples, MEASURE_SAMPLES * I64{8})
-        shared3.store7(wrapping(state + I64{48}), samples)
+        trap_store(state, I64{1})
+        samples: jet_rt_alloc(MEASURE_SAMPLES * I64{8}, I64{8})
+        thread_zero(samples, MEASURE_SAMPLES * I64{8})
+        trap_store(wrapping(state + I64{48}), samples)
     }
     state
 }
@@ -56,76 +48,74 @@ MEASURE_STATE_BYTES: I64{56}
 // Whether the body runs once more. Each call after the first ends one
 // iteration.
 #Export(c) jet_rt_test_measure_next: fn(state: I64) -> Bool {
-    phase: shared3.word8(wrapping(state + I64{8}))
-    if (shared3.word8(state) == I64{0}) {
+    phase: trap_word(wrapping(state + I64{8}))
+    if (trap_word(state) == I64{0}) {
         if (phase != I64{0}) { return false }
-        shared3.store7(wrapping(state + I64{8}), I64{3})
+        trap_store(wrapping(state + I64{8}), I64{3})
         return true
     }
     if (phase == I64{0}) {
-        index: shared3.word8(wrapping(state + I64{40}))
+        index: trap_word(wrapping(state + I64{40}))
         if (index < MEASURE_WARMUPS) {
-            shared3.store7(wrapping(state + I64{40}), index + I64{1})
+            trap_store(wrapping(state + I64{40}), index + I64{1})
             return true
         }
-        shared3.store7(wrapping(state + I64{8}), I64{1})
-        shared3.store7(wrapping(state + I64{24}), I64{1})
-        shared3.store7(wrapping(state + I64{16}), I64{1})
-        shared3.store7(wrapping(state + I64{32}), shared3.now_ns3())
+        trap_store(wrapping(state + I64{8}), I64{1})
+        trap_store(wrapping(state + I64{24}), I64{1})
+        trap_store(wrapping(state + I64{16}), I64{1})
+        trap_store(wrapping(state + I64{32}), sync_now_ns())
         return true
     }
     if (phase == I64{3}) { return false }
-    done: shared3.word8(wrapping(state + I64{16}))
-    batch: shared3.word8(wrapping(state + I64{24}))
+    done: trap_word(wrapping(state + I64{16}))
+    batch: trap_word(wrapping(state + I64{24}))
     if (done < batch) {
-        shared3.store7(wrapping(state + I64{16}), done + I64{1})
+        trap_store(wrapping(state + I64{16}), done + I64{1})
         return true
     }
-    now: shared3.now_ns3()
-    elapsed: now - shared3.word8(wrapping(state + I64{32}))
+    now: sync_now_ns()
+    elapsed: now - trap_word(wrapping(state + I64{32}))
     if (phase == I64{1}) {
         if (elapsed < MEASURE_TARGET_NS && batch < MEASURE_MAX_BATCH) {
-            shared3.store7(wrapping(state + I64{24}), batch * I64{2})
+            trap_store(wrapping(state + I64{24}), batch * I64{2})
         } else {
-            shared3.store7(wrapping(state + I64{8}), I64{2})
-            shared3.store7(wrapping(state + I64{40}), I64{0})
+            trap_store(wrapping(state + I64{8}), I64{2})
+            trap_store(wrapping(state + I64{40}), I64{0})
         }
     } else {
-        index: shared3.word8(wrapping(state + I64{40}))
-        shared3.store7(wrapping(shared3.word8(wrapping(state + I64{48})) + index * I64{8}), elapsed)
-        shared3.store7(wrapping(state + I64{40}), index + I64{1})
+        index: trap_word(wrapping(state + I64{40}))
+        trap_store(wrapping(trap_word(wrapping(state + I64{48})) + index * I64{8}), elapsed)
+        trap_store(wrapping(state + I64{40}), index + I64{1})
         if (index + I64{1} == MEASURE_SAMPLES) {
-            shared3.store7(wrapping(state + I64{8}), I64{3})
+            trap_store(wrapping(state + I64{8}), I64{3})
             return false
         }
     }
-    shared3.store7(wrapping(state + I64{16}), I64{1})
-    shared3.store7(wrapping(state + I64{32}), shared3.now_ns3())
+    trap_store(wrapping(state + I64{16}), I64{1})
+    trap_store(wrapping(state + I64{32}), sync_now_ns())
     true
 }
 
 // Prints the record of a finished measurement and frees the state.
 #Export(c) jet_rt_test_measure_end: fn(state: I64) {
-    samples: shared3.word8(wrapping(state + I64{48}))
-    if (shared3.word8(state) != I64{0} && shared3.word8(wrapping(state + I64{8})) == I64{3}) {
-        target: text.jet_rt_string_builder_new()
-        text.jet_rt_string_builder_push(target, shared3.rt_static_text("\tjet-measure\t"))
-        shared3.rt_text_push_number(target, MEASURE_WARMUPS)
-        text.jet_rt_string_builder_push(target, shared3.rt_static_text("\t"))
-        shared3.rt_text_push_number(target, shared3.word8(wrapping(state + I64{24})))
-        text.jet_rt_string_builder_push(target, shared3.rt_static_text("\t"))
+    samples: trap_word(wrapping(state + I64{48}))
+    if (trap_word(state) != I64{0} && trap_word(wrapping(state + I64{8})) == I64{3}) {
+        target: jet_rt_string_builder_new()
+        jet_rt_string_builder_push(target, rt_static_text("\tjet-measure\t"))
+        rt_text_push_number(target, MEASURE_WARMUPS)
+        jet_rt_string_builder_push(target, rt_static_text("\t"))
+        rt_text_push_number(target, trap_word(wrapping(state + I64{24})))
+        jet_rt_string_builder_push(target, rt_static_text("\t"))
         ^index: I64{0}
         loop index < MEASURE_SAMPLES {
-            if (index != I64{0}) { text.jet_rt_string_builder_push(target, shared3.rt_static_text(",")) }
-            shared3.rt_text_push_number(target, shared3.word8(wrapping(samples + index * I64{8})))
+            if (index != I64{0}) { jet_rt_string_builder_push(target, rt_static_text(",")) }
+            rt_text_push_number(target, trap_word(wrapping(samples + index * I64{8})))
             index += I64{1}
         }
-        text.jet_rt_string_builder_push(target, shared3.rt_static_text("\tjet-measure-end\t"))
-        test_capture.jet_rt_test_print(target, true)
-        shared3.text_drop(target)
+        jet_rt_string_builder_push(target, rt_static_text("\tjet-measure-end\t"))
+        jet_rt_test_print(target, true)
+        test_text_drop(target)
     }
-    if (samples != I64{0}) { alloc.jet_rt_free(samples, MEASURE_SAMPLES * I64{8}, I64{8}) }
-    alloc.jet_rt_free(state, MEASURE_STATE_BYTES, I64{8})
+    if (samples != I64{0}) { jet_rt_free(samples, MEASURE_SAMPLES * I64{8}, I64{8}) }
+    jet_rt_free(state, MEASURE_STATE_BYTES, I64{8})
 }
-
-shared3: module {}

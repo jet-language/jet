@@ -1,5 +1,3 @@
-use alloc
-
 // Canonical native Mem observation counters; not the heap/Sentry range ledger.
 // Seven independent atomic words. 234/246/306/324 and
 // Arena/Bump/Fixed/Pool lifecycle callers update these hooks. x86-64 usize is 64
@@ -8,90 +6,81 @@ use alloc
 // deliberately NOT transactional. Root56:
 // arenas0/allocations8/live-bytes16/retained24/high-water32/
 // probe-allocations40/probe-bytes48. Only this provider owns these metric words.
-^registry_root: I64{0}
+^mem_registry_root: I64{0}
 
-#[Export(c), Startup(1, if_linked: [registry_root])]
+#[Export(c), Startup(1, if_linked: [mem_registry_root])]
 priv jet_rt_mem_registry_init: fn() {
-    if (registry_root != I64{0}) {
+    if (mem_registry_root != I64{0}) {
         return
     }
-    root: alloc.jet_rt_alloc(I64{56}, I64{8})
+    root: jet_rt_alloc(I64{56}, I64{8})
     ^at: I64{0}
     loop at < (I64{56}) {
-        shared3.sync_store(wrapping(root + at), I64{0})
+        sync_store(wrapping(root + at), I64{0})
         at += I64{8}
     }
-    registry_root = root
+    mem_registry_root = root
 }
 
-registry_unsigned_less: fn(left: I64, right: I64) -> Bool {
+mem_registry_unsigned_less: fn(left: I64, right: I64) -> Bool {
     (left ~ I64{-9223372036854775808}) < (right ~ I64{-9223372036854775808})
 }
 
-#Export(c) jet_rt_mem_arena_open: fn() { ^_: shared3.sync_add(registry_root, I64{1}) }
+#Export(c) jet_rt_mem_arena_open: fn() { ^_: sync_add(mem_registry_root, I64{1}) }
 
 #Export(c) jet_rt_mem_arena_alloc: fn(bytes: I64) {
-    ^_: shared3.sync_add(wrapping(registry_root + I64{8}), I64{1})
-    previous: shared3.sync_add(wrapping(registry_root + I64{16}), bytes)
+    ^_: sync_add(wrapping(mem_registry_root + I64{8}), I64{1})
+    previous: sync_add(wrapping(mem_registry_root + I64{16}), bytes)
     sum: wrapping(previous + bytes)
     // Saturate only the high-water candidate, not the live word.
-    live: if registry_unsigned_less(sum, previous) { I64{-1} } else { sum }
-    ^high: shared3.sync_load(wrapping(registry_root + I64{32}))
-    loop registry_unsigned_less(high, live) {
-        observed: shared3.sync_cas(wrapping(registry_root + I64{32}), high, live)
+    live: if mem_registry_unsigned_less(sum, previous) { I64{-1} } else { sum }
+    ^high: sync_load(wrapping(mem_registry_root + I64{32}))
+    loop mem_registry_unsigned_less(high, live) {
+        observed: sync_cas(wrapping(mem_registry_root + I64{32}), high, live)
         if observed == high { break }
         high = observed
     }
-    ^_: shared3.sync_add(wrapping(registry_root + I64{40}), I64{1})
-    ^_: shared3.sync_add(wrapping(registry_root + I64{48}), bytes)
+    ^_: sync_add(wrapping(mem_registry_root + I64{40}), I64{1})
+    ^_: sync_add(wrapping(mem_registry_root + I64{48}), bytes)
 }
 
 #Export(c) jet_rt_mem_arena_retain: fn(bytes: I64) {
-    ^_: shared3.sync_add(wrapping(registry_root + I64{24}), bytes)
+    ^_: sync_add(wrapping(mem_registry_root + I64{24}), bytes)
 }
 
 #Export(c) jet_rt_mem_arena_release: fn(bytes: I64) {
-    ^_: shared3.sync_add(wrapping(registry_root + I64{24}), wrapping(I64{0} - bytes))
+    ^_: sync_add(wrapping(mem_registry_root + I64{24}), wrapping(I64{0} - bytes))
 }
 
 #Export(c) jet_rt_mem_arena_reset: fn(allocations: I64, bytes: I64) {
-    ^_: shared3.sync_add(wrapping(registry_root + I64{8}), wrapping(I64{0} - allocations))
-    ^_: shared3.sync_add(wrapping(registry_root + I64{16}), wrapping(I64{0} - bytes))
+    ^_: sync_add(wrapping(mem_registry_root + I64{8}), wrapping(I64{0} - allocations))
+    ^_: sync_add(wrapping(mem_registry_root + I64{16}), wrapping(I64{0} - bytes))
 }
 
-#Export(c) jet_rt_mem_arena_close: fn() { ^_: shared3.sync_add(registry_root, I64{-1}) }
+#Export(c) jet_rt_mem_arena_close: fn() { ^_: sync_add(mem_registry_root, I64{-1}) }
 
 // The caller owns 24 aligned writable bytes. No missing-producer fallback:
 // zero is an actual counter value; heap allocations never masquerade as arenas.
 #Export(c) jet_rt_mem_resources: fn(out: I64) {
-    shared3.sync_store(out, shared3.sync_load(registry_root))
-    shared3.sync_store(wrapping(out + I64{8}), shared3.sync_load(wrapping(registry_root + I64{8})))
-    shared3.sync_store(wrapping(out + I64{16}), shared3.sync_load(wrapping(registry_root + I64{16})))
+    sync_store(out, sync_load(mem_registry_root))
+    sync_store(wrapping(out + I64{8}), sync_load(wrapping(mem_registry_root + I64{8})))
+    sync_store(wrapping(out + I64{16}), sync_load(wrapping(mem_registry_root + I64{16})))
 }
 
 // Caller owns 16 aligned writable bytes.
 #Export(c) jet_rt_mem_allocator_memory: fn(out: I64) {
-    shared3.sync_store(out, shared3.sync_load(wrapping(registry_root + I64{24})))
-    shared3.sync_store(wrapping(out + I64{8}), shared3.sync_load(wrapping(registry_root + I64{32})))
+    sync_store(out, sync_load(wrapping(mem_registry_root + I64{24})))
+    sync_store(wrapping(out + I64{8}), sync_load(wrapping(mem_registry_root + I64{32})))
 }
 
 // SeqCst stores/swaps:947-957 map to x86 locked exchanges, not ordinary release
 // stores. Probe reset/take never changes outstanding facts.
 #Export(c) jet_rt_mem_allocation_probe_reset: fn() {
-    ^_: shared3.sync_swap(wrapping(registry_root + I64{40}), I64{0})
-    ^_: shared3.sync_swap(wrapping(registry_root + I64{48}), I64{0})
+    ^_: sync_swap(wrapping(mem_registry_root + I64{40}), I64{0})
+    ^_: sync_swap(wrapping(mem_registry_root + I64{48}), I64{0})
 }
 
 #Export(c) jet_rt_mem_allocation_probe_take: fn(out: I64) {
-    shared3.sync_store(out, shared3.sync_swap(wrapping(registry_root + I64{40}), I64{0}))
-    shared3.sync_store(wrapping(out + I64{8}), shared3.sync_swap(wrapping(registry_root + I64{48}), I64{0}))
-}
-
-shared3: module {
-via_jet_rt_mem_arena_open: fn() { jet_rt_mem_arena_open() }
-via_jet_rt_mem_arena_alloc: fn(bytes: I64) { jet_rt_mem_arena_alloc(bytes) }
-via_jet_rt_mem_arena_retain: fn(bytes: I64) { jet_rt_mem_arena_retain(bytes) }
-via_jet_rt_mem_arena_release: fn(bytes: I64) { jet_rt_mem_arena_release(bytes) }
-via_jet_rt_mem_arena_reset: fn(allocations: I64, bytes: I64) { jet_rt_mem_arena_reset(allocations, bytes) }
-via_jet_rt_mem_arena_close: fn() { jet_rt_mem_arena_close() }
+    sync_store(out, sync_swap(wrapping(mem_registry_root + I64{40}), I64{0}))
+    sync_store(wrapping(out + I64{8}), sync_swap(wrapping(mem_registry_root + I64{48}), I64{0}))
 }

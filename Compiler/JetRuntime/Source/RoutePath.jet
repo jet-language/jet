@@ -4,34 +4,31 @@
 // touches the filesystem. Text results and kernel inputs are the lossy UTF-8
 // rendering, as the reference converts with to_string_lossy.
 
-use {
-    alloc
-    text_mod: text
-}
-
 // A Path handle holding a copy of `len` bytes at `data`.
 path_route_new: fn(data_value: I64, len: I64) -> I64 {
-    sequence: shared3.data_sequence_new(len, shared3.RT_HOST_U8_STRIDE)
-    bytes: shared3.rt_text_word(wrapping(sequence + shared3.DATA_SEQUENCE_DATA))
+    sequence: data_sequence_new(len, RT_HOST_U8_STRIDE)
+    bytes: rt_text_word(wrapping(sequence + DATA_SEQUENCE_DATA))
     ^at: I64{0}
     loop at < len {
-        shared3.host_u8_put(bytes, at, shared3.rt_text_byte(wrapping(data_value + at)))
+        host_u8_put(bytes, at, rt_text_byte(wrapping(data_value + at)))
         at += I64{1}
     }
-    shared3.rt_text_store(wrapping(sequence + shared3.DATA_SEQUENCE_LENGTH), len)
-    result: alloc.jet_rt_alloc(shared3.PATH_HANDLE_BYTES, I64{8})
-    shared3.store3(wrapping(result + shared3.PATH_HANDLE_SEQUENCE), sequence)
+    rt_text_store(wrapping(sequence + DATA_SEQUENCE_LENGTH), len)
+    result: jet_rt_alloc(PATH_HANDLE_BYTES, I64{8})
+    dyn_store(wrapping(result + PATH_HANDLE_SEQUENCE), sequence)
     result
 }
 
+path_route_from_text: fn(text: I64) -> I64 { path_route_new(rt_text_data(text), rt_text_len(text)) }
+
 // The shared lexical source: an owned text with every `\` spelled `/`.
 path_route_lexical: fn(text: I64) -> I64 {
-    result: shared3.rt_text_copy(shared3.rt_text_data(text), shared3.rt_text_len(text))
-    data_value: shared3.rt_text_data(result)
+    result: rt_text_copy(rt_text_data(text), rt_text_len(text))
+    data_value: rt_text_data(result)
     ^at: I64{0}
-    loop at < shared3.rt_text_len(result) {
-        if (shared3.rt_text_byte(wrapping(data_value + at)) == I64{92}) {
-            shared3.rt_text_put(wrapping(data_value + at), I64{47})
+    loop at < rt_text_len(result) {
+        if (rt_text_byte(wrapping(data_value + at)) == I64{92}) {
+            rt_text_put(wrapping(data_value + at), I64{47})
         }
         at += I64{1}
     }
@@ -40,15 +37,15 @@ path_route_lexical: fn(text: I64) -> I64 {
 
 // The lossy rendering of a handle, then its lexical source.
 path_route_source: fn(path: I64) -> I64 {
-    shown: alloc.jet_rt_alloc(shared3.RT_TEXT_VALUE_BYTES, I64{8})
-    shared3.path_handle_render(shown, path)
+    shown: jet_rt_alloc(RT_TEXT_VALUE_BYTES, I64{8})
+    path_handle_render(shown, path)
     result: path_route_lexical(shown)
-    text_mod.jet_rt_string_drop(shown)
-    alloc.jet_rt_free(shown, shared3.RT_TEXT_VALUE_BYTES, I64{8})
+    jet_rt_string_drop(shown)
+    jet_rt_free(shown, RT_TEXT_VALUE_BYTES, I64{8})
     result
 }
 
-path_route_byte: fn(data_value: I64, at: I64) -> I64 { shared3.rt_text_byte(wrapping(data_value + at)) }
+path_route_byte: fn(data_value: I64, at: I64) -> I64 { rt_text_byte(wrapping(data_value + at)) }
 
 // Components.trim_right on [start, end): the end of the last component,
 // skipping separators and "." components (a "." at `start` is the leading
@@ -91,7 +88,7 @@ path_route_file_name: fn(data_value: I64, len: I64, out: I64) -> I64 {
     floor: if rooted { I64{1} } else { I64{0} }
     start: path_route_component_start(data_value, floor, end)
     length: end - start
-    shared3.rt_text_store(out, start)
+    rt_text_store(out, start)
     if (length <= I64{0} || path_route_is_dot(data_value, start, length) || path_route_is_dot_dot(data_value, start, length)) {
         return I64{-1}
     }
@@ -110,18 +107,18 @@ path_route_extension_dot: fn(data_value: I64, start: I64, length: I64) -> I64 {
 }
 
 // PathBuf.from(text): the text's bytes.
-#Export(c) jet_path_from: fn(text: I64) -> I64 { shared3.path_route_from_text(text) }
+#Export(c) jet_path_from: fn(text: I64) -> I64 { path_route_from_text(text) }
 
 // PathBuf.push over both lexical sources (an absolute part replaces; otherwise
 // one separator unless the base is empty or ends in one).
 #Export(c) jet_path_join: fn(path: I64, other: I64) -> I64 {
     base: path_route_source(path)
     part: path_route_lexical(other)
-    joined: shared3.rt_fs_host_path_join(base, part)
-    text_mod.jet_rt_string_drop(base)
-    text_mod.jet_rt_string_drop(part)
-    result: shared3.path_route_from_text(joined)
-    text_mod.jet_rt_string_drop(joined)
+    joined: rt_fs_host_path_join(base, part)
+    jet_rt_string_drop(base)
+    jet_rt_string_drop(part)
+    result: path_route_from_text(joined)
+    jet_rt_string_drop(joined)
     result
 }
 
@@ -129,54 +126,54 @@ path_route_extension_dot: fn(data_value: I64, start: I64, length: I64) -> I64 {
 // to the last component, trimmed as Components.as_path trims it.
 #Export(c) jet_path_parent: fn(path: I64, some: I64) -> I64 {
     source: path_route_source(path)
-    data_value: shared3.rt_text_data(source)
-    len: shared3.rt_text_len(source)
+    data_value: rt_text_data(source)
+    len: rt_text_len(source)
     rooted: len > I64{0} && path_route_byte(data_value, I64{0}) == I64{47}
     floor: if rooted { I64{1} } else { I64{0} }
     end: path_route_trim_end(data_value, I64{0}, len, rooted)
     if (end <= floor) {
-        text_mod.jet_rt_string_drop(source)
+        jet_rt_string_drop(source)
         return I64{0}
     }
     start: path_route_component_start(data_value, floor, end)
     rest: path_route_trim_end(data_value, I64{0}, start, rooted)
-    shared3.rt_text_store(some, path_route_new(data_value, rest))
-    text_mod.jet_rt_string_drop(source)
+    rt_text_store(some, path_route_new(data_value, rest))
+    jet_rt_string_drop(source)
     I64{1}
 }
 
 #Export(c) jet_path_extension: fn(path: I64, some: I64) -> I64 {
     source: path_route_source(path)
-    data_value: shared3.rt_text_data(source)
-    slot: alloc.jet_rt_alloc(I64{8}, I64{8})
-    length: path_route_file_name(data_value, shared3.rt_text_len(source), slot)
-    start: shared3.rt_text_word(slot)
-    alloc.jet_rt_free(slot, I64{8}, I64{8})
+    data_value: rt_text_data(source)
+    slot: jet_rt_alloc(I64{8}, I64{8})
+    length: path_route_file_name(data_value, rt_text_len(source), slot)
+    start: rt_text_word(slot)
+    jet_rt_free(slot, I64{8}, I64{8})
     dot: if (length < I64{0}) { I64{-1} } else { path_route_extension_dot(data_value, start, length) }
     if (dot < I64{0}) {
-        text_mod.jet_rt_string_drop(source)
+        jet_rt_string_drop(source)
         return I64{0}
     }
-    shared3.rt_text_copy_into(some, wrapping(wrapping(data_value + dot) + I64{1}), start + length - dot - I64{1})
-    text_mod.jet_rt_string_drop(source)
+    rt_text_copy_into(some, wrapping(wrapping(data_value + dot) + I64{1}), start + length - dot - I64{1})
+    jet_rt_string_drop(source)
     I64{1}
 }
 
 #Export(c) jet_path_stem: fn(path: I64, some: I64) -> I64 {
     source: path_route_source(path)
-    data_value: shared3.rt_text_data(source)
-    slot: alloc.jet_rt_alloc(I64{8}, I64{8})
-    length: path_route_file_name(data_value, shared3.rt_text_len(source), slot)
-    start: shared3.rt_text_word(slot)
-    alloc.jet_rt_free(slot, I64{8}, I64{8})
+    data_value: rt_text_data(source)
+    slot: jet_rt_alloc(I64{8}, I64{8})
+    length: path_route_file_name(data_value, rt_text_len(source), slot)
+    start: rt_text_word(slot)
+    jet_rt_free(slot, I64{8}, I64{8})
     if (length < I64{0}) {
-        text_mod.jet_rt_string_drop(source)
+        jet_rt_string_drop(source)
         return I64{0}
     }
     dot: path_route_extension_dot(data_value, start, length)
     end: if (dot < I64{0}) { start + length } else { dot }
-    shared3.rt_text_copy_into(some, wrapping(data_value + start), end - start)
-    text_mod.jet_rt_string_drop(source)
+    rt_text_copy_into(some, wrapping(data_value + start), end - start)
+    jet_rt_string_drop(source)
     I64{1}
 }
 
@@ -192,49 +189,49 @@ path_route_parts: fn(data_value: I64, len: I64, parts: I64) -> Bool {
         loop at < len && path_route_byte(data_value, at) != (I64{47}) { at += I64{1} }
         length: at - first
         if path_route_is_dot(data_value, first, length) { skip }
-        shared3.rt_text_copy_into(path_route_push(parts), wrapping(data_value + first), length)
+        rt_text_copy_into(path_route_push(parts), wrapping(data_value + first), length)
     }
     rooted
 }
 
 // A word list (native List header) of owned String values.
-path_route_words: fn() -> I64 { shared3.data_sequence_new(I64{0}, shared3.RT_TEXT_VALUE_BYTES) }
+path_route_words: fn() -> I64 { data_sequence_new(I64{0}, RT_TEXT_VALUE_BYTES) }
 
 // The cell of a new last word, which the caller fills.
 path_route_push: fn(words: I64) -> I64 {
-    slot: shared3.data_sequence_reserve(words, shared3.RT_TEXT_VALUE_BYTES)
-    shared3.rt_text_store(wrapping(words + shared3.DATA_SEQUENCE_LENGTH), shared3.rt_text_word(wrapping(words + shared3.DATA_SEQUENCE_LENGTH)) + I64{1})
+    slot: data_sequence_reserve(words, RT_TEXT_VALUE_BYTES)
+    rt_text_store(wrapping(words + DATA_SEQUENCE_LENGTH), rt_text_word(wrapping(words + DATA_SEQUENCE_LENGTH)) + I64{1})
     slot
 }
 
 path_route_words_drop: fn(words: I64) {
-    count: shared3.rt_text_word(wrapping(words + shared3.DATA_SEQUENCE_LENGTH))
+    count: rt_text_word(wrapping(words + DATA_SEQUENCE_LENGTH))
     ^at: I64{0}
     loop at < count {
-        text_mod.jet_rt_string_drop(path_route_word(words, at))
+        jet_rt_string_drop(path_route_word(words, at))
         at += I64{1}
     }
-    capacity: shared3.rt_text_word(wrapping(words + shared3.DATA_SEQUENCE_CAPACITY))
+    capacity: rt_text_word(wrapping(words + DATA_SEQUENCE_CAPACITY))
     if (capacity != I64{0}) {
-        alloc.jet_rt_free(shared3.rt_text_word(wrapping(words + shared3.DATA_SEQUENCE_DATA)), capacity * shared3.RT_TEXT_VALUE_BYTES, I64{8})
+        jet_rt_free(rt_text_word(wrapping(words + DATA_SEQUENCE_DATA)), capacity * RT_TEXT_VALUE_BYTES, I64{8})
     }
-    alloc.jet_rt_free(words, shared3.DATA_SEQUENCE_BYTES, I64{8})
+    jet_rt_free(words, DATA_SEQUENCE_BYTES, I64{8})
 }
 
 path_route_word: fn(words: I64, at: I64) -> I64 {
-    wrapping(shared3.rt_text_word(wrapping(words + shared3.DATA_SEQUENCE_DATA)) + at * shared3.RT_TEXT_VALUE_BYTES)
+    wrapping(rt_text_word(wrapping(words + DATA_SEQUENCE_DATA)) + at * RT_TEXT_VALUE_BYTES)
 }
 
-path_route_count: fn(words: I64) -> I64 { shared3.rt_text_word(wrapping(words + shared3.DATA_SEQUENCE_LENGTH)) }
+path_route_count: fn(words: I64) -> I64 { rt_text_word(wrapping(words + DATA_SEQUENCE_LENGTH)) }
 
 path_route_pop: fn(words: I64) {
     count: path_route_count(words)
-    text_mod.jet_rt_string_drop(path_route_word(words, count - I64{1}))
-    shared3.rt_text_store(wrapping(words + shared3.DATA_SEQUENCE_LENGTH), count - I64{1})
+    jet_rt_string_drop(path_route_word(words, count - I64{1}))
+    rt_text_store(wrapping(words + DATA_SEQUENCE_LENGTH), count - I64{1})
 }
 
 path_route_text_is_dot_dot: fn(text: I64) -> Bool {
-    path_route_is_dot_dot(shared3.rt_text_data(text), I64{0}, shared3.rt_text_len(text))
+    path_route_is_dot_dot(rt_text_data(text), I64{0}, rt_text_len(text))
 }
 
 // jet_std_path_normalize: CurDir drops, ParentDir pops a kept Normal, stays as
@@ -242,8 +239,8 @@ path_route_text_is_dot_dot: fn(text: I64) -> Bool {
 #Export(c) jet_path_normalize: fn(path: I64) -> I64 {
     source: path_route_source(path)
     raw: path_route_words()
-    rooted: path_route_parts(shared3.rt_text_data(source), shared3.rt_text_len(source), raw)
-    text_mod.jet_rt_string_drop(source)
+    rooted: path_route_parts(rt_text_data(source), rt_text_len(source), raw)
+    jet_rt_string_drop(source)
     kept: path_route_words()
     ^depth: I64{0}
     ^at: I64{0}
@@ -254,24 +251,24 @@ path_route_text_is_dot_dot: fn(text: I64) -> Bool {
             if (depth > I64{0}) {
                 path_route_pop(kept)
                 depth -= I64{1}
-            } else if !rooted { text_mod.jet_rt_string_clone_into(path_route_push(kept), part) }
+            } else if !rooted { jet_rt_string_clone_into(path_route_push(kept), part) }
             skip
         }
-        text_mod.jet_rt_string_clone_into(path_route_push(kept), part)
+        jet_rt_string_clone_into(path_route_push(kept), part)
         depth += I64{1}
     }
     path_route_words_drop(raw)
-    text: text_mod.jet_rt_string_builder_new()
-    if rooted { shared3.rt_text_push_word(text, I64{47}, I64{1}) }
+    text: jet_rt_string_builder_new()
+    if rooted { rt_text_push_word(text, I64{47}, I64{1}) }
     at = I64{0}
     loop at < path_route_count(kept) {
-        if (at != I64{0}) { shared3.rt_text_push_word(text, I64{47}, I64{1}) }
-        text_mod.jet_rt_string_builder_push(text, path_route_word(kept, at))
+        if (at != I64{0}) { rt_text_push_word(text, I64{47}, I64{1}) }
+        jet_rt_string_builder_push(text, path_route_word(kept, at))
         at += I64{1}
     }
     path_route_words_drop(kept)
-    result: shared3.path_route_from_text(text)
-    text_mod.jet_rt_string_drop(text)
+    result: path_route_from_text(text)
+    jet_rt_string_drop(text)
     result
 }
 
@@ -280,8 +277,8 @@ path_route_text_is_dot_dot: fn(text: I64) -> Bool {
 path_route_containment_parts: fn(path: I64, parts: I64) -> Bool {
     source: path_route_source(path)
     raw: path_route_words()
-    rooted: path_route_parts(shared3.rt_text_data(source), shared3.rt_text_len(source), raw)
-    text_mod.jet_rt_string_drop(source)
+    rooted: path_route_parts(rt_text_data(source), rt_text_len(source), raw)
+    jet_rt_string_drop(source)
     ^at: I64{0}
     loop at < path_route_count(raw) {
         part: path_route_word(raw, at)
@@ -290,10 +287,10 @@ path_route_containment_parts: fn(path: I64, parts: I64) -> Bool {
             count: path_route_count(parts)
             if (count > I64{0} && !path_route_text_is_dot_dot(path_route_word(parts, count - I64{1}))) {
                 path_route_pop(parts)
-            } else if !rooted { text_mod.jet_rt_string_clone_into(path_route_push(parts), part) }
+            } else if !rooted { jet_rt_string_clone_into(path_route_push(parts), part) }
             skip
         }
-        text_mod.jet_rt_string_clone_into(path_route_push(parts), part)
+        jet_rt_string_clone_into(path_route_push(parts), part)
     }
     path_route_words_drop(raw)
     rooted
@@ -309,7 +306,7 @@ path_route_containment_parts: fn(path: I64, parts: I64) -> Bool {
     ^within: base_rooted == path_rooted && path_count >= base_count
     ^at: I64{0}
     loop within && at < base_count {
-        if !text_mod.jet_rt_string_eq(path_route_word(base_parts, at), path_route_word(path_parts, at)) {
+        if !jet_rt_string_eq(path_route_word(base_parts, at), path_route_word(path_parts, at)) {
             within = false
         }
         at += I64{1}
@@ -324,21 +321,17 @@ path_route_containment_parts: fn(path: I64, parts: I64) -> Bool {
 
 // (Unix): HOME when it is valid UTF-8, else the current directory, else empty.
 #Export(c) jet_path_home: fn() -> I64 {
-    home: shared3.rt_env_get(shared3.rt_static_text("HOME"))
+    home: rt_env_get(rt_static_text("HOME"))
     if (home != I64{0}) {
-        result: shared3.path_route_from_text(home)
-        text_mod.jet_rt_string_drop(home)
+        result: path_route_from_text(home)
+        jet_rt_string_drop(home)
         return result
     }
-    slot: alloc.jet_rt_alloc(I64{48}, I64{8})
-    found: shared3.sys_current_dir(slot, wrapping(slot + I64{24})) == I64{1}
+    slot: jet_rt_alloc(I64{48}, I64{8})
+    found: sys_current_dir(slot, wrapping(slot + I64{24})) == I64{1}
     text: if found { slot } else { wrapping(slot + I64{24}) }
-    result: shared3.path_route_from_text(if found { text } else { shared3.rt_static_text("") })
-    text_mod.jet_rt_string_drop(text)
-    alloc.jet_rt_free(slot, I64{48}, I64{8})
+    result: path_route_from_text(if found { text } else { rt_static_text("") })
+    jet_rt_string_drop(text)
+    jet_rt_free(slot, I64{48}, I64{8})
     result
-}
-
-shared3: module {
-path_route_from_text: fn(text: I64) -> I64 { path_route_new(rt_text_data(text), rt_text_len(text)) }
 }

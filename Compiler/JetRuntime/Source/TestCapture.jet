@@ -5,12 +5,6 @@
 // Begin/take nesting preserves the outer builder without copying its bytes.
 // Thread detach invokes the registered destructor, including on cancellation.
 
-use {
-    alloc
-    thread
-    trap
-}
-
 // Created by the first state a thread needs (test_state_ensure), which also
 // installs the capture as the host print's hook (Host.jet
 // host_print_capture_code): a program that never runs a test links no
@@ -19,71 +13,118 @@ use {
 
 // RuntimeLower resolves these checked function-address entries, never the bodies.
 rt_test_capture_abort_address: fn() -> I64 {
-    loop { trap.jet_rt_unreachable(I64{0}, I64{0}) }
+    loop { jet_rt_unreachable(I64{0}, I64{0}) }
 }
 
 rt_test_capture_print_address: fn() -> I64 {
-    loop { trap.jet_rt_unreachable(I64{0}, I64{0}) }
+    loop { jet_rt_unreachable(I64{0}, I64{0}) }
 }
 
 #Export(c) jet_rt_test_capture_init: fn() {
     if (test_stack_key != I64{0}) {
         return
     }
-    shared3.thread_lock(shared3.tls_registry)
+    sync_thread_lock(thread_tls_registry)
     if (test_stack_key == I64{0}) {
-        closure: alloc.jet_rt_alloc(I64{24}, I64{8})
-        shared3.store7(closure, I64{1})
-        shared3.store7(wrapping(closure + I64{8}), rt_test_capture_abort_address())
-        shared3.store7(wrapping(closure + I64{16}), I64{0})
-        shared3.print_capture_install(rt_test_capture_print_address())
+        closure: jet_rt_alloc(I64{24}, I64{8})
+        trap_store(closure, I64{1})
+        trap_store(wrapping(closure + I64{8}), rt_test_capture_abort_address())
+        trap_store(wrapping(closure + I64{16}), I64{0})
+        host_print_capture_install(rt_test_capture_print_address())
         #Raw("written under the TLS registry mutex") {
-            shared3.scope_stop_code = shared3.rt_test_scope_record_stop_address()
-            test_stack_key = shared3.tls_key_new_locked(closure, I64{0})
+            test_scope_stop_code = rt_test_scope_record_stop_address()
+            test_stack_key = thread_tls_key_new_locked(closure, I64{0})
         }
     }
-    shared3.thread_unlock(shared3.tls_registry)
+    sync_thread_unlock(thread_tls_registry)
+}
+
+test_capture_state: fn() -> I64 {
+    if (test_stack_key == I64{0}) { return I64{0} }
+    jet_rt_tls_get(test_stack_key)
+}
+
+test_state_ensure: fn() -> I64 {
+    jet_rt_test_capture_init()
+    ^state: test_capture_state()
+    if (state == I64{0}) {
+        state = jet_rt_alloc(I64{144}, I64{8})
+        thread_zero(state, I64{144})
+        jet_rt_tls_set(test_stack_key, state)
+    }
+    state
 }
 
 #Export(c) jet_rt_test_capture_begin: fn() {
-    state: shared3.test_state_ensure()
+    state: test_state_ensure()
     stack: wrapping(state + I64{8})
-    count: shared3.word8(stack)
-    shared3.words_grow(stack, count + I64{2})
-    data_value: shared3.word8(wrapping(stack + I64{16}))
-    shared3.store7(wrapping(data_value + count * I64{8}), I64{1})
-    shared3.store7(wrapping(data_value + (count + I64{1}) * I64{8}), shared3.word8(state))
-    shared3.store7(stack, count + I64{2})
-    shared3.store7(state, shared3.text_new2(I64{0}))
+    count: trap_word(stack)
+    thread_words_grow(stack, count + I64{2})
+    data_value: trap_word(wrapping(stack + I64{16}))
+    trap_store(wrapping(data_value + count * I64{8}), I64{1})
+    trap_store(wrapping(data_value + (count + I64{1}) * I64{8}), trap_word(state))
+    trap_store(stack, count + I64{2})
+    trap_store(state, test_text_new(I64{0}))
 }
 
-state_drop: fn(state: I64) {
+test_capture_state_drop: fn(state: I64) {
     stack: wrapping(state + I64{8})
-    capacity: shared3.word8(wrapping(stack + I64{8}))
+    capacity: trap_word(wrapping(stack + I64{8}))
     if (capacity != I64{0}) {
-        alloc.jet_rt_free(shared3.word8(wrapping(stack + I64{16})), capacity * I64{8}, I64{8})
+        jet_rt_free(trap_word(wrapping(stack + I64{16})), capacity * I64{8}, I64{8})
     }
-    shared3.scope_state_drop(state)
-    alloc.jet_rt_free(state, I64{144}, I64{8})
+    test_scope_state_drop(state)
+    jet_rt_free(state, I64{144}, I64{8})
+}
+
+// assertionStop136 tells the test harness whether the stop a test's root took
+// is a failed `assert`/`assert_eq`, a caught test failure, or an uncaught
+// runtime stop (panic, bounds, contract, sentry). Trap.jet trap_require_stop
+// marks an assertion 1 as it renders. Every stop record then settles the mark
+// (Scheduler.jet scheduler_stop_new): a rendered report under a pending mark
+// makes it 2, any other stop clears it. So only the assertion's own record
+// leaves 2. A thread with no test state has nothing to mark.
+test_stop_assertion_mark: fn() {
+    state: test_capture_state()
+    if (state != I64{0}) { trap_store(wrapping(state + I64{136}), I64{1}) }
+}
+
+test_stop_assertion_settle: fn(rendered: Bool) {
+    state: test_capture_state()
+    if (state == I64{0}) {
+        return
+    }
+    cell: wrapping(state + I64{136})
+    trap_store(cell, if (rendered && trap_word(cell) == I64{1}) { I64{2} } else { I64{0} })
+}
+
+// True when the last stop record was an assertion's report; clears the mark.
+test_stop_assertion_take: fn() -> Bool {
+    state: test_capture_state()
+    if (state == I64{0}) { return false }
+    cell: wrapping(state + I64{136})
+    marked: trap_word(cell) == I64{2}
+    trap_store(cell, I64{0})
+    marked
 }
 
 #Export(c) jet_rt_test_capture_take: fn() -> I64 {
-    state: shared3.capture_state()
+    state: test_capture_state()
     if (state == I64{0}) {
-        trap.jet_rt_unreachable(I64{0}, I64{0})
+        jet_rt_unreachable(I64{0}, I64{0})
         return I64{0}
     }
     stack: wrapping(state + I64{8})
-    count: shared3.word8(stack)
-    data_value: shared3.word8(wrapping(stack + I64{16}))
-    if (count < I64{2} || shared3.word8(wrapping(data_value + (count - I64{2}) * I64{8})) != I64{1}) {
-        trap.jet_rt_unreachable(I64{0}, I64{0})
+    count: trap_word(stack)
+    data_value: trap_word(wrapping(stack + I64{16}))
+    if (count < I64{2} || trap_word(wrapping(data_value + (count - I64{2}) * I64{8})) != I64{1}) {
+        jet_rt_unreachable(I64{0}, I64{0})
         return I64{0}
     }
-    result: shared3.word8(state)
-    previous: shared3.word8(wrapping(data_value + (count - I64{1}) * I64{8}))
-    shared3.store7(state, previous)
-    shared3.store7(stack, count - I64{2})
+    result: trap_word(state)
+    previous: trap_word(wrapping(data_value + (count - I64{1}) * I64{8}))
+    trap_store(state, previous)
+    trap_store(stack, count - I64{2})
     result
 }
 
@@ -91,19 +132,19 @@ state_drop: fn(state: I64) {
 // its supplied state rather than looking up a cell that is already empty.
 #Export(c) jet_rt_test_capture_abort: fn(_closure: I64, state: I64) -> I64 {
     stack: wrapping(state + I64{8})
-    ^count: shared3.word8(stack)
-    data_value: shared3.word8(wrapping(stack + I64{16}))
-    ^current: shared3.word8(state)
+    ^count: trap_word(stack)
+    data_value: trap_word(wrapping(stack + I64{16}))
+    ^current: trap_word(state)
     loop count > (I64{0}) {
-        if (count < I64{2} || shared3.word8(wrapping(data_value + (count - I64{2}) * I64{8})) != I64{1}) {
-            trap.jet_rt_unreachable(I64{0}, I64{0})
+        if (count < I64{2} || trap_word(wrapping(data_value + (count - I64{2}) * I64{8})) != I64{1}) {
+            jet_rt_unreachable(I64{0}, I64{0})
             return I64{0}
         }
-        shared3.text_drop(current)
-        current = shared3.word8(wrapping(data_value + (count - I64{1}) * I64{8}))
+        test_text_drop(current)
+        current = trap_word(wrapping(data_value + (count - I64{1}) * I64{8}))
         count -= I64{2}
     }
-    state_drop(state)
+    test_capture_state_drop(state)
     I64{0}
 }
 
@@ -113,12 +154,12 @@ state_drop: fn(state: I64) {
 // Text.jet appends the line (a borrowed view of the builder survives its
 // growth) and its newline.
 #Export(c) jet_rt_test_capture_print: fn(text: I64) -> Bool {
-    state: shared3.capture_state()
+    state: test_capture_state()
     if (state == I64{0}) { return false }
-    builder: shared3.word8(state)
+    builder: trap_word(state)
     if (builder == I64{0}) { return false }
-    shared3.rt_text_append(builder, shared3.rt_text_data(text), shared3.rt_text_len(text))
-    shared3.rt_text_append_raw_word(builder, I64{10}, I64{1})
+    rt_text_append(builder, rt_text_data(text), rt_text_len(text))
+    rt_text_append_raw_word(builder, I64{10}, I64{1})
     true
 }
 
@@ -131,54 +172,5 @@ state_drop: fn(state: I64) {
 // Native test Print syntax must always execute inside its unit's capture.
 // Outside a unit (the package `test: fn` setup) there is no capture frame: print to stdout.
 #Export(c) jet_rt_test_print: fn(text: I64, flush: Bool) {
-    if !jet_rt_test_capture_print(text) { _: shared3.text_failure(text, true, false, flush) }
-}
-
-shared3: module {
-capture_state: fn() -> I64 {
-    if (test_stack_key == I64{0}) { return I64{0} }
-    thread.jet_rt_tls_get(test_stack_key)
-}
-
-test_state_ensure: fn() -> I64 {
-    jet_rt_test_capture_init()
-    ^state: capture_state()
-    if (state == I64{0}) {
-        state = alloc.jet_rt_alloc(I64{144}, I64{8})
-        zero3(state, I64{144})
-        thread.jet_rt_tls_set(test_stack_key, state)
-    }
-    state
-}
-
-// assertionStop136 tells the test harness whether the stop a test's root took
-// is a failed `assert`/`assert_eq`, a caught test failure, or an uncaught
-// runtime stop (panic, bounds, contract, sentry). Trap.jet trap_require_stop
-// marks an assertion 1 as it renders. Every stop record then settles the mark
-// (Scheduler.jet scheduler_stop_new): a rendered report under a pending mark
-// makes it 2, any other stop clears it. So only the assertion's own record
-// leaves 2. A thread with no test state has nothing to mark.
-test_stop_assertion_mark: fn() {
-    state: capture_state()
-    if (state != I64{0}) { store7(wrapping(state + I64{136}), I64{1}) }
-}
-
-test_stop_assertion_settle: fn(rendered: Bool) {
-    state: capture_state()
-    if (state == I64{0}) {
-        return
-    }
-    cell: wrapping(state + I64{136})
-    store7(cell, if (rendered && word8(cell) == I64{1}) { I64{2} } else { I64{0} })
-}
-
-// True when the last stop record was an assertion's report; clears the mark.
-test_stop_assertion_take: fn() -> Bool {
-    state: capture_state()
-    if (state == I64{0}) { return false }
-    cell: wrapping(state + I64{136})
-    marked: word8(cell) == I64{2}
-    store7(cell, I64{0})
-    marked
-}
+    if !jet_rt_test_capture_print(text) { _: host_stdio_text_failure(text, true, false, flush) }
 }

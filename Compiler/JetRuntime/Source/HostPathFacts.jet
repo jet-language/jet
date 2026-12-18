@@ -2,108 +2,6 @@
 // Core owns every public policy: false-on-error, current-directory joins,
 // fallbacks and naming.
 
-use {
-    alloc
-    host_files
-    scheduler
-    text_mod: text
-}
-
-// std.fs.metadata(path).is_dir(), following links; the error is the
-// io.Error Display text ("<description> (os error N)").
-#Export(c) jet_fs_metadata_directory_raw: fn(path: I64, ok: I64, error: I64) -> I64 {
-    if shared3.fs_text_has_nul(path) {
-        text_mod.jet_rt_string_clone_into(error, shared3.rt_static_text("file name contained an unexpected NUL byte"))
-        return I64{0}
-    }
-    scratch: alloc.jet_rt_alloc(I64{160}, I64{8})
-    host_files.jet_fs_stat_raw(path, true, scratch, wrapping(scratch + I64{128}))
-    failed: shared3.rt_text_word(wrapping(scratch + I64{128})) != I64{0}
-    code: shared3.rt_text_word(wrapping(scratch + I64{136}))
-    directory: (shared3.rt_text_word(wrapping(scratch + I64{16})) & I64{61440}) == I64{16384}
-    alloc.jet_rt_free(scratch, I64{160}, I64{8})
-    if failed {
-        text_mod.jet_rt_string_builder_finish_into(error, shared3.host_errno_cause(code))
-        return I64{0}
-    }
-    shared3.rt_text_put(ok, if directory { I64{1} } else { I64{0} })
-    I64{1}
-}
-
-// Unix Path.is_absolute: the path has a root.
-#Export(c) jet_fs_host_path_is_absolute_raw: fn(path: I64) -> Bool {
-    shared3.rt_text_len(path) != I64{0} && shared3.rt_text_byte(shared3.rt_text_data(path)) == I64{47}
-}
-
-// Unix PathBuf.push: an absolute path replaces base; otherwise a separator
-// joins unless base is empty or already ends in one ("a" + "" is "a/").
-#Export(c) jet_fs_host_path_join_raw_into: fn(out: I64, base: I64, path: I64) {
-    if jet_fs_host_path_is_absolute_raw(path) {
-        text_mod.jet_rt_string_clone_into(out, path)
-        return
-    }
-    shared3.rt_text_settle(out, shared3.rt_fs_host_path_join(base, path))
-}
-
-// std.env.temp_dir on Unix: TMPDIR from the host process environment
-// (present, even empty, wins), else /tmp. Never the logical overlay.
-#Export(c) jet_fs_temp_directory_raw_into: fn(out: I64) { shared3.rt_text_settle(out, shared3.rt_fs_temp_directory()) }
-
-// SystemTime.now().duration_since(UNIX_EPOCH).as_nanos() as full decimal
-// text; a pre-epoch clock is unavailable with empty text.
-#Export(c) jet_fs_temp_path_sample_raw: fn(available: I64, nanos_out: I64) {
-    sample: shared3.time_clock_read(I64{0})
-    seconds: shared3.sync_load(sample)
-    nanos: shared3.sync_load(wrapping(sample + I64{8}))
-    text: text_mod.jet_rt_string_builder_new()
-    if (seconds >= I64{0}) {
-        if (seconds == I64{0}) { shared3.rt_text_push_number(text, nanos) } else {
-            shared3.rt_text_push_number(text, seconds)
-            ^divisor: I64{100000000}
-            loop divisor > (I64{0}) {
-                shared3.rt_text_push_word(text, I64{48} + (nanos /% divisor) %% I64{10}, I64{1})
-                divisor = divisor /% I64{10}
-            }
-        }
-    }
-    shared3.rt_text_put(available, if (seconds >= I64{0}) { I64{1} } else { I64{0} })
-    text_mod.jet_rt_string_builder_finish_into(nanos_out, text)
-}
-
-// File.open, seek(Start(offset)), then ONE read of up to count bytes; the
-// result is truncated to what that read returned. No EINTR retry on read.
-#Export(c) jet_files_read_at_os: fn(path: I64, offset: I64, count: I64, output: I64, len: I64, error: I64) -> I64 {
-    start: shared3.host_native_int(offset)
-    if (scheduler.jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
-    limit: shared3.host_native_int(count)
-    if (scheduler.jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
-    if !shared3.fs_path(path, shared3.HOST_IO_OP_READ, error) { return I64{0} }
-    name: shared3.fd_c_fs_path(path)
-    ^fd: I64{0}
-    loop {
-        fd = shared3.host_sys_open(name, I64{524288}, I64{0})
-        if (fd != I64{-4}) { break }
-    }
-    shared3.fd_c_fs_path_drop(name)
-    if (fd < I64{0}) { return shared3.fs_errno(shared3.HOST_IO_OP_READ, path, -fd, error) }
-    sought: shared3.host_sys_lseek(fd, start, I64{0})
-    if (sought < I64{0}) {
-        ^_: shared3.host_sys_close(fd)
-        return shared3.fs_errno(shared3.HOST_IO_OP_READ, path, -sought, error)
-    }
-    capacity: if (limit == I64{0}) { I64{1} } else { limit }
-    bytes: alloc.jet_rt_alloc(capacity, I64{8})
-    got: shared3.host_sys_read(fd, bytes, limit)
-    ^_: shared3.host_sys_close(fd)
-    if (got < I64{0}) {
-        alloc.jet_rt_free(bytes, capacity, I64{8})
-        return shared3.fs_errno(shared3.HOST_IO_OP_READ, path, -got, error)
-    }
-    shared3.bytes_take(bytes, capacity, got, output, len)
-    I64{1}
-}
-
-shared3: module {
 fs_text_has_nul: fn(path: I64) -> Bool {
     ^at: I64{0}
     loop at < rt_text_len(path) {
@@ -111,6 +9,42 @@ fs_text_has_nul: fn(path: I64) -> Bool {
         at += I64{1}
     }
     false
+}
+
+// std.fs.metadata(path).is_dir(), following links; the error is the
+// io.Error Display text ("<description> (os error N)").
+#Export(c) jet_fs_metadata_directory_raw: fn(path: I64, ok: I64, error: I64) -> I64 {
+    if fs_text_has_nul(path) {
+        jet_rt_string_clone_into(error, rt_static_text("file name contained an unexpected NUL byte"))
+        return I64{0}
+    }
+    scratch: jet_rt_alloc(I64{160}, I64{8})
+    jet_fs_stat_raw(path, true, scratch, wrapping(scratch + I64{128}))
+    failed: rt_text_word(wrapping(scratch + I64{128})) != I64{0}
+    code: rt_text_word(wrapping(scratch + I64{136}))
+    directory: (rt_text_word(wrapping(scratch + I64{16})) & I64{61440}) == I64{16384}
+    jet_rt_free(scratch, I64{160}, I64{8})
+    if failed {
+        jet_rt_string_builder_finish_into(error, host_errno_cause(code))
+        return I64{0}
+    }
+    rt_text_put(ok, if directory { I64{1} } else { I64{0} })
+    I64{1}
+}
+
+// Unix Path.is_absolute: the path has a root.
+#Export(c) jet_fs_host_path_is_absolute_raw: fn(path: I64) -> Bool {
+    rt_text_len(path) != I64{0} && rt_text_byte(rt_text_data(path)) == I64{47}
+}
+
+// Unix PathBuf.push: an absolute path replaces base; otherwise a separator
+// joins unless base is empty or already ends in one ("a" + "" is "a/").
+#Export(c) jet_fs_host_path_join_raw_into: fn(out: I64, base: I64, path: I64) {
+    if jet_fs_host_path_is_absolute_raw(path) {
+        jet_rt_string_clone_into(out, path)
+        return
+    }
+    rt_text_settle(out, rt_fs_host_path_join(base, path))
 }
 
 // jet_fs_host_path_join_raw_into's join as a fresh owner; an absolute `path`
@@ -125,9 +59,13 @@ rt_fs_host_path_join: fn(base: I64, path: I64) -> I64 {
     if (length != I64{0} && rt_text_byte(wrapping(wrapping(rt_text_data(base) + length) - I64{1})) != I64{47}) {
         rt_text_push_word(result, I64{47}, I64{1})
     }
-    text_mod.jet_rt_string_builder_push(result, path)
+    jet_rt_string_builder_push(result, path)
     result
 }
+
+// std.env.temp_dir on Unix: TMPDIR from the host process environment
+// (present, even empty, wins), else /tmp. Never the logical overlay.
+#Export(c) jet_fs_temp_directory_raw_into: fn(out: I64) { rt_text_settle(out, rt_fs_temp_directory()) }
 
 // jet_fs_temp_directory_raw_into's directory as a fresh handle.
 rt_fs_temp_directory: fn() -> I64 {
@@ -135,4 +73,57 @@ rt_fs_temp_directory: fn() -> I64 {
     if (value != I64{0}) { return value }
     rt_static_text("/tmp")
 }
+
+// SystemTime.now().duration_since(UNIX_EPOCH).as_nanos() as full decimal
+// text; a pre-epoch clock is unavailable with empty text.
+#Export(c) jet_fs_temp_path_sample_raw: fn(available: I64, nanos_out: I64) {
+    sample: time_clock_read(I64{0})
+    seconds: sync_load(sample)
+    nanos: sync_load(wrapping(sample + I64{8}))
+    text: jet_rt_string_builder_new()
+    if (seconds >= I64{0}) {
+        if (seconds == I64{0}) { rt_text_push_number(text, nanos) } else {
+            rt_text_push_number(text, seconds)
+            ^divisor: I64{100000000}
+            loop divisor > (I64{0}) {
+                rt_text_push_word(text, I64{48} + (nanos /% divisor) %% I64{10}, I64{1})
+                divisor = divisor /% I64{10}
+            }
+        }
+    }
+    rt_text_put(available, if (seconds >= I64{0}) { I64{1} } else { I64{0} })
+    jet_rt_string_builder_finish_into(nanos_out, text)
+}
+
+// File.open, seek(Start(offset)), then ONE read of up to count bytes; the
+// result is truncated to what that read returned. No EINTR retry on read.
+#Export(c) jet_files_read_at_os: fn(path: I64, offset: I64, count: I64, output: I64, len: I64, error: I64) -> I64 {
+    start: host_native_int(offset)
+    if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
+    limit: host_native_int(count)
+    if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
+    if !compiler_fs_path(path, HOST_IO_OP_READ, error) { return I64{0} }
+    name: fd_c_fs_path(path)
+    ^fd: I64{0}
+    loop {
+        fd = host_sys_open(name, I64{524288}, I64{0})
+        if (fd != I64{-4}) { break }
+    }
+    fd_c_fs_path_drop(name)
+    if (fd < I64{0}) { return compiler_fs_errno(HOST_IO_OP_READ, path, -fd, error) }
+    sought: host_sys_lseek(fd, start, I64{0})
+    if (sought < I64{0}) {
+        ^_: host_sys_close(fd)
+        return compiler_fs_errno(HOST_IO_OP_READ, path, -sought, error)
+    }
+    capacity: if (limit == I64{0}) { I64{1} } else { limit }
+    bytes: jet_rt_alloc(capacity, I64{8})
+    got: host_sys_read(fd, bytes, limit)
+    ^_: host_sys_close(fd)
+    if (got < I64{0}) {
+        jet_rt_free(bytes, capacity, I64{8})
+        return compiler_fs_errno(HOST_IO_OP_READ, path, -got, error)
+    }
+    compiler_fs_bytes_take(bytes, capacity, got, output, len)
+    I64{1}
 }

@@ -13,22 +13,17 @@
 //   fdStates@32 (LEAF_LEDGER_MAX_FDS I64 words: 0=never, 1=owned-open, 2=foreign-open, 3=closed),
 //   maps@32800 (LEAF_LEDGER_MAX_MAPS triples: [base@0, length@8, owner@16]).
 
-use {
-    alloc
-    trap
-}
+LEAF_LEDGER_MAX_FDS: I64{4096}
 
-MAX_FDS: I64{4096}
+LEAF_LEDGER_MAX_MAPS: I64{256}
 
-MAX_MAPS: I64{256}
+LEAF_LEDGER_FD_OFFSET: I64{32}
 
-FD_OFFSET: I64{32}
+LEAF_LEDGER_MAP_OFFSET: I64{32800}
 
-MAP_OFFSET: I64{32800}
+LEAF_LEDGER_MAP_STRIDE: I64{24}
 
-MAP_STRIDE: I64{24}
-
-LEDGER_BYTES: I64{38944}
+LEAF_LEDGER_BYTES: I64{38944}
 
 LEAF_FD_NONE: I64{0}
 
@@ -58,17 +53,20 @@ LEAF_VERDICT_R0812: I64{812}
 
 LEAF_VERDICT_R0813: I64{813}
 
-alloc_table: fn() -> I64 {
-    table: alloc.jet_rt_alloc(LEDGER_BYTES, I64{8})
-    shared3.zero3(table, LEDGER_BYTES)
+// Process-wide checked-mode shadow ledger table; 0 when `--checked-alloc` is off.
+^leaf_ledger_live: I64{0}
+
+leaf_ledger_alloc_table: fn() -> I64 {
+    table: jet_rt_alloc(LEAF_LEDGER_BYTES, I64{8})
+    thread_zero(table, LEAF_LEDGER_BYTES)
     table
 }
 
-free_table: fn(table: I64) {
+leaf_ledger_free_table: fn(table: I64) {
     ^page: table
     loop page != I64{0} {
-        following: shared3.sync_load(wrapping(page + I64{24}))
-        alloc.jet_rt_free(page, LEDGER_BYTES, I64{8})
+        following: sync_load(wrapping(page + I64{24}))
+        jet_rt_free(page, LEAF_LEDGER_BYTES, I64{8})
         page = following
     }
 }
@@ -76,61 +74,61 @@ free_table: fn(table: I64) {
 // Sparse extension pages share the head lock. Never treat a large fd or
 // the 257th concurrent mapping as an untracked success. Each page can
 // store both a block of fd states and an unrelated block of mappings.
-extend: fn(last: I64, fd_base: I64) -> I64 {
-    page: alloc_table()
-    shared3.sync_store(wrapping(page + I64{8}), fd_base)
-    shared3.sync_store(wrapping(last + I64{24}), page)
+leaf_ledger_extend: fn(last: I64, fd_base: I64) -> I64 {
+    page: leaf_ledger_alloc_table()
+    sync_store(wrapping(page + I64{8}), fd_base)
+    sync_store(wrapping(last + I64{24}), page)
     page
 }
 
-fd_state: fn(table: I64, fd: I64, create: Bool) -> I64 {
-    if (fd < MAX_FDS) { return fd_slot(table, fd) }
-    index: fd % MAX_FDS
+leaf_ledger_fd_state: fn(table: I64, fd: I64, create: Bool) -> I64 {
+    if (fd < LEAF_LEDGER_MAX_FDS) { return leaf_ledger_fd_slot(table, fd) }
+    index: fd % LEAF_LEDGER_MAX_FDS
     base: fd - index
     ^page: table
-    loop shared3.sync_load(wrapping(page + I64{8})) != base {
-        following: shared3.sync_load(wrapping(page + I64{24}))
+    loop sync_load(wrapping(page + I64{8})) != base {
+        following: sync_load(wrapping(page + I64{24}))
         if (following == I64{0}) {
             if !create { return I64{0} }
-            return fd_slot(extend(page, base), index)
+            return leaf_ledger_fd_slot(leaf_ledger_extend(page, base), index)
         }
         page = following
     }
-    fd_slot(page, index)
+    leaf_ledger_fd_slot(page, index)
 }
 
-fd_slot: fn(table: I64, fd: I64) -> I64 {
-    wrapping(wrapping(table + FD_OFFSET) + fd * I64{8})
+leaf_ledger_fd_slot: fn(table: I64, fd: I64) -> I64 {
+    wrapping(wrapping(table + LEAF_LEDGER_FD_OFFSET) + fd * I64{8})
 }
 
-map_slot: fn(table: I64, index: I64) -> I64 {
-    wrapping(wrapping(table + MAP_OFFSET) + index * MAP_STRIDE)
+leaf_ledger_map_slot: fn(table: I64, index: I64) -> I64 {
+    wrapping(wrapping(table + LEAF_LEDGER_MAP_OFFSET) + index * LEAF_LEDGER_MAP_STRIDE)
 }
 
 // Pure transition: record an open descriptor (`owned`: true for runtime-owned
 // handles, false for foreign/raw descriptors). Returns LEAF_VERDICT_OK.
-model_open: fn(table: I64, fd: I64, owned: Bool) -> I64 {
+leaf_ledger_model_open: fn(table: I64, fd: I64, owned: Bool) -> I64 {
     if (table == I64{0} || fd < I64{0}) { return LEAF_VERDICT_OK }
-    slot: fd_state(table, fd, true)
-    prev: shared3.sync_load(slot)
+    slot: leaf_ledger_fd_state(table, fd, true)
+    prev: sync_load(slot)
     if (prev == LEAF_FD_OWNED) {
-        shared3.sync_store(wrapping(table + I64{16}), wrapping(shared3.sync_load(wrapping(table + I64{16})) - I64{1}))
+        sync_store(wrapping(table + I64{16}), wrapping(sync_load(wrapping(table + I64{16})) - I64{1}))
     }
     state: if owned { LEAF_FD_OWNED } else { LEAF_FD_FOREIGN }
-    shared3.sync_store(slot, state)
+    sync_store(slot, state)
     if owned {
-        shared3.sync_store(wrapping(table + I64{16}), wrapping(shared3.sync_load(wrapping(table + I64{16})) + I64{1}))
+        sync_store(wrapping(table + I64{16}), wrapping(sync_load(wrapping(table + I64{16})) + I64{1}))
     }
     LEAF_VERDICT_OK
 }
 
 // Pure transition: check a descriptor use (read/write/stat/ioctl).
 // Returns LEAF_VERDICT_R0808 when `fd` was previously closed.
-model_use: fn(table: I64, fd: I64) -> I64 {
+leaf_ledger_model_use: fn(table: I64, fd: I64) -> I64 {
     if (table == I64{0} || fd < I64{0}) { return LEAF_VERDICT_OK }
-    slot: fd_state(table, fd, false)
+    slot: leaf_ledger_fd_state(table, fd, false)
     if (slot == I64{0}) { return LEAF_VERDICT_OK }
-    state: shared3.sync_load(slot)
+    state: sync_load(slot)
     if (state == LEAF_FD_CLOSED) { return LEAF_VERDICT_R0808 }
     LEAF_VERDICT_OK
 }
@@ -139,37 +137,37 @@ model_use: fn(table: I64, fd: I64) -> I64 {
 // close leaf rather than the owning handle's Close/finish path.
 // Returns LEAF_VERDICT_R0809 on double close, LEAF_VERDICT_R0810 on raw close
 // of an owned fd, else LEAF_VERDICT_OK.
-model_close: fn(table: I64, fd: I64, raw_close: Bool) -> I64 {
+leaf_ledger_model_close: fn(table: I64, fd: I64, raw_close: Bool) -> I64 {
     if (table == I64{0} || fd < I64{0}) { return LEAF_VERDICT_OK }
-    slot: fd_state(table, fd, true)
-    state: shared3.sync_load(slot)
+    slot: leaf_ledger_fd_state(table, fd, true)
+    state: sync_load(slot)
     if (state == LEAF_FD_CLOSED) { return LEAF_VERDICT_R0809 }
     if (raw_close && state == LEAF_FD_OWNED) { return LEAF_VERDICT_R0810 }
     if (state == LEAF_FD_OWNED) {
-        shared3.sync_store(wrapping(table + I64{16}), wrapping(shared3.sync_load(wrapping(table + I64{16})) - I64{1}))
+        sync_store(wrapping(table + I64{16}), wrapping(sync_load(wrapping(table + I64{16})) - I64{1}))
     }
-    shared3.sync_store(slot, LEAF_FD_CLOSED)
+    sync_store(slot, LEAF_FD_CLOSED)
     LEAF_VERDICT_OK
 }
 
 // Pure transition: record a mapping `[base, base + length)`.
-model_map: fn(table: I64, base: I64, length: I64, owned: Bool) -> I64 {
+leaf_ledger_model_map: fn(table: I64, base: I64, length: I64, owned: Bool) -> I64 {
     if (table == I64{0} || base == I64{0} || length <= I64{0}) { return LEAF_VERDICT_OK }
     ^page: table
     loop page != I64{0} {
         ^i: I64{0}
-        loop i < MAX_MAPS {
-            entry: map_slot(page, i)
-            if (shared3.sync_load(wrapping(entry + I64{16})) == LEAF_MAP_FREE) {
-                shared3.sync_store(entry, base)
-                shared3.sync_store(wrapping(entry + I64{8}), length)
-                shared3.sync_store(wrapping(entry + I64{16}), if owned { LEAF_MAP_OWNED } else { LEAF_MAP_FOREIGN })
+        loop i < LEAF_LEDGER_MAX_MAPS {
+            entry: leaf_ledger_map_slot(page, i)
+            if (sync_load(wrapping(entry + I64{16})) == LEAF_MAP_FREE) {
+                sync_store(entry, base)
+                sync_store(wrapping(entry + I64{8}), length)
+                sync_store(wrapping(entry + I64{16}), if owned { LEAF_MAP_OWNED } else { LEAF_MAP_FOREIGN })
                 return LEAF_VERDICT_OK
             }
             i += I64{1}
         }
-        following: shared3.sync_load(wrapping(page + I64{24}))
-        page = if (following != I64{0}) { following } else { extend(page, I64{-1}) }
+        following: sync_load(wrapping(page + I64{24}))
+        page = if (following != I64{0}) { following } else { leaf_ledger_extend(page, I64{-1}) }
     }
     LEAF_VERDICT_OK
 }
@@ -177,17 +175,17 @@ model_map: fn(table: I64, base: I64, length: I64, owned: Bool) -> I64 {
 // Pure transition: check a shared-memory write `[offset, offset + length)`
 // inside the mapping starting at `base`. Returns LEAF_VERDICT_R0811 when out
 // of bounds or overflowing.
-model_shared_write: fn(table: I64, base: I64, offset: I64, length: I64) -> I64 {
+leaf_ledger_model_shared_write: fn(table: I64, base: I64, offset: I64, length: I64) -> I64 {
     if (table == I64{0}) { return LEAF_VERDICT_OK }
     if (offset < I64{0} || length < I64{0}) { return LEAF_VERDICT_R0811 }
     ^page: table
     loop page != I64{0} {
         ^i: I64{0}
-        loop i < MAX_MAPS {
-            entry: map_slot(page, i)
-            owner: shared3.sync_load(wrapping(entry + I64{16}))
-            if (owner != LEAF_MAP_FREE && shared3.sync_load(entry) == base) {
-                mapped_len: shared3.sync_load(wrapping(entry + I64{8}))
+        loop i < LEAF_LEDGER_MAX_MAPS {
+            entry: leaf_ledger_map_slot(page, i)
+            owner: sync_load(wrapping(entry + I64{16}))
+            if (owner != LEAF_MAP_FREE && sync_load(entry) == base) {
+                mapped_len: sync_load(wrapping(entry + I64{8}))
                 if (offset > mapped_len || length > wrapping(mapped_len - offset)) {
                     return LEAF_VERDICT_R0811
                 }
@@ -195,161 +193,156 @@ model_shared_write: fn(table: I64, base: I64, offset: I64, length: I64) -> I64 {
             }
             i += I64{1}
         }
-        page = shared3.sync_load(wrapping(page + I64{24}))
+        page = sync_load(wrapping(page + I64{24}))
     }
     LEAF_VERDICT_R0811
 }
 
 // Pure transition: unmap `[base, base + length)`. Requires an exact match on
 // an owned mapping; returns LEAF_VERDICT_R0812 on partial or foreign unmap.
-model_unmap: fn(table: I64, base: I64, length: I64) -> I64 {
+leaf_ledger_model_unmap: fn(table: I64, base: I64, length: I64) -> I64 {
     if (table == I64{0} || length <= I64{0}) { return LEAF_VERDICT_R0812 }
     ^page: table
     loop page != I64{0} {
         ^i: I64{0}
-        loop i < MAX_MAPS {
-            entry: map_slot(page, i)
-            owner: shared3.sync_load(wrapping(entry + I64{16}))
+        loop i < LEAF_LEDGER_MAX_MAPS {
+            entry: leaf_ledger_map_slot(page, i)
+            owner: sync_load(wrapping(entry + I64{16}))
             if (owner != LEAF_MAP_FREE) {
-                ebase: shared3.sync_load(entry)
-                elen: shared3.sync_load(wrapping(entry + I64{8}))
+                ebase: sync_load(entry)
+                elen: sync_load(wrapping(entry + I64{8}))
                 if (ebase == base && elen == length) {
                     if (owner != LEAF_MAP_OWNED) { return LEAF_VERDICT_R0812 }
-                    shared3.sync_store(wrapping(entry + I64{16}), LEAF_MAP_FREE)
+                    sync_store(wrapping(entry + I64{16}), LEAF_MAP_FREE)
                     return LEAF_VERDICT_OK
                 }
             }
             i += I64{1}
         }
-        page = shared3.sync_load(wrapping(page + I64{24}))
+        page = sync_load(wrapping(page + I64{24}))
     }
     LEAF_VERDICT_R0812
 }
 
 // Pure transition: returns the first leaked owned fd >= 0, or -1 when clean.
-model_leaked_fd: fn(table: I64) -> I64 {
-    if (table == I64{0} || shared3.sync_load(wrapping(table + I64{16})) <= I64{0}) { return I64{-1} }
+leaf_ledger_model_leaked_fd: fn(table: I64) -> I64 {
+    if (table == I64{0} || sync_load(wrapping(table + I64{16})) <= I64{0}) { return I64{-1} }
     ^page: table
     loop page != I64{0} {
-        base: shared3.sync_load(wrapping(page + I64{8}))
+        base: sync_load(wrapping(page + I64{8}))
         ^fd: I64{0}
-        loop base >= I64{0} && fd < MAX_FDS {
-            if (shared3.sync_load(fd_slot(page, fd)) == LEAF_FD_OWNED) {
+        loop base >= I64{0} && fd < LEAF_LEDGER_MAX_FDS {
+            if (sync_load(leaf_ledger_fd_slot(page, fd)) == LEAF_FD_OWNED) {
                 return base + fd
             }
             fd += I64{1}
         }
-        page = shared3.sync_load(wrapping(page + I64{24}))
+        page = sync_load(wrapping(page + I64{24}))
     }
     I64{-1}
 }
 
 // Stops through the existing coded runtime-fault path (no process-ending stop
 // path added outside Trap.jet jet_rt_coded_stop).
-ledger_stop: fn(verdict: I64) {
+leaf_ledger_stop: fn(verdict: I64) {
     if (verdict == LEAF_VERDICT_R0808) {
-        trap.jet_rt_coded_stop(shared3.rt_static_text("R0808"), shared3.trap_what_r0808_text())
+        jet_rt_coded_stop(rt_static_text("R0808"), trap_what_r0808_text())
         return
     }
     if (verdict == LEAF_VERDICT_R0809) {
-        trap.jet_rt_coded_stop(shared3.rt_static_text("R0809"), shared3.trap_what_r0809_text())
+        jet_rt_coded_stop(rt_static_text("R0809"), trap_what_r0809_text())
         return
     }
     if (verdict == LEAF_VERDICT_R0810) {
-        trap.jet_rt_coded_stop(shared3.rt_static_text("R0810"), shared3.trap_what_r0810_text())
+        jet_rt_coded_stop(rt_static_text("R0810"), trap_what_r0810_text())
         return
     }
     if (verdict == LEAF_VERDICT_R0811) {
-        trap.jet_rt_coded_stop(shared3.rt_static_text("R0811"), shared3.trap_what_r0811_text())
+        jet_rt_coded_stop(rt_static_text("R0811"), trap_what_r0811_text())
         return
     }
     if (verdict == LEAF_VERDICT_R0812) {
-        trap.jet_rt_coded_stop(shared3.rt_static_text("R0812"), shared3.trap_what_r0812_text())
+        jet_rt_coded_stop(rt_static_text("R0812"), trap_what_r0812_text())
         return
     }
     if (verdict == LEAF_VERDICT_R0813) {
-        trap.jet_rt_coded_stop(shared3.rt_static_text("R0813"), shared3.trap_what_r0813_text())
+        jet_rt_coded_stop(rt_static_text("R0813"), trap_what_r0813_text())
         return
     }
 }
 
-#Export(c) jet_rt_leaf_ledger_record_open: fn(fd: I64, owned: I64) {
-    table: shared3.ledger_live
-    if (table == I64{0}) { return }
-    shared3.thread_lock(table)
-    ^_: model_open(table, fd, owned != I64{0})
-    shared3.thread_unlock(table)
-}
-
-#Export(c) jet_rt_leaf_ledger_record_close: fn(fd: I64, raw_close: I64) {
-    table: shared3.ledger_live
-    if (table == I64{0}) { return }
-    shared3.thread_lock(table)
-    verdict: model_close(table, fd, raw_close != I64{0})
-    shared3.thread_unlock(table)
-    if (verdict != LEAF_VERDICT_OK) { ledger_stop(verdict) }
-}
-
-#Export(c) jet_rt_leaf_ledger_check_use: fn(fd: I64) {
-    table: shared3.ledger_live
-    if (table == I64{0}) { return }
-    shared3.thread_lock(table)
-    verdict: model_use(table, fd)
-    shared3.thread_unlock(table)
-    if (verdict != LEAF_VERDICT_OK) { ledger_stop(verdict) }
-}
-
-#Export(c) jet_rt_leaf_ledger_record_map: fn(base: I64, length: I64, owned: I64) {
-    table: shared3.ledger_live
-    if (table == I64{0}) { return }
-    shared3.thread_lock(table)
-    ^_: model_map(table, base, length, owned != I64{0})
-    shared3.thread_unlock(table)
-}
-
-#Export(c) jet_rt_leaf_ledger_check_shared_write: fn(base: I64, offset: I64, length: I64) {
-    table: shared3.ledger_live
-    if (table == I64{0}) { return }
-    shared3.thread_lock(table)
-    verdict: model_shared_write(table, base, offset, length)
-    shared3.thread_unlock(table)
-    if (verdict != LEAF_VERDICT_OK) { ledger_stop(verdict) }
-}
-
-#Export(c) jet_rt_leaf_ledger_check_unmap: fn(base: I64, length: I64) {
-    table: shared3.ledger_live
-    if (table == I64{0}) { return }
-    shared3.thread_lock(table)
-    verdict: model_unmap(table, base, length)
-    shared3.thread_unlock(table)
-    if (verdict != LEAF_VERDICT_OK) { ledger_stop(verdict) }
-}
-
-shared3: module {
-// Process-wide checked-mode shadow ledger table; 0 when `--checked-alloc` is off.
-^ledger_live: I64{0}
-
 // Installs the live checked-mode shadow ledger (called by Alloc.jet
 // jet_rt_alloc_check_init before any user thread exists).
-priv(package) leaf_ledger_enable_checked: fn() {
-    if (ledger_live == I64{0}) {
+priv leaf_ledger_enable_checked: fn() {
+    if (leaf_ledger_live == I64{0}) {
         startup_claim(I64{0})
-        ledger_live = alloc_table()
-        check_arm(I64{1})
+        leaf_ledger_live = leaf_ledger_alloc_table()
+        leaf_check_arm(I64{1})
         startup_release()
     }
 }
 
 // Exit sweep under `--checked-alloc` (called from Alloc.jet
 // jet_rt_alloc_check_sweep): stops with R0813 if any owned fd remains open.
-check_exit: fn() {
-    table: ledger_live
+leaf_ledger_check_exit: fn() {
+    table: leaf_ledger_live
     if (table == I64{0}) { return }
-    thread_lock(table)
-    leaked: model_leaked_fd(table)
-    thread_unlock(table)
+    sync_thread_lock(table)
+    leaked: leaf_ledger_model_leaked_fd(table)
+    sync_thread_unlock(table)
     if (leaked >= I64{0}) {
-        ledger_stop(LEAF_VERDICT_R0813)
+        leaf_ledger_stop(LEAF_VERDICT_R0813)
     }
 }
+
+#Export(c) jet_rt_leaf_ledger_record_open: fn(fd: I64, owned: I64) {
+    table: leaf_ledger_live
+    if (table == I64{0}) { return }
+    sync_thread_lock(table)
+    ^_: leaf_ledger_model_open(table, fd, owned != I64{0})
+    sync_thread_unlock(table)
+}
+
+#Export(c) jet_rt_leaf_ledger_record_close: fn(fd: I64, raw_close: I64) {
+    table: leaf_ledger_live
+    if (table == I64{0}) { return }
+    sync_thread_lock(table)
+    verdict: leaf_ledger_model_close(table, fd, raw_close != I64{0})
+    sync_thread_unlock(table)
+    if (verdict != LEAF_VERDICT_OK) { leaf_ledger_stop(verdict) }
+}
+
+#Export(c) jet_rt_leaf_ledger_check_use: fn(fd: I64) {
+    table: leaf_ledger_live
+    if (table == I64{0}) { return }
+    sync_thread_lock(table)
+    verdict: leaf_ledger_model_use(table, fd)
+    sync_thread_unlock(table)
+    if (verdict != LEAF_VERDICT_OK) { leaf_ledger_stop(verdict) }
+}
+
+#Export(c) jet_rt_leaf_ledger_record_map: fn(base: I64, length: I64, owned: I64) {
+    table: leaf_ledger_live
+    if (table == I64{0}) { return }
+    sync_thread_lock(table)
+    ^_: leaf_ledger_model_map(table, base, length, owned != I64{0})
+    sync_thread_unlock(table)
+}
+
+#Export(c) jet_rt_leaf_ledger_check_shared_write: fn(base: I64, offset: I64, length: I64) {
+    table: leaf_ledger_live
+    if (table == I64{0}) { return }
+    sync_thread_lock(table)
+    verdict: leaf_ledger_model_shared_write(table, base, offset, length)
+    sync_thread_unlock(table)
+    if (verdict != LEAF_VERDICT_OK) { leaf_ledger_stop(verdict) }
+}
+
+#Export(c) jet_rt_leaf_ledger_check_unmap: fn(base: I64, length: I64) {
+    table: leaf_ledger_live
+    if (table == I64{0}) { return }
+    sync_thread_lock(table)
+    verdict: leaf_ledger_model_unmap(table, base, length)
+    sync_thread_unlock(table)
+    if (verdict != LEAF_VERDICT_OK) { leaf_ledger_stop(verdict) }
 }

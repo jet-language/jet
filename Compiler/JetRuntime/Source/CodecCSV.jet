@@ -6,22 +6,59 @@
 // and each failed row's errors are framed under `row N`. Word lists are [len,
 // cap, data] of 8-byte words.
 
-use {
-    alloc
-    dyn
-    dyn_codec
-    scheduler
-    text_glue
-    text_mod: text
+csv_words_new: fn() -> I64 {
+    list: jet_rt_alloc(I64{24}, I64{8})
+    coll_zero(list, I64{24})
+    list
+}
+
+csv_words_push: fn(list: I64, word: I64) {
+    length: trap_word(list)
+    capacity: trap_word(wrapping(list + I64{8}))
+    ^data_value: trap_word(wrapping(list + I64{16}))
+    if (length == capacity) {
+        grown: if (capacity == I64{0}) { I64{4} } else { capacity * I64{2} }
+        buffer: jet_rt_alloc(grown * I64{8}, I64{8})
+        if (length != I64{0}) { coll_copy(data_value, buffer, length * I64{8}) }
+        if (capacity != I64{0}) { jet_rt_free(data_value, capacity * I64{8}, I64{8}) }
+        trap_store(wrapping(list + I64{8}), grown)
+        trap_store(wrapping(list + I64{16}), buffer)
+        data_value = buffer
+    }
+    trap_store(wrapping(data_value + length * I64{8}), word)
+    trap_store(list, length + I64{1})
+}
+
+csv_words_get: fn(list: I64, index: I64) -> I64 {
+    trap_word(wrapping(trap_word(wrapping(list + I64{16})) + index * I64{8}))
+}
+
+// Releases a word list and its buffer; its words are already released.
+csv_words_free: fn(list: I64) {
+    capacity: trap_word(wrapping(list + I64{8}))
+    if (capacity != I64{0}) {
+        jet_rt_free(trap_word(wrapping(list + I64{16})), capacity * I64{8}, I64{8})
+    }
+    jet_rt_free(list, I64{24}, I64{8})
+}
+
+// Releases a record: its field Strings and the word list.
+csv_record_free: fn(record: I64) {
+    ^at: I64{0}
+    loop at < trap_word(record) {
+        jet_rt_string_drop(csv_words_get(record, at))
+        at += I64{1}
+    }
+    csv_words_free(record)
 }
 
 csv_records_free: fn(records: I64) {
     ^at: I64{0}
-    loop at < shared3.word8(records) {
-        shared3.csv_record_free(shared3.csv_words_get(records, at))
+    loop at < trap_word(records) {
+        csv_record_free(csv_words_get(records, at))
         at += I64{1}
     }
-    shared3.csv_words_free(records)
+    csv_words_free(records)
 }
 
 // Parser state, one word each.
@@ -53,60 +90,60 @@ CSV_RECORDS: I64{96}
 
 CSV_STATE_BYTES: I64{104}
 
-csv_flag: fn(state: I64, offset: I64) -> Bool { shared3.word8(wrapping(state + offset)) != I64{0} }
+csv_flag: fn(state: I64, offset: I64) -> Bool { trap_word(wrapping(state + offset)) != I64{0} }
 
 csv_set: fn(state: I64, offset: I64, value: Bool) {
-    shared3.store7(wrapping(state + offset), if value { I64{1} } else { I64{0} })
+    trap_store(wrapping(state + offset), if value { I64{1} } else { I64{0} })
 }
 
 csv_add: fn(state: I64, offset: I64, amount: I64) {
-    shared3.store7(wrapping(state + offset), shared3.word8(wrapping(state + offset)) + amount)
+    trap_store(wrapping(state + offset), trap_word(wrapping(state + offset)) + amount)
 }
 
 // `fields.push(take(field))`.
 csv_close_field: fn(state: I64) {
-    shared3.csv_words_push(shared3.word8(wrapping(state + CSV_FIELDS)), shared3.word8(wrapping(state + CSV_FIELD)))
-    shared3.store7(wrapping(state + CSV_FIELD), text_mod.jet_rt_string_builder_new())
+    csv_words_push(trap_word(wrapping(state + CSV_FIELDS)), trap_word(wrapping(state + CSV_FIELD)))
+    trap_store(wrapping(state + CSV_FIELD), jet_rt_string_builder_new())
 }
 
 // finish_record without header or blank skipping: every record is kept.
 csv_finish_record: fn(state: I64) {
     csv_close_field(state)
-    shared3.csv_words_push(shared3.word8(wrapping(state + CSV_RECORDS)), shared3.word8(wrapping(state + CSV_FIELDS)))
-    shared3.store7(wrapping(state + CSV_FIELDS), shared3.csv_words_new())
+    csv_words_push(trap_word(wrapping(state + CSV_RECORDS)), trap_word(wrapping(state + CSV_FIELDS)))
+    trap_store(wrapping(state + CSV_FIELDS), csv_words_new())
     csv_add(state, CSV_RECORD, I64{1})
     csv_set(state, CSV_ENDED, true)
 }
 
 // CsvError.message: "Jet.MalformedRingInput: CSV row R, line L, column C — reason"; owned.
 csv_error: fn(state: I64, line: I64, column: I64, reason: I64) -> I64 {
-    target: text_mod.jet_rt_string_builder_new()
-    text_mod.jet_rt_string_builder_push(target, shared3.rt_static_text("Jet.MalformedRingInput: CSV row "))
-    shared3.rt_text_push_number(target, shared3.word8(wrapping(state + CSV_RECORD)))
-    text_mod.jet_rt_string_builder_push(target, shared3.rt_static_text(", line "))
-    shared3.rt_text_push_number(target, line)
-    text_mod.jet_rt_string_builder_push(target, shared3.rt_static_text(", column "))
-    shared3.rt_text_push_number(target, column)
-    text_mod.jet_rt_string_builder_push(target, shared3.rt_static_text(" — "))
-    text_mod.jet_rt_string_builder_push(target, reason)
+    target: jet_rt_string_builder_new()
+    jet_rt_string_builder_push(target, rt_static_text("Jet.MalformedRingInput: CSV row "))
+    rt_text_push_number(target, trap_word(wrapping(state + CSV_RECORD)))
+    jet_rt_string_builder_push(target, rt_static_text(", line "))
+    rt_text_push_number(target, line)
+    jet_rt_string_builder_push(target, rt_static_text(", column "))
+    rt_text_push_number(target, column)
+    jet_rt_string_builder_push(target, rt_static_text(" — "))
+    jet_rt_string_builder_push(target, reason)
     target
 }
 
 // CsvParser.push for the scalar at `address` (`width` bytes); 0 on success,
 // otherwise the owned error message.
 csv_push: fn(state: I64, address: I64, width: I64) -> I64 {
-    ch: shared3.rt_text_decode(address)
-    field: shared3.word8(wrapping(state + CSV_FIELD))
+    ch: rt_text_decode(address)
+    field: trap_word(wrapping(state + CSV_FIELD))
     csv_set(state, CSV_SAW_INPUT, true)
     if csv_flag(state, CSV_PENDING_CR) {
         if (ch != I64{10}) {
-            return csv_error(state, shared3.word8(wrapping(state + CSV_PENDING_LINE)), shared3.word8(wrapping(state + CSV_PENDING_COLUMN)), shared3.rt_static_text("bare CR is not a record ending"))
+            return csv_error(state, trap_word(wrapping(state + CSV_PENDING_LINE)), trap_word(wrapping(state + CSV_PENDING_COLUMN)), rt_static_text("bare CR is not a record ending"))
         }
         csv_set(state, CSV_PENDING_CR, false)
         csv_add(state, CSV_LINE, I64{1})
-        shared3.store7(wrapping(state + CSV_COLUMN), I64{0})
+        trap_store(wrapping(state + CSV_COLUMN), I64{0})
         if csv_flag(state, CSV_QUOTED) {
-            shared3.rt_text_push_word(field, I64{2573}, I64{2})
+            rt_text_push_word(field, I64{2573}, I64{2})
             return I64{0}
         }
         csv_finish_record(state)
@@ -117,7 +154,7 @@ csv_push: fn(state: I64, address: I64, width: I64) -> I64 {
     if csv_flag(state, CSV_QUOTED) {
         if csv_flag(state, CSV_AFTER_QUOTE) {
             if (ch == I64{34}) {
-                shared3.rt_text_push_word(field, I64{34}, I64{1})
+                rt_text_push_word(field, I64{34}, I64{1})
                 csv_set(state, CSV_AFTER_QUOTE, false)
                 return I64{0}
             }
@@ -131,53 +168,53 @@ csv_push: fn(state: I64, address: I64, width: I64) -> I64 {
                 csv_set(state, CSV_QUOTED, false)
                 csv_set(state, CSV_AFTER_QUOTE, false)
                 csv_set(state, CSV_PENDING_CR, true)
-                shared3.store7(wrapping(state + CSV_PENDING_LINE), shared3.word8(wrapping(state + CSV_LINE)))
-                shared3.store7(wrapping(state + CSV_PENDING_COLUMN), shared3.word8(wrapping(state + CSV_COLUMN)))
+                trap_store(wrapping(state + CSV_PENDING_LINE), trap_word(wrapping(state + CSV_LINE)))
+                trap_store(wrapping(state + CSV_PENDING_COLUMN), trap_word(wrapping(state + CSV_COLUMN)))
                 return I64{0}
             }
             if (ch == I64{10}) {
                 csv_set(state, CSV_QUOTED, false)
                 csv_set(state, CSV_AFTER_QUOTE, false)
                 csv_add(state, CSV_LINE, I64{1})
-                shared3.store7(wrapping(state + CSV_COLUMN), I64{0})
+                trap_store(wrapping(state + CSV_COLUMN), I64{0})
                 csv_finish_record(state)
                 return I64{0}
             }
-            return csv_error(state, shared3.word8(wrapping(state + CSV_LINE)), shared3.word8(wrapping(state + CSV_COLUMN)), shared3.rt_static_text("only quote, comma, CRLF, LF, or EOF may follow a closing quote"))
+            return csv_error(state, trap_word(wrapping(state + CSV_LINE)), trap_word(wrapping(state + CSV_COLUMN)), rt_static_text("only quote, comma, CRLF, LF, or EOF may follow a closing quote"))
         }
         if (ch == I64{34}) { csv_set(state, CSV_AFTER_QUOTE, true) } else {
-            shared3.rt_text_append(field, address, width)
+            rt_text_append(field, address, width)
             if (ch == I64{10}) {
                 csv_add(state, CSV_LINE, I64{1})
-                shared3.store7(wrapping(state + CSV_COLUMN), I64{0})
+                trap_store(wrapping(state + CSV_COLUMN), I64{0})
             }
         }
         return I64{0}
     }
     if (ch == I64{34}) {
-        if (shared3.rt_text_len(field) != I64{0}) {
-            return csv_error(state, shared3.word8(wrapping(state + CSV_LINE)), shared3.word8(wrapping(state + CSV_COLUMN)), shared3.rt_static_text("quote inside an unquoted field"))
+        if (rt_text_len(field) != I64{0}) {
+            return csv_error(state, trap_word(wrapping(state + CSV_LINE)), trap_word(wrapping(state + CSV_COLUMN)), rt_static_text("quote inside an unquoted field"))
         }
         csv_set(state, CSV_QUOTED, true)
     } else if (ch == I64{44}) { csv_close_field(state) } else if (ch == I64{13}) {
         csv_set(state, CSV_PENDING_CR, true)
-        shared3.store7(wrapping(state + CSV_PENDING_LINE), shared3.word8(wrapping(state + CSV_LINE)))
-        shared3.store7(wrapping(state + CSV_PENDING_COLUMN), shared3.word8(wrapping(state + CSV_COLUMN)))
+        trap_store(wrapping(state + CSV_PENDING_LINE), trap_word(wrapping(state + CSV_LINE)))
+        trap_store(wrapping(state + CSV_PENDING_COLUMN), trap_word(wrapping(state + CSV_COLUMN)))
     } else if (ch == I64{10}) {
         csv_add(state, CSV_LINE, I64{1})
-        shared3.store7(wrapping(state + CSV_COLUMN), I64{0})
+        trap_store(wrapping(state + CSV_COLUMN), I64{0})
         csv_finish_record(state)
-    } else { shared3.rt_text_append(field, address, width) }
+    } else { rt_text_append(field, address, width) }
     I64{0}
 }
 
 // CsvParser.finish; 0 on success, otherwise the owned error message.
 csv_finish: fn(state: I64) -> I64 {
     if csv_flag(state, CSV_PENDING_CR) {
-        return csv_error(state, shared3.word8(wrapping(state + CSV_PENDING_LINE)), shared3.word8(wrapping(state + CSV_PENDING_COLUMN)), shared3.rt_static_text("bare CR is not a record ending"))
+        return csv_error(state, trap_word(wrapping(state + CSV_PENDING_LINE)), trap_word(wrapping(state + CSV_PENDING_COLUMN)), rt_static_text("bare CR is not a record ending"))
     }
     if (csv_flag(state, CSV_QUOTED) && !csv_flag(state, CSV_AFTER_QUOTE)) {
-        return csv_error(state, shared3.word8(wrapping(state + CSV_LINE)), shared3.word8(wrapping(state + CSV_COLUMN)) + I64{1}, shared3.rt_static_text("quoted field ended before its closing quote"))
+        return csv_error(state, trap_word(wrapping(state + CSV_LINE)), trap_word(wrapping(state + CSV_COLUMN)) + I64{1}, rt_static_text("quoted field ended before its closing quote"))
     }
     if (csv_flag(state, CSV_ENDED) || !csv_flag(state, CSV_SAW_INPUT)) { return I64{0} }
     csv_set(state, CSV_QUOTED, false)
@@ -189,194 +226,60 @@ csv_finish: fn(state: I64) -> I64 {
 // Parse over the borrowed text. Status 1 writes the owned record list (records
 // of owned field Strings) to `out`; status 0 writes the owned error message.
 csv_parse: fn(text: I64, out: I64) -> I64 {
-    state: alloc.jet_rt_alloc(CSV_STATE_BYTES, I64{8})
-    shared3.coll_zero(state, CSV_STATE_BYTES)
-    shared3.store7(wrapping(state + CSV_FIELDS), shared3.csv_words_new())
-    shared3.store7(wrapping(state + CSV_FIELD), text_mod.jet_rt_string_builder_new())
-    shared3.store7(wrapping(state + CSV_PENDING_LINE), I64{1})
-    shared3.store7(wrapping(state + CSV_PENDING_COLUMN), I64{1})
-    shared3.store7(wrapping(state + CSV_RECORD), I64{1})
-    shared3.store7(wrapping(state + CSV_LINE), I64{1})
-    shared3.store7(wrapping(state + CSV_RECORDS), shared3.csv_words_new())
-    data_value: shared3.rt_text_data(text)
-    length: shared3.rt_text_len(text)
+    state: jet_rt_alloc(CSV_STATE_BYTES, I64{8})
+    coll_zero(state, CSV_STATE_BYTES)
+    trap_store(wrapping(state + CSV_FIELDS), csv_words_new())
+    trap_store(wrapping(state + CSV_FIELD), jet_rt_string_builder_new())
+    trap_store(wrapping(state + CSV_PENDING_LINE), I64{1})
+    trap_store(wrapping(state + CSV_PENDING_COLUMN), I64{1})
+    trap_store(wrapping(state + CSV_RECORD), I64{1})
+    trap_store(wrapping(state + CSV_LINE), I64{1})
+    trap_store(wrapping(state + CSV_RECORDS), csv_words_new())
+    data_value: rt_text_data(text)
+    length: rt_text_len(text)
     ^at: I64{0}
     ^failure: I64{0}
     loop at < length && failure == (I64{0}) {
-        width: shared3.rt_text_width(wrapping(data_value + at))
+        width: rt_text_width(wrapping(data_value + at))
         failure = csv_push(state, wrapping(data_value + at), width)
         at += width
     }
     if (failure == I64{0}) { failure = csv_finish(state) }
-    shared3.csv_record_free(shared3.word8(wrapping(state + CSV_FIELDS)))
-    text_mod.jet_rt_string_drop(shared3.word8(wrapping(state + CSV_FIELD)))
-    records: shared3.word8(wrapping(state + CSV_RECORDS))
-    alloc.jet_rt_free(state, CSV_STATE_BYTES, I64{8})
+    csv_record_free(trap_word(wrapping(state + CSV_FIELDS)))
+    jet_rt_string_drop(trap_word(wrapping(state + CSV_FIELD)))
+    records: trap_word(wrapping(state + CSV_RECORDS))
+    jet_rt_free(state, CSV_STATE_BYTES, I64{8})
     if (failure != I64{0}) {
         csv_records_free(records)
-        shared3.store7(out, failure)
+        trap_store(out, failure)
         return I64{0}
     }
-    shared3.store7(out, records)
+    trap_store(out, records)
     I64{1}
 }
 
 // The borrowed runtime Dyn object for one data record: header names in order,
 // each the record's cell or empty text.
 csv_row_tree: fn(header: I64, record: I64) -> I64 {
-    columns: shared3.word8(header)
-    entries: shared3.data_sequence_new(columns, shared3.ENTRY_BYTES)
+    columns: trap_word(header)
+    entries: data_sequence_new(columns, DYN_ENTRY_BYTES)
     ^at: I64{0}
     loop at < columns {
-        cell: if (at < shared3.word8(record)) { shared3.rt_text_owner_copy(shared3.csv_words_get(record, at)) } else { shared3.rt_static_text("") }
-        shared3.data_sequence_push_take(entries, shared3.rt_text_owner_copy(shared3.csv_words_get(header, at)), shared3.settle_text(shared3.TEXT, cell))
+        cell: if (at < trap_word(record)) { rt_text_owner_copy(csv_words_get(record, at)) } else { rt_static_text("") }
+        data_sequence_push_take(entries, rt_text_owner_copy(csv_words_get(header, at)), dyn_settle_text(DYN_TEXT, cell))
         at += I64{1}
     }
-    shared3.new3(shared3.OBJECT, entries)
+    dyn_new(DYN_OBJECT, entries)
 }
 
 // Releases owned FieldError handles in a word list and the list.
 csv_errors_free: fn(errors: I64) {
     ^at: I64{0}
-    loop at < shared3.word8(errors) {
-        text_glue.jet_rt_handle_drop_field_error(shared3.csv_words_get(errors, at))
+    loop at < trap_word(errors) {
+        jet_rt_handle_drop_field_error(csv_words_get(errors, at))
         at += I64{1}
     }
-    shared3.csv_words_free(errors)
-}
-
-#Export(c) jet_rt_codec_csv: fn(text: I64, invoke: I64, meta: I64, values: I64, errors: I64, errors_len: I64) -> I64 {
-    parsed: alloc.jet_rt_alloc(I64{8}, I64{8})
-    if (csv_parse(text, parsed) == I64{0}) {
-        message: shared3.word8(parsed)
-        alloc.jet_rt_free(parsed, I64{8}, I64{8})
-        return shared3.codec_fail(message, errors, errors_len)
-    }
-    records: shared3.word8(parsed)
-    alloc.jet_rt_free(parsed, I64{8}, I64{8})
-    decoded: shared3.coll_list_new()
-    failures: shared3.csv_words_new()
-    slot: alloc.jet_rt_alloc(shared3.coll_size(meta), I64{8})
-    outs: alloc.jet_rt_alloc(I64{24}, I64{8})
-    ^stopped: false
-    ^row: I64{1}
-    loop !stopped && row < shared3.word8(records) {
-        tree: csv_row_tree(shared3.csv_words_get(records, I64{0}), shared3.csv_words_get(records, row))
-        shared3.coll_zero(outs, I64{24})
-        scope: dyn_codec.jet_rt_codec_text_cells_enter()
-        consumed: shared3.csv_invoke(invoke, tree, slot, outs, outs + I64{8}, outs + I64{16})
-        dyn_codec.jet_rt_codec_text_cells_leave(scope)
-        dyn.jet_rt_handle_drop_dyn(tree)
-        if (scheduler.jet_scheduler_native_propagate() != I64{0}) {
-            stopped = true
-            skip
-        }
-        if (consumed != I64{0}) { panic("typed CSV lends its Dyn input") }
-        if (shared3.word8(outs) != I64{0}) { shared3.coll_list_push(decoded, slot, meta) } else {
-            count: shared3.word8(wrapping(outs + I64{16}))
-            if (count != I64{0}) {
-                found: shared3.word8(wrapping(outs + I64{8}))
-                built: text_mod.jet_rt_string_builder_new()
-                text_mod.jet_rt_string_builder_push(built, shared3.rt_static_text("row "))
-                shared3.rt_text_push_number(built, row)
-                segment: shared3.rt_text_cell(built)
-                framed: alloc.jet_rt_alloc(I64{8}, I64{8})
-                ^_: dyn_codec.jet_rt_codec_under(segment, found, count, framed)
-                ^at: I64{0}
-                loop at < count {
-                    text_glue.jet_rt_handle_drop_field_error(shared3.word8(wrapping(found + at * I64{8})))
-                    shared3.csv_words_push(failures, shared3.word8(wrapping(shared3.word8(framed) + at * I64{8})))
-                    at += I64{1}
-                }
-                alloc.jet_rt_free(found, count * I64{8}, I64{8})
-                alloc.jet_rt_free(shared3.word8(framed), count * I64{8}, I64{8})
-                alloc.jet_rt_free(framed, I64{8}, I64{8})
-                shared3.rt_text_cell_free(segment)
-            }
-        }
-        row += I64{1}
-    }
-    alloc.jet_rt_free(outs, I64{24}, I64{8})
-    alloc.jet_rt_free(slot, shared3.coll_size(meta), I64{8})
-    csv_records_free(records)
-    if (stopped || shared3.word8(failures) != I64{0}) {
-        shared3.coll_list_drop(decoded, meta, I64{0})
-        alloc.jet_rt_free(decoded, I64{24}, I64{8})
-        if stopped {
-            csv_errors_free(failures)
-            return I64{0}
-        }
-        failed: shared3.word8(failures)
-        buffer: alloc.jet_rt_alloc(failed * I64{8}, I64{8})
-        shared3.coll_copy(shared3.word8(wrapping(failures + I64{16})), buffer, failed * I64{8})
-        shared3.csv_words_free(failures)
-        shared3.store7(errors, buffer)
-        shared3.store7(errors_len, failed)
-        return I64{0}
-    }
-    shared3.csv_words_free(failures)
-    // Hand back an exactly sized buffer: capacity equals length.
-    length: shared3.word8(decoded)
-    stride: shared3.word8(meta)
-    bytes: length * stride
-    data_value: if (bytes == I64{0}) { I64{0} } else { alloc.jet_rt_alloc(bytes, I64{8}) }
-    if (bytes != I64{0}) { shared3.coll_copy(shared3.word8(wrapping(decoded + I64{16})), data_value, bytes) }
-    capacity: shared3.word8(wrapping(decoded + I64{8}))
-    if (capacity != I64{0}) {
-        alloc.jet_rt_free(shared3.word8(wrapping(decoded + I64{16})), capacity * stride, I64{8})
-    }
-    alloc.jet_rt_free(decoded, I64{24}, I64{8})
-    shared3.store7(values, length)
-    shared3.store7(wrapping(values + I64{8}), length)
-    shared3.store7(wrapping(values + I64{16}), data_value)
-    I64{1}
-}
-
-shared3: module {
-csv_words_new: fn() -> I64 {
-    list: alloc.jet_rt_alloc(I64{24}, I64{8})
-    coll_zero(list, I64{24})
-    list
-}
-
-csv_words_push: fn(list: I64, word: I64) {
-    length: word8(list)
-    capacity: word8(wrapping(list + I64{8}))
-    ^data_value: word8(wrapping(list + I64{16}))
-    if (length == capacity) {
-        grown: if (capacity == I64{0}) { I64{4} } else { capacity * I64{2} }
-        buffer: alloc.jet_rt_alloc(grown * I64{8}, I64{8})
-        if (length != I64{0}) { coll_copy(data_value, buffer, length * I64{8}) }
-        if (capacity != I64{0}) { alloc.jet_rt_free(data_value, capacity * I64{8}, I64{8}) }
-        store7(wrapping(list + I64{8}), grown)
-        store7(wrapping(list + I64{16}), buffer)
-        data_value = buffer
-    }
-    store7(wrapping(data_value + length * I64{8}), word)
-    store7(list, length + I64{1})
-}
-
-csv_words_get: fn(list: I64, index: I64) -> I64 {
-    word8(wrapping(word8(wrapping(list + I64{16})) + index * I64{8}))
-}
-
-// Releases a word list and its buffer; its words are already released.
-csv_words_free: fn(list: I64) {
-    capacity: word8(wrapping(list + I64{8}))
-    if (capacity != I64{0}) {
-        alloc.jet_rt_free(word8(wrapping(list + I64{16})), capacity * I64{8}, I64{8})
-    }
-    alloc.jet_rt_free(list, I64{24}, I64{8})
-}
-
-// Releases a record: its field Strings and the word list.
-csv_record_free: fn(record: I64) {
-    ^at: I64{0}
-    loop at < word8(record) {
-        text_mod.jet_rt_string_drop(csv_words_get(record, at))
-        at += I64{1}
-    }
-    csv_words_free(record)
+    csv_words_free(errors)
 }
 
 // invoke(borrowed tree, value out, tag out, errors out, length out) ->
@@ -386,4 +289,90 @@ csv_invoke: fn(invoke: I64, tree: I64, value: I64, status: I64, errors: I64, cou
     // live for the synchronous call.
     coll_call5(invoke, tree, value, status, errors, count)
 }
+
+#Export(c) jet_rt_codec_csv: fn(text: I64, invoke: I64, meta: I64, values: I64, errors: I64, errors_len: I64) -> I64 {
+    parsed: jet_rt_alloc(I64{8}, I64{8})
+    if (csv_parse(text, parsed) == I64{0}) {
+        message: trap_word(parsed)
+        jet_rt_free(parsed, I64{8}, I64{8})
+        return codec_fail(message, errors, errors_len)
+    }
+    records: trap_word(parsed)
+    jet_rt_free(parsed, I64{8}, I64{8})
+    decoded: coll_list_new()
+    failures: csv_words_new()
+    slot: jet_rt_alloc(coll_size(meta), I64{8})
+    outs: jet_rt_alloc(I64{24}, I64{8})
+    ^stopped: false
+    ^row: I64{1}
+    loop !stopped && row < trap_word(records) {
+        tree: csv_row_tree(csv_words_get(records, I64{0}), csv_words_get(records, row))
+        coll_zero(outs, I64{24})
+        scope: jet_rt_codec_text_cells_enter()
+        consumed: csv_invoke(invoke, tree, slot, outs, outs + I64{8}, outs + I64{16})
+        jet_rt_codec_text_cells_leave(scope)
+        jet_rt_handle_drop_dyn(tree)
+        if (jet_scheduler_native_propagate() != I64{0}) {
+            stopped = true
+            skip
+        }
+        if (consumed != I64{0}) { panic("typed CSV lends its Dyn input") }
+        if (trap_word(outs) != I64{0}) { coll_list_push(decoded, slot, meta) } else {
+            count: trap_word(wrapping(outs + I64{16}))
+            if (count != I64{0}) {
+                found: trap_word(wrapping(outs + I64{8}))
+                built: jet_rt_string_builder_new()
+                jet_rt_string_builder_push(built, rt_static_text("row "))
+                rt_text_push_number(built, row)
+                segment: rt_text_cell(built)
+                framed: jet_rt_alloc(I64{8}, I64{8})
+                ^_: jet_rt_codec_under(segment, found, count, framed)
+                ^at: I64{0}
+                loop at < count {
+                    jet_rt_handle_drop_field_error(trap_word(wrapping(found + at * I64{8})))
+                    csv_words_push(failures, trap_word(wrapping(trap_word(framed) + at * I64{8})))
+                    at += I64{1}
+                }
+                jet_rt_free(found, count * I64{8}, I64{8})
+                jet_rt_free(trap_word(framed), count * I64{8}, I64{8})
+                jet_rt_free(framed, I64{8}, I64{8})
+                rt_text_cell_free(segment)
+            }
+        }
+        row += I64{1}
+    }
+    jet_rt_free(outs, I64{24}, I64{8})
+    jet_rt_free(slot, coll_size(meta), I64{8})
+    csv_records_free(records)
+    if (stopped || trap_word(failures) != I64{0}) {
+        coll_list_drop(decoded, meta, I64{0})
+        jet_rt_free(decoded, I64{24}, I64{8})
+        if stopped {
+            csv_errors_free(failures)
+            return I64{0}
+        }
+        failed: trap_word(failures)
+        buffer: jet_rt_alloc(failed * I64{8}, I64{8})
+        coll_copy(trap_word(wrapping(failures + I64{16})), buffer, failed * I64{8})
+        csv_words_free(failures)
+        trap_store(errors, buffer)
+        trap_store(errors_len, failed)
+        return I64{0}
+    }
+    csv_words_free(failures)
+    // Hand back an exactly sized buffer: capacity equals length.
+    length: trap_word(decoded)
+    stride: trap_word(meta)
+    bytes: length * stride
+    data_value: if (bytes == I64{0}) { I64{0} } else { jet_rt_alloc(bytes, I64{8}) }
+    if (bytes != I64{0}) { coll_copy(trap_word(wrapping(decoded + I64{16})), data_value, bytes) }
+    capacity: trap_word(wrapping(decoded + I64{8}))
+    if (capacity != I64{0}) {
+        jet_rt_free(trap_word(wrapping(decoded + I64{16})), capacity * stride, I64{8})
+    }
+    jet_rt_free(decoded, I64{24}, I64{8})
+    trap_store(values, length)
+    trap_store(wrapping(values + I64{8}), length)
+    trap_store(wrapping(values + I64{16}), data_value)
+    I64{1}
 }

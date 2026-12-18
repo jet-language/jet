@@ -1,11 +1,3 @@
-use {
-    alloc
-    deadline
-    scheduler
-    shared
-    text
-}
-
 // Condition48: refs0 mutex8 FIFOhead16/tail24 epoch32 pending40.
 // Registration48: next0 embedded ParkSlot8..31 epoch32 stale40. Registrations
 // and wakes are protected by the condition mutex; a parker removes its
@@ -13,142 +5,147 @@ use {
 // selects FIFO; notify-all drains. A notification with no waiter is counted and
 // consumed by a later registration, not discarded.
 #Export(c) jet_rt_native_condition_new: fn() -> I64 {
-    condition: alloc.jet_rt_alloc(I64{48}, I64{8})
-    shared3.zero3(condition, I64{48})
-    shared3.sync_store(condition, I64{1})
+    condition: jet_rt_alloc(I64{48}, I64{8})
+    thread_zero(condition, I64{48})
+    sync_store(condition, I64{1})
     condition
 }
 
 #Export(c) jet_rt_native_condition_clone: fn(condition: I64) -> I64 {
-    ^_: shared3.sync_add(condition, I64{1})
+    ^_: sync_add(condition, I64{1})
     condition
 }
 
 #Export(c) jet_rt_native_condition_drop: fn(condition: I64) {
-    if shared3.sync_add(condition, I64{-1}) == (I64{1}) { alloc.jet_rt_free(condition, I64{48}, I64{8}) }
+    if sync_add(condition, I64{-1}) == (I64{1}) { jet_rt_free(condition, I64{48}, I64{8}) }
 }
 
-register2: fn(condition: I64, node: I64) {
-    shared3.mutex_lock(wrapping(condition + I64{8}))
-    shared3.sync_store(node, I64{0})
-    shared3.sync_store(wrapping(node + I64{8}), I64{0})
-    shared3.sync_store(wrapping(node + I64{32}), shared3.sync_load(wrapping(condition + I64{32})))
-    pending: shared3.sync_load(wrapping(condition + I64{40}))
-    shared3.sync_store(wrapping(node + I64{40}), if pending != (I64{0}) { I64{1} } else { I64{0} })
-    if pending != (I64{0}) { ^_: shared3.sync_add(wrapping(condition + I64{40}), I64{-1}) }
-    tail: shared3.sync_load(wrapping(condition + I64{24}))
+condition_register: fn(condition: I64, node: I64) {
+    sync_mutex_lock(wrapping(condition + I64{8}))
+    sync_store(node, I64{0})
+    sync_store(wrapping(node + I64{8}), I64{0})
+    sync_store(wrapping(node + I64{32}), sync_load(wrapping(condition + I64{32})))
+    pending: sync_load(wrapping(condition + I64{40}))
+    sync_store(wrapping(node + I64{40}), if pending != (I64{0}) { I64{1} } else { I64{0} })
+    if pending != (I64{0}) { ^_: sync_add(wrapping(condition + I64{40}), I64{-1}) }
+    tail: sync_load(wrapping(condition + I64{24}))
     if {
-        tail == (I64{0}) -> shared3.sync_store(wrapping(condition + I64{16}), node)
-        else -> shared3.sync_store(tail, node)
+        tail == (I64{0}) -> sync_store(wrapping(condition + I64{16}), node)
+        else -> sync_store(tail, node)
     }
-    shared3.sync_store(wrapping(condition + I64{24}), node)
-    shared3.mutex_unlock(wrapping(condition + I64{8}))
+    sync_store(wrapping(condition + I64{24}), node)
+    sync_mutex_unlock(wrapping(condition + I64{8}))
 }
 
-unregister2: fn(condition: I64, node: I64) {
-    shared3.mutex_lock(wrapping(condition + I64{8}))
+condition_unregister: fn(condition: I64, node: I64) {
+    sync_mutex_lock(wrapping(condition + I64{8}))
     ^link: condition + I64{16}
     ^previous: I64{0}
-    loop shared3.sync_load(link) != (I64{0}) {
-        current: shared3.sync_load(link)
+    loop sync_load(link) != (I64{0}) {
+        current: sync_load(link)
         if current == node {
-            shared3.sync_store(link, shared3.sync_load(node))
-            if shared3.sync_load(wrapping(condition + I64{24})) == node {
-                shared3.sync_store(wrapping(condition + I64{24}), previous)
+            sync_store(link, sync_load(node))
+            if sync_load(wrapping(condition + I64{24})) == node {
+                sync_store(wrapping(condition + I64{24}), previous)
             }
             break
         }
         previous = current
         link = current
     }
-    shared3.mutex_unlock(wrapping(condition + I64{8}))
+    sync_mutex_unlock(wrapping(condition + I64{8}))
 }
 
 #Export(c) jet_rt_native_condition_notify_one: fn(condition: I64) {
-    shared3.sync2()
-    shared3.mutex_lock(wrapping(condition + I64{8}))
-    ^_: shared3.sync_add(wrapping(condition + I64{32}), I64{1})
-    node: shared3.sync_load(wrapping(condition + I64{16}))
+    sentry_sync()
+    sync_mutex_lock(wrapping(condition + I64{8}))
+    ^_: sync_add(wrapping(condition + I64{32}), I64{1})
+    node: sync_load(wrapping(condition + I64{16}))
     if {
-        node == (I64{0}) -> { ^_: shared3.sync_add(wrapping(condition + I64{40}), I64{1}) }
+        node == (I64{0}) -> { ^_: sync_add(wrapping(condition + I64{40}), I64{1}) }
         else -> {
-            following: shared3.sync_load(node)
-            shared3.sync_store(wrapping(condition + I64{16}), following)
-            if following == (I64{0}) { shared3.sync_store(wrapping(condition + I64{24}), I64{0}) }
-            shared3.park_wake(wrapping(node + I64{8}))
+            following: sync_load(node)
+            sync_store(wrapping(condition + I64{16}), following)
+            if following == (I64{0}) { sync_store(wrapping(condition + I64{24}), I64{0}) }
+            sync_park_wake(wrapping(node + I64{8}))
         }
     }
-    shared3.mutex_unlock(wrapping(condition + I64{8}))
+    sync_mutex_unlock(wrapping(condition + I64{8}))
 }
 
 #Export(c) jet_rt_native_condition_notify_all: fn(condition: I64) {
-    shared3.sync2()
-    shared3.mutex_lock(wrapping(condition + I64{8}))
-    ^_: shared3.sync_add(wrapping(condition + I64{32}), I64{1})
-    ^node: shared3.sync_load(wrapping(condition + I64{16}))
-    shared3.sync_store(wrapping(condition + I64{16}), I64{0})
-    shared3.sync_store(wrapping(condition + I64{24}), I64{0})
-    if node == (I64{0}) { ^_: shared3.sync_add(wrapping(condition + I64{40}), I64{1}) }
+    sentry_sync()
+    sync_mutex_lock(wrapping(condition + I64{8}))
+    ^_: sync_add(wrapping(condition + I64{32}), I64{1})
+    ^node: sync_load(wrapping(condition + I64{16}))
+    sync_store(wrapping(condition + I64{16}), I64{0})
+    sync_store(wrapping(condition + I64{24}), I64{0})
+    if node == (I64{0}) { ^_: sync_add(wrapping(condition + I64{40}), I64{1}) }
     loop node != (I64{0}) {
-        following: shared3.sync_load(node)
-        shared3.park_wake(wrapping(node + I64{8}))
+        following: sync_load(node)
+        sync_park_wake(wrapping(node + I64{8}))
         node = following
     }
-    shared3.mutex_unlock(wrapping(condition + I64{8}))
+    sync_mutex_unlock(wrapping(condition + I64{8}))
+}
+
+condition_interrupted: fn() -> Bool {
+    // Shield cancellation, but not expired deadlines.
+    (scheduler_task_canceled() && !scheduler_shielded()) || (jet_ctx_deadline_present() && jet_deadline_remaining_ms() <= I64{0})
 }
 
 // `confined`: a Cell guard's cell, whose edit permit stores shared_writer's 1.
-reacquire: fn(cell: I64, confined: Bool) -> Bool {
+condition_reacquire: fn(cell: I64, confined: Bool) -> Bool {
     mutex: wrapping(cell + I64{8})
-    shared3.mutex_lock(mutex)
-    ^_: shared3.sync_add(wrapping(cell + I64{40}), I64{1})
+    sync_mutex_lock(mutex)
+    ^_: sync_add(wrapping(cell + I64{40}), I64{1})
     ^began: I64{0}
-    ^cycle: if (!confined && !shared3.shielded2() && !deadline.jet_ctx_deadline_present()) { shared3.control_current() } else { I64{0} }
+    ^cycle: if (!confined && !scheduler_shielded() && !jet_ctx_deadline_present()) { scheduler_control_current() } else { I64{0} }
     ^armed: false
     loop {
-        if shared3.interrupted2() {
-            ^_: shared3.sync_add(wrapping(cell + I64{40}), I64{-1})
-            at: shared3.lock_release()
-            shared3.cond_notify_all(wrapping(cell + I64{16}))
-            shared3.mutex_unlock(mutex)
-            if armed { shared3.cycle_leave(cycle) }
-            shared3.samples_lock_wait(wrapping(cell + I64{16}), began)
-            if (at != I64{0}) { shared3.samples_wake(wrapping(cell + I64{16}), at, I64{-1}) }
+        if condition_interrupted() {
+            ^_: sync_add(wrapping(cell + I64{40}), I64{-1})
+            at: perf_samples_lock_release()
+            sync_cond_notify_all(wrapping(cell + I64{16}))
+            sync_mutex_unlock(mutex)
+            if armed { wait_cycle_leave(cycle) }
+            perf_samples_lock_wait(wrapping(cell + I64{16}), began)
+            if (at != I64{0}) { perf_samples_wake(wrapping(cell + I64{16}), at, I64{-1}) }
             return false
         }
-        if shared3.sync_load(wrapping(cell + I64{32})) == (I64{0}) && shared3.sync_load(wrapping(cell + I64{24})) == (I64{0}) {
-            ^_: shared3.sync_add(wrapping(cell + I64{40}), I64{-1})
-            shared3.sync_store(wrapping(cell + I64{32}), shared3.writer2(confined))
-            shared3.mutex_unlock(mutex)
-            if armed { shared3.cycle_leave(cycle) }
-            shared3.samples_lock_wait(wrapping(cell + I64{16}), began)
+        if sync_load(wrapping(cell + I64{32})) == (I64{0}) && sync_load(wrapping(cell + I64{24})) == (I64{0}) {
+            ^_: sync_add(wrapping(cell + I64{40}), I64{-1})
+            sync_store(wrapping(cell + I64{32}), shared_writer(confined))
+            sync_mutex_unlock(mutex)
+            if armed { wait_cycle_leave(cycle) }
+            perf_samples_lock_wait(wrapping(cell + I64{16}), began)
             return true
         }
-        if (armed && shared3.cycle_delivered(cycle)) {
-            ^_: shared3.sync_add(wrapping(cell + I64{40}), I64{-1})
-            at: shared3.lock_release()
-            shared3.cond_notify_all(wrapping(cell + I64{16}))
-            shared3.mutex_unlock(mutex)
-            shared3.samples_lock_wait(wrapping(cell + I64{16}), began)
-            if (at != I64{0}) { shared3.samples_wake(wrapping(cell + I64{16}), at, I64{-1}) }
-            shared3.cycle_leave(cycle)
-            shared3.cycle_stop(cycle)
+        if (armed && wait_cycle_delivered(cycle)) {
+            ^_: sync_add(wrapping(cell + I64{40}), I64{-1})
+            at: perf_samples_lock_release()
+            sync_cond_notify_all(wrapping(cell + I64{16}))
+            sync_mutex_unlock(mutex)
+            perf_samples_lock_wait(wrapping(cell + I64{16}), began)
+            if (at != I64{0}) { perf_samples_wake(wrapping(cell + I64{16}), at, I64{-1}) }
+            wait_cycle_leave(cycle)
+            wait_cycle_stop(cycle)
             return false
         }
-        if (began == I64{0}) { began = shared3.lock_block() }
+        if (began == I64{0}) { began = perf_samples_lock_block() }
         // Arm under waitLock264 with the cell mutex released (WaitCycle.jet lock order).
         if (cycle != I64{0} && !armed) {
-            shared3.cycle_note(cycle, shared3.REACQUIRE, cell)
-            shared3.mutex_unlock(mutex)
-            armed = shared3.cycle_arm(cycle, I64{1})
-            shared3.mutex_lock(mutex)
+            wait_cycle_note(cycle, WAIT_CYCLE_REACQUIRE, cell)
+            sync_mutex_unlock(mutex)
+            armed = wait_cycle_arm(cycle, I64{1})
+            sync_mutex_lock(mutex)
             if !armed {
-                shared3.cycle_note(cycle, I64{0}, I64{0})
+                wait_cycle_note(cycle, I64{0}, I64{0})
                 cycle = I64{0}
             }
             skip
         }
-        ^_: shared3.cond_wait(wrapping(cell + I64{16}), mutex, shared3.deadline2(I64{10000000}))
+        ^_: sync_cond_wait(wrapping(cell + I64{16}), mutex, sync_deadline(I64{10000000}))
     }
 }
 
@@ -162,55 +159,55 @@ reacquire: fn(cell: I64, confined: Bool) -> Bool {
 // status 1. Status0 is Ok(Unit); a stop leaves no initialized String value
 // and must propagate before the caller reads it.
 #Export(c) jet_rt_native_shared_guard_wait: fn(guard_slot: I64, editable: I64, condition: I64, env: I64, invoke: I64, failure_out: I64) -> I64 {
-    guard: shared3.sync_load(guard_slot)
+    guard: sync_load(guard_slot)
     // A projected guard shares its permit (a split's other half may still
     // lend part of the value), so it never gives the permit up to wait.
-    if !shared3.guard_held(guard) || shared3.guard_projected(guard) {
-        shared3.guard_invalid()
-        return scheduler.jet_rt_session_propagate()
+    if !shared_guard_held(guard) || shared_guard_projected(guard) {
+        shared_guard_invalid()
+        return jet_rt_session_propagate()
     }
     if editable == (I64{0}) {
-        text.jet_rt_string_clone_into(failure_out, shared3.rt_static_text("a condition wait needs an edit guard"))
+        jet_rt_string_clone_into(failure_out, rt_static_text("a condition wait needs an edit guard"))
         return I64{1}
     }
-    cell: shared3.guard_cell(guard)
-    confined: shared3.guard_confined(guard)
+    cell: shared_guard_cell(guard)
+    confined: shared_guard_confined(guard)
     ^_: jet_rt_native_condition_clone(condition)
     ^node: I64{0}
     ^result: I64{0}
     loop {
-        callback: shared3.coll_call3(invoke, env, shared3.sync_load(wrapping(cell + I64{64})), failure_out)
-        status: scheduler.jet_rt_session_propagate()
+        callback: coll_call3(invoke, env, sync_load(wrapping(cell + I64{64})), failure_out)
+        status: jet_rt_session_propagate()
         if callback != (I64{0}) || status != (I64{0}) {
             result = if status != (I64{0}) { status } else { callback }
             break
         }
-        if shared3.byte4(failure_out) != (I64{0}) { break }
+        if trap_byte(failure_out) != (I64{0}) { break }
         if node == (I64{0}) {
-            node = alloc.jet_rt_alloc(I64{48}, I64{8})
-            shared3.zero3(node, I64{48})
+            node = jet_rt_alloc(I64{48}, I64{8})
+            thread_zero(node, I64{48})
         }
-        register2(condition, node)
-        notified: shared3.sync_load(wrapping(node + I64{40})) != I64{0} || shared3.sync_load(wrapping(node + I64{32})) != shared3.sync_load(wrapping(condition + I64{32}))
-        shared3.sync_store(guard_slot, guard | I64{1})
-        if confined { shared3.cell_permit_give(cell, true) } else { shared3.release5(cell, true) }
-        if !notified { ^_: shared3.yield2(shared3.rt_static_text("Shared condition"), wrapping(node + I64{8}), I64{-1}) }
+        condition_register(condition, node)
+        notified: sync_load(wrapping(node + I64{40})) != I64{0} || sync_load(wrapping(node + I64{32})) != sync_load(wrapping(condition + I64{32}))
+        sync_store(guard_slot, guard | I64{1})
+        if confined { cell_permit_give(cell, true) } else { shared_release(cell, true) }
+        if !notified { ^_: scheduler_yield(rt_static_text("Shared condition"), wrapping(node + I64{8}), I64{-1}) }
         // Drop registration BEFORE reacquiring, as cleanup.finish1572-1577.
-        unregister2(condition, node)
-        reacquired: reacquire(cell, confined)
-        if reacquired { shared3.sync_store(guard_slot, guard) }
-        resumed: scheduler.jet_rt_session_propagate()
+        condition_unregister(condition, node)
+        reacquired: condition_reacquire(cell, confined)
+        if reacquired { sync_store(guard_slot, guard) }
+        resumed: jet_rt_session_propagate()
         if resumed != (I64{0}) {
             result = resumed
             break
         }
         if !reacquired {
-            text.jet_rt_string_clone_into(failure_out, shared3.rt_static_text("condition wait canceled"))
+            jet_rt_string_clone_into(failure_out, rt_static_text("condition wait canceled"))
             result = I64{1}
             break
         }
     }
-    if node != (I64{0}) { alloc.jet_rt_free(node, I64{48}, I64{8}) }
+    if node != (I64{0}) { jet_rt_free(node, I64{48}, I64{8}) }
     jet_rt_native_condition_drop(condition)
     result
 }
@@ -219,37 +216,30 @@ reacquire: fn(cell: I64, confined: Bool) -> Bool {
 // edit permit; cleanup removes the same node before reacquisition. Source, not
 // this leaf, owns the predicate loop.
 #Export(c) jet_rt_shared_guard_wait_once: fn(guard: I64, condition: I64) -> I64 {
-    if !shared.jet_rt_shared_guard_held(guard) || shared3.sync_load(wrapping(guard + I64{8})) == (I64{0}) {
-        shared3.guard_invalid()
-        return scheduler.jet_rt_session_propagate()
+    if !jet_rt_shared_guard_held(guard) || sync_load(wrapping(guard + I64{8})) == (I64{0}) {
+        shared_guard_invalid()
+        return jet_rt_session_propagate()
     }
     ^_: jet_rt_native_condition_clone(condition)
-    node: alloc.jet_rt_alloc(I64{48}, I64{8})
-    shared3.zero3(node, I64{48})
-    register2(condition, node)
-    notified: shared3.sync_load(wrapping(node + I64{40})) != I64{0} || shared3.sync_load(wrapping(node + I64{32})) != shared3.sync_load(wrapping(condition + I64{32}))
-    shared.jet_rt_shared_guard_publish_and_release(guard)
+    node: jet_rt_alloc(I64{48}, I64{8})
+    thread_zero(node, I64{48})
+    condition_register(condition, node)
+    notified: sync_load(wrapping(node + I64{40})) != I64{0} || sync_load(wrapping(node + I64{32})) != sync_load(wrapping(condition + I64{32}))
+    jet_rt_shared_guard_publish_and_release(guard)
     // A publication stop must still remove/free its registration and leave the
     // guard unheld. Never park or reacquire through an already delivered stop.
-    ^status: scheduler.jet_rt_session_propagate()
+    ^status: jet_rt_session_propagate()
     if status == (I64{0}) && !notified {
-        ^_: shared3.yield2(shared3.rt_static_text("Shared condition"), wrapping(node + I64{8}), I64{-1})
+        ^_: scheduler_yield(rt_static_text("Shared condition"), wrapping(node + I64{8}), I64{-1})
     }
-    unregister2(condition, node)
-    alloc.jet_rt_free(node, I64{48}, I64{8})
+    condition_unregister(condition, node)
+    jet_rt_free(node, I64{48}, I64{8})
     jet_rt_native_condition_drop(condition)
-    status = scheduler.jet_rt_session_propagate()
+    status = jet_rt_session_propagate()
     if status != (I64{0}) { return status }
-    if !shared.jet_rt_shared_guard_reacquire_and_refresh(guard, I64{0}) {
-        status = scheduler.jet_rt_session_propagate()
+    if !jet_rt_shared_guard_reacquire_and_refresh(guard, I64{0}) {
+        status = jet_rt_session_propagate()
         return if status != (I64{0}) { status } else { I64{1} }
     }
     I64{0}
-}
-
-shared3: module {
-interrupted2: fn() -> Bool {
-    // Shield cancellation, but not expired deadlines.
-    (task_canceled2() && !shielded2()) || (deadline.jet_ctx_deadline_present() && jet_deadline_remaining_ms() <= I64{0})
-}
 }

@@ -37,16 +37,13 @@
 // then each event's four words (task, kind, object, extra); then the data
 // the input events point into (object the length, extra the offset).
 
-use {
-    alloc
-    exit_codes
-    text_mod: text
-    trap
-}
+REPLAY_OFF: I64{0}
 
 REPLAY_RECORD: I64{1}
 
 REPLAY_REPLAY: I64{2}
+
+REPLAY_SCHEDULE: I64{3}
 
 // "JETRPLY1" as a little-endian word.
 REPLAY_MAGIC: I64{3555957288648066378}
@@ -69,503 +66,6 @@ REPLAY_STALL_NS: I64{10000000000}
 
 // A turn wait's re-check period: 100ms.
 REPLAY_POLL_NS: I64{100000000}
-
-// A file, pipe or socket read: its result, and the bytes it filled.
-REPLAY_INPUT: I64{304}
-
-// A replay's turn (jet_rt_replay_take_turn) and output check
-// (jet_rt_replay_output_verify) as code words, which replay_replay_start
-// installs before it sets the mode. 0 in a run that never replays, and a
-// program with no observation start links neither: a plain owned main's
-// print allocates nothing (JetIR EntryOwned.jet).
-^replay_turn_code: I64{0}
-
-^replay_verify_code: I64{0}
-
-// RuntimeLower resolves these checked function-address entries, never the bodies.
-rt_replay_take_turn_address: fn() -> I64 {
-    loop { trap.jet_rt_unreachable(I64{0}, I64{0}) }
-}
-
-rt_replay_output_verify_address: fn() -> I64 {
-    loop { trap.jet_rt_unreachable(I64{0}, I64{0}) }
-}
-
-// State64: turn0, events8, eventCount16 (a replay's), data24, dataUsed32 (a
-// recording's cursor, a replay's length), path40 (a recording's text),
-// stopped48 (the first divergence's claim), exited56.
-^replay_root: I64{0}
-
-^replay_started: I64{0}
-
-replay_event: fn(turn: I64) -> I64 {
-    wrapping(shared3.sync_load(wrapping(replay_root + I64{8})) + turn * REPLAY_EVENT_BYTES)
-}
-
-replay_data: fn() -> I64 { shared3.sync_load(wrapping(replay_root + I64{24})) }
-
-// The events a replay has, or a recording logged so far.
-replay_count: fn() -> I64 {
-    if (shared3.replay_mode == REPLAY_REPLAY) { return shared3.sync_load(wrapping(replay_root + I64{16})) }
-    taken: shared3.sync_load(replay_root)
-    if (taken > REPLAY_EVENTS_MAX) { REPLAY_EVENTS_MAX } else { taken }
-}
-
-replay_root_new: fn(events: I64, data_value: I64) -> I64 {
-    root: alloc.jet_rt_alloc(I64{64}, I64{8})
-    shared3.zero3(root, I64{64})
-    shared3.sync_store(wrapping(root + I64{8}), events)
-    shared3.sync_store(wrapping(root + I64{24}), data_value)
-    root
-}
-
-replay_record_start: fn(path: I64) {
-    events: shared3.map_try(REPLAY_EVENTS_MAX * REPLAY_EVENT_BYTES)
-    data_value: if (events == I64{0}) { I64{0} } else { shared3.map_try(REPLAY_DATA_MAX) }
-    if (data_value == I64{0}) {
-        if (events != I64{0}) { shared3.unmap(events, REPLAY_EVENTS_MAX * REPLAY_EVENT_BYTES) }
-        replay_refuse(shared3.rt_static_text("record: no memory for the recording's log of "), path)
-        return
-    }
-    root: replay_root_new(events, data_value)
-    shared3.sync_store(wrapping(root + I64{40}), path)
-    #Raw("the observation start runs on the main thread before any task") {
-        replay_root = root
-        shared3.replay_mode = REPLAY_RECORD
-    }
-    shared3.exit_install()
-}
-
-// The whole recording, read into one mapping: its header checked, and its
-// events and data sized to fill the file exactly.
-replay_replay_start: fn(path: I64) {
-    name: shared3.fd_c_path(path)
-    fd: shared3.host_sys_open(name, I64{524288}, I64{0})
-    shared3.fd_c_path_drop(name, path)
-    if (fd < I64{0}) {
-        replay_refuse(shared3.rt_static_text("replay: cannot open the recording "), path)
-        return
-    }
-    size: shared3.host_sys_lseek(fd, I64{0}, I64{2})
-    ^_: shared3.host_sys_lseek(fd, I64{0}, I64{0})
-    region: if (size >= REPLAY_HEADER_BYTES) { shared3.map_try(size) } else { I64{0} }
-    ^got: I64{0}
-    if (region != I64{0}) {
-        loop got < size {
-            read: shared3.host_sys_read(fd, wrapping(region + got), wrapping(size - got))
-            if (read == I64{-4}) { skip }
-            if (read <= I64{0}) { break }
-            got = wrapping(got + read)
-        }
-    }
-    ^_: shared3.host_sys_close(fd)
-    whole: region != I64{0} && got == size
-    count: if whole { shared3.rt_text_word(wrapping(region + I64{16})) } else { I64{-1} }
-    bytes: if whole { shared3.rt_text_word(wrapping(region + I64{24})) } else { I64{-1} }
-    valid: whole && shared3.rt_text_word(region) == REPLAY_MAGIC && shared3.rt_text_word(wrapping(region + I64{8})) == REPLAY_VERSION && count >= I64{0} && count <= REPLAY_EVENTS_MAX && bytes >= I64{0} && bytes <= REPLAY_DATA_MAX && REPLAY_HEADER_BYTES + count * REPLAY_EVENT_BYTES + bytes == size
-    if !valid {
-        if (region != I64{0}) { shared3.unmap(region, size) }
-        replay_refuse(shared3.rt_static_text("replay: not a recording of `jet run --record`: "), path)
-        return
-    }
-    events: wrapping(region + REPLAY_HEADER_BYTES)
-    root: replay_root_new(events, wrapping(events + count * REPLAY_EVENT_BYTES))
-    shared3.sync_store(wrapping(root + I64{16}), count)
-    shared3.sync_store(wrapping(root + I64{32}), bytes)
-    text_mod.jet_rt_string_drop(path)
-    #Raw("the observation start runs on the main thread before any task") {
-        replay_turn_code = rt_replay_take_turn_address()
-        replay_verify_code = rt_replay_output_verify_address()
-        replay_root = root
-        shared3.replay_mode = REPLAY_REPLAY
-    }
-    shared3.exit_install()
-}
-
-// `value` shifted right by `bits` (1..63), zeros shifted in.
-replay_shift: fn(value: I64, bits: I64) -> I64 {
-    (value >> bits) & wrapping((I64{1} << (I64{64} - bits)) - I64{1})
-}
-
-// The id of the `ordinal`th thing `maker` made: SplitMix64's finalizer over
-// the two, never 0 (no id) or 1 (a root).
-replay_mix: fn(maker: I64, ordinal: I64) -> I64 {
-    ^mixed: wrapping(wrapping(maker * I64{-7046029254386353131}) + ordinal)
-    mixed = wrapping((mixed ~ replay_shift(mixed, I64{30})) * I64{-4658895280553007687})
-    mixed = wrapping((mixed ~ replay_shift(mixed, I64{27})) * I64{-7723592293110705685})
-    mixed = mixed ~ replay_shift(mixed, I64{31})
-    if (mixed == I64{0} || mixed == I64{1}) { mixed = wrapping(mixed + I64{2}) }
-    mixed
-}
-
-// replay_take under a replay: waits until the log's next turn names the
-// task, then checks the recorded event and answers its kind. -1 for a task
-// with no replay id: nothing to give back.
-#Export(c) priv jet_rt_replay_take_turn: fn(kind: I64, object: I64) -> I64 {
-    if (shared3.replay_mode == shared3.REPLAY_SCHEDULE) { return shared3.schedule_turn(kind, object) }
-    id: shared3.replay_task(shared3.control_current())
-    if (id == I64{0}) { return I64{-1} }
-    count: replay_count()
-    ^ticket: I64{-1}
-    ^seen: I64{-1}
-    ^waited: I64{0}
-    ^last: I64{0}
-    loop {
-        turn: shared3.sync_load(replay_root)
-        if (turn >= count) {
-            replay_diverge(turn, kind, object, id)
-            break
-        }
-        event_value: replay_event(turn)
-        if (shared3.sync_load(event_value) == id) {
-            recorded: shared3.sync_load(wrapping(event_value + I64{8}))
-            if ((recorded >> I64{4}) != (kind >> I64{4}) || (kind < shared3.REPLAY_SELECT && shared3.sync_load(wrapping(event_value + I64{16})) != object)) {
-                replay_diverge(turn, kind, object, id)
-                break
-            }
-            ticket = recorded
-            break
-        }
-        // The stall counts the time the program ran: a gap between two
-        // checks longer than two periods (a debugger held the program)
-        // counts as one period.
-        now: shared3.now_ns3()
-        if (turn != seen) {
-            seen = turn
-            waited = I64{0}
-        } else {
-            gap: now - last
-            waited += if (gap > REPLAY_POLL_NS * I64{2}) { REPLAY_POLL_NS } else { gap }
-            if (waited >= REPLAY_STALL_NS) {
-                replay_stalled(turn)
-                break
-            }
-        }
-        last = now
-        ^_: shared3.wait2(replay_root, turn, shared3.deadline2(REPLAY_POLL_NS))
-    }
-    ticket
-}
-
-replay_log_event: fn(kind: I64, object: I64) {
-    if (shared3.replay_mode == shared3.REPLAY_SCHEDULE) {
-        shared3.schedule_logged(kind, object)
-        return
-    }
-    id: shared3.replay_task(shared3.control_current())
-    if (id != I64{0}) { replay_append(id, kind, object, I64{0}) }
-}
-
-// The FNV-1a hash of the `length` bytes at `bytes`, then an LF when `line`:
-// the text a print or eprint wrote.
-replay_output_hash: fn(bytes: I64, length: I64, line: Bool) -> I64 {
-    ^hash: I64{-3750763034362895579}
-    ^at: I64{0}
-    loop at < length {
-        hash = wrapping((hash ~ shared3.rt_text_byte(wrapping(bytes + at))) * I64{1099511628211})
-        at += I64{1}
-    }
-    if line { hash = wrapping((hash ~ I64{10}) * I64{1099511628211}) }
-    hash
-}
-
-replay_output_record: fn(kind: I64, bytes: I64, length: I64, line: Bool) {
-    id: shared3.replay_task(shared3.control_current())
-    if (id != I64{0}) {
-        replay_append(id, kind, replay_output_hash(bytes, length, line), if line { wrapping(length + I64{1}) } else { length })
-    }
-}
-
-// `line` is 1 when the text ends in print's LF; the answer is always 0.
-#Export(c) priv jet_rt_replay_output_verify: fn(ticket: I64, kind: I64, bytes: I64, length: I64, line: I64) -> I64 {
-    ended: line != I64{0}
-    written: if ended { wrapping(length + I64{1}) } else { length }
-    if (shared3.replay_recorded(I64{24}) == written && shared3.replay_recorded(I64{16}) == replay_output_hash(bytes, length, ended)) {
-        return I64{0}
-    }
-    if !replay_claim() { return I64{0} }
-    message: replay_head(shared3.sync_load(replay_root))
-    shared3.replay_push(message, shared3.rt_static_text(", got "))
-    replay_push_event(message, kind, I64{0})
-    shared3.replay_push(message, shared3.rt_static_text(" of "))
-    shared3.rt_text_push_number(message, written)
-    shared3.replay_push(message, shared3.rt_static_text(" other bytes by "))
-    replay_push_task(message, shared3.replay_task(shared3.control_current()))
-    replay_finish(message)
-    I64{0}
-}
-
-replay_append: fn(task: I64, kind: I64, object: I64, extra: I64) {
-    turn: shared3.sync_add(replay_root, I64{1})
-    if (turn >= REPLAY_EVENTS_MAX) {
-        return
-    }
-    event_value: replay_event(turn)
-    shared3.sync_store(event_value, task)
-    shared3.sync_store(wrapping(event_value + I64{8}), kind)
-    shared3.sync_store(wrapping(event_value + I64{16}), object)
-    shared3.sync_store(wrapping(event_value + I64{24}), extra)
-}
-
-// An input of `length` bytes at `bytes`: copied into the recording's data,
-// as the event's extra, or the recording's end when they do not fit.
-replay_append_bytes: fn(task: I64, kind: I64, bytes: I64, length: I64) {
-    offset: shared3.sync_add(wrapping(replay_root + I64{32}), length)
-    if (offset > REPLAY_DATA_MAX - length) {
-        replay_append(task, shared3.REPLAY_END, length, I64{-1})
-        return
-    }
-    shared3.rt_text_bytes_copy(wrapping(replay_data() + offset), bytes, length)
-    replay_append(task, kind, length, offset)
-}
-
-// Writes the recording: its header, events and data. Nothing here
-// allocates, as a fault's report runs it (Fault.jet jet_rt_fault_signal):
-// one fresh page holds the header and the NUL-terminated path.
-replay_write: fn() {
-    path: shared3.sync_load(wrapping(replay_root + I64{40}))
-    count: replay_count()
-    used: shared3.sync_load(wrapping(replay_root + I64{32}))
-    bytes: if (used > REPLAY_DATA_MAX) { REPLAY_DATA_MAX } else { used }
-    length: shared3.rt_text_len(path)
-    size: shared3.align2(wrapping(REPLAY_HEADER_BYTES + wrapping(length + I64{1})), I64{4096})
-    header: shared3.map_try(size)
-    if (header == I64{0}) {
-        return
-    }
-    shared3.rt_text_store(header, REPLAY_MAGIC)
-    shared3.rt_text_store(wrapping(header + I64{8}), REPLAY_VERSION)
-    shared3.rt_text_store(wrapping(header + I64{16}), count)
-    shared3.rt_text_store(wrapping(header + I64{24}), bytes)
-    // The fresh mapping is zeroed, so the copy ends at a NUL.
-    name: wrapping(header + REPLAY_HEADER_BYTES)
-    shared3.rt_text_bytes_copy(name, shared3.rt_text_data(path), length)
-    // O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, owner-only.
-    fd: shared3.host_sys_open(name, I64{524865}, I64{384})
-    if (fd >= I64{0}) {
-        ^_: shared3.write_all(fd, header, REPLAY_HEADER_BYTES)
-        ^_: shared3.write_all(fd, replay_event(I64{0}), count * REPLAY_EVENT_BYTES)
-        ^_: shared3.write_all(fd, replay_data(), bytes)
-        ^_: shared3.host_sys_close(fd)
-    }
-    shared3.unmap(header, size)
-}
-
-// A recording that cannot be had stops the program: `head`, then the path.
-replay_refuse: fn(head: I64, path: I64) {
-    message: text_mod.jet_rt_string_builder_new()
-    shared3.replay_push(message, head)
-    shared3.replay_push(message, path)
-    text_mod.jet_rt_string_drop(path)
-    replay_stop(message)
-}
-
-// Ends the process with `message` on stderr, exit 70, as a runtime stop.
-replay_stop: fn(message: I64) {
-    shared3.stop4(I64{1}, shared3.rt_text_data(message), shared3.rt_text_len(message), I64{0}, I64{0})
-    shared3.defect_prepare()
-    shared3.stdout_drain()
-    shared3.write3(shared3.rt_text_data(message), shared3.rt_text_len(message))
-    shared3.write_static(shared3.rt_static_text("\n"))
-    shared3.defect_exit(exit_codes.EXIT_RUNTIME_PANIC)
-}
-
-// The first divergence's claim. A task that loses it waits for the
-// process's end rather than run on past its turn.
-replay_claim: fn() -> Bool {
-    stopped: wrapping(replay_root + I64{48})
-    claimed: shared3.sync_swap(stopped, I64{1}) == I64{0}
-    if !claimed {
-        loop { ^_: shared3.wait2(stopped, I64{1}, I64{-1}) }
-    }
-    claimed
-}
-
-// `replay diverged at sync event 7: recorded edit of Shared value 1 by task
-// 2, got send on channel 1 by task 3  main.jet:14`.
-replay_diverge: fn(turn: I64, kind: I64, object: I64, task: I64) {
-    if !replay_claim() {
-        return
-    }
-    message: replay_head(turn)
-    shared3.replay_push(message, shared3.rt_static_text(", got "))
-    replay_push_event(message, kind, object)
-    if (kind != shared3.REPLAY_END) {
-        shared3.replay_push(message, shared3.rt_static_text(" by "))
-        replay_push_task(message, task)
-    }
-    replay_finish(message)
-}
-
-// `replay diverged at sync event 7: recorded print by task 2, which no task
-// took in 10s`.
-replay_stalled: fn(turn: I64) {
-    if !replay_claim() {
-        return
-    }
-    message: replay_head(turn)
-    shared3.replay_push(message, shared3.rt_static_text(", which no task took in 10s"))
-    replay_finish(message)
-}
-
-replay_head: fn(turn: I64) -> I64 {
-    message: text_mod.jet_rt_string_builder_new()
-    shared3.replay_push(message, shared3.rt_static_text("replay diverged at sync event "))
-    shared3.rt_text_push_number(message, wrapping(turn + I64{1}))
-    shared3.replay_push(message, shared3.rt_static_text(": recorded "))
-    if (turn >= replay_count()) {
-        shared3.replay_push(message, shared3.rt_static_text("the recording's end"))
-        return message
-    }
-    event_value: replay_event(turn)
-    kind: shared3.sync_load(wrapping(event_value + I64{8}))
-    replay_push_event(message, kind, shared3.sync_load(wrapping(event_value + I64{16})))
-    if (kind == shared3.REPLAY_PRINT || kind == shared3.REPLAY_EPRINT) {
-        shared3.replay_push(message, shared3.rt_static_text(" of "))
-        shared3.rt_text_push_number(message, shared3.sync_load(wrapping(event_value + I64{24})))
-        shared3.replay_push(message, shared3.rt_static_text(" bytes"))
-    }
-    if (kind != shared3.REPLAY_END) {
-        shared3.replay_push(message, shared3.rt_static_text(" by "))
-        replay_push_task(message, shared3.sync_load(event_value))
-    }
-    message
-}
-
-// The running task's line, then the stop.
-replay_finish: fn(message: I64) {
-    site: shared3.cycle_site()
-    if (site != I64{0}) {
-        shared3.replay_push(message, shared3.rt_static_text("  "))
-        shared3.replay_push(message, site)
-        text_mod.jet_rt_string_drop(site)
-    }
-    replay_stop(message)
-}
-
-// `spawn of task 3`, `edit of Shared value 1`, `receive on channel 2`.
-replay_push_event: fn(text: I64, kind: I64, object: I64) {
-    family: kind & I64{-16}
-    failed: (kind & I64{15}) != I64{0}
-    if (family == shared3.REPLAY_END) {
-        shared3.replay_push(text, shared3.rt_static_text("the run's end"))
-        return
-    }
-    if (family == shared3.REPLAY_SPAWN || family == shared3.REPLAY_JOIN) {
-        shared3.replay_push(text, if (family == shared3.REPLAY_SPAWN) { shared3.rt_static_text("spawn of ") } else { shared3.rt_static_text("join of ") })
-        replay_push_task(text, object)
-        return
-    }
-    if (family == shared3.REPLAY_READ || family == shared3.REPLAY_EDIT) {
-        if failed { shared3.replay_push(text, shared3.rt_static_text("timed-out ")) }
-        shared3.replay_push(text, if (family == shared3.REPLAY_READ) { shared3.rt_static_text("read of ") } else { shared3.rt_static_text("edit of ") })
-        replay_push_object(text, object, shared3.REPLAY_READ, shared3.rt_static_text("Shared value"))
-        return
-    }
-    if (family >= shared3.REPLAY_SEND && family < shared3.REPLAY_SELECT) {
-        shared3.replay_push(text, shared3.replay_channel_verb(family, failed))
-        replay_push_object(text, object, shared3.REPLAY_SEND, shared3.rt_static_text("channel"))
-        return
-    }
-    if (family == shared3.REPLAY_SELECT) {
-        if {
-            (object == shared3.REPLAY_SELECT_NONE) -> {
-                shared3.replay_push(text, shared3.rt_static_text("select with no arm ready"))
-            }
-            (object == shared3.REPLAY_SELECT_CLOSED) -> {
-                shared3.replay_push(text, shared3.rt_static_text("select of closed channels"))
-            }
-            else -> {
-                shared3.replay_push(text, if failed { shared3.rt_static_text("select of empty arm ") } else { shared3.rt_static_text("select of arm ") })
-                shared3.rt_text_push_number(text, object)
-            }
-        }
-        return
-    }
-    shared3.replay_push(
-        text,
-        if {
-            (family == shared3.REPLAY_PRINT) -> shared3.rt_static_text("print")
-            (family == shared3.REPLAY_EPRINT) -> shared3.rt_static_text("eprint")
-            (family == shared3.REPLAY_CLOCK) -> shared3.rt_static_text("clock read")
-            (family == shared3.REPLAY_ENTROPY) -> shared3.rt_static_text("entropy read")
-            (family == shared3.REPLAY_ENV) -> shared3.rt_static_text("environment read")
-            (family == shared3.REPLAY_ARGUMENTS || family == shared3.REPLAY_ARGUMENT) -> shared3.rt_static_text("argument read")
-            (family == shared3.REPLAY_INPUT_WAIT) -> shared3.rt_static_text("stdin wait")
-            (family == shared3.REPLAY_YIELD) -> shared3.rt_static_text("yield")
-            (family == shared3.REPLAY_SLEEP) -> shared3.rt_static_text("sleep")
-            else -> shared3.rt_static_text("file or socket read")
-        },
-    )
-}
-
-// `task N`: the main task is task 1, a spawned one numbered after it in the
-// recording's spawn order.
-replay_push_task: fn(text: I64, task: I64) {
-    ^number: if (task == I64{1}) { I64{1} } else { I64{0} }
-    ^spawns: I64{1}
-    ^at: I64{0}
-    count: replay_count()
-    loop number == (I64{0}) && at < count {
-        event_value: replay_event(at)
-        if (shared3.sync_load(wrapping(event_value + I64{8})) == shared3.REPLAY_SPAWN) {
-            spawns += I64{1}
-            if (shared3.sync_load(wrapping(event_value + I64{16})) == task) { number = spawns }
-        }
-        at += I64{1}
-    }
-    if (number == I64{0}) {
-        shared3.replay_push(text, shared3.rt_static_text("a task not in the recording"))
-        return
-    }
-    shared3.replay_push(text, shared3.rt_static_text("task "))
-    shared3.rt_text_push_number(text, number)
-}
-
-// `<noun> N`: Shared values (from REPLAY_READ) or channels (from
-// REPLAY_SEND) numbered in the order the recording first names them.
-replay_push_object: fn(text: I64, object: I64, low: I64, noun: I64) {
-    high: if (low == shared3.REPLAY_READ) { shared3.REPLAY_SEND } else { shared3.REPLAY_SELECT }
-    shared3.replay_push(text, noun)
-    if (object == I64{0}) {
-        return
-    }
-    capacity: I64{4096}
-    seen: alloc.jet_rt_alloc(capacity * I64{8}, I64{8})
-    ^known: I64{0}
-    ^number: I64{0}
-    ^at: I64{0}
-    count: replay_count()
-    loop number == (I64{0}) && at < count && known < capacity {
-        event_value: replay_event(at)
-        kind: shared3.sync_load(wrapping(event_value + I64{8}))
-        named: shared3.sync_load(wrapping(event_value + I64{16}))
-        if (kind >= low && kind < high && named != I64{0}) {
-            ^index: I64{0}
-            loop index < known && shared3.sync_load(wrapping(seen + index * I64{8})) != named {
-                index += I64{1}
-            }
-            if (index == known) {
-                shared3.sync_store(wrapping(seen + known * I64{8}), named)
-                known += I64{1}
-                if (named == object) { number = known }
-            }
-        }
-        at += I64{1}
-    }
-    alloc.jet_rt_free(seen, capacity * I64{8}, I64{8})
-    if (number == I64{0}) {
-        shared3.replay_push(text, shared3.rt_static_text(" not in the recording"))
-        return
-    }
-    shared3.replay_push(text, shared3.rt_static_text(" "))
-    shared3.rt_text_push_number(text, number)
-}
-
-shared3: module {
-REPLAY_OFF: I64{0}
-
-REPLAY_SCHEDULE: I64{3}
 
 // Event kinds: a family in the high bits, an outcome in the low four. A
 // replay compares families, and below REPLAY_SELECT the object too; the
@@ -610,6 +110,9 @@ REPLAY_ARGUMENTS: I64{272}
 
 REPLAY_ARGUMENT: I64{288}
 
+// A file, pipe or socket read: its result, and the bytes it filled.
+REPLAY_INPUT: I64{304}
+
 // A timed stdin wait (ProveJournal.jet rt_prove_stdin_os_wait): 1 when stdin
 // had a byte in time, 0 when the wait ran out.
 REPLAY_INPUT_WAIT: I64{320}
@@ -637,6 +140,44 @@ REPLAY_SELECT_CLOSED: I64{-2}
 // takes none from a replay.
 ^replay_mode: I64{0}
 
+// A replay's turn (jet_rt_replay_take_turn) and output check
+// (jet_rt_replay_output_verify) as code words, which replay_replay_start
+// installs before it sets the mode. 0 in a run that never replays, and a
+// program with no observation start links neither: a plain owned main's
+// print allocates nothing (JetIR EntryOwned.jet).
+^replay_turn_code: I64{0}
+
+^replay_verify_code: I64{0}
+
+// RuntimeLower resolves these checked function-address entries, never the bodies.
+rt_replay_take_turn_address: fn() -> I64 {
+    loop { jet_rt_unreachable(I64{0}, I64{0}) }
+}
+
+rt_replay_output_verify_address: fn() -> I64 {
+    loop { jet_rt_unreachable(I64{0}, I64{0}) }
+}
+
+// State64: turn0, events8, eventCount16 (a replay's), data24, dataUsed32 (a
+// recording's cursor, a replay's length), path40 (a recording's text),
+// stopped48 (the first divergence's claim), exited56.
+^replay_root: I64{0}
+
+^replay_started: I64{0}
+
+replay_event: fn(turn: I64) -> I64 {
+    wrapping(sync_load(wrapping(replay_root + I64{8})) + turn * REPLAY_EVENT_BYTES)
+}
+
+replay_data: fn() -> I64 { sync_load(wrapping(replay_root + I64{24})) }
+
+// The events a replay has, or a recording logged so far.
+replay_count: fn() -> I64 {
+    if (replay_mode == REPLAY_REPLAY) { return sync_load(wrapping(replay_root + I64{16})) }
+    taken: sync_load(replay_root)
+    if (taken > REPLAY_EVENTS_MAX) { REPLAY_EVENTS_MAX } else { taken }
+}
+
 // True in a replay, where an input's recorded value stands for the host's.
 replay_replaying: fn() -> Bool { replay_mode == REPLAY_REPLAY }
 
@@ -656,13 +197,84 @@ replay_start: fn() {
         replay_record_start(record)
         return
     }
-    if (record != I64{0}) { text_mod.jet_rt_string_drop(record) }
+    if (record != I64{0}) { jet_rt_string_drop(record) }
     replay: rt_env_get(env_name_jet_replay())
     if (replay != I64{0} && rt_text_len(replay) != I64{0}) {
         replay_replay_start(replay)
         return
     }
-    if (replay != I64{0}) { text_mod.jet_rt_string_drop(replay) }
+    if (replay != I64{0}) { jet_rt_string_drop(replay) }
+}
+
+replay_root_new: fn(events: I64, data_value: I64) -> I64 {
+    root: jet_rt_alloc(I64{64}, I64{8})
+    thread_zero(root, I64{64})
+    sync_store(wrapping(root + I64{8}), events)
+    sync_store(wrapping(root + I64{24}), data_value)
+    root
+}
+
+replay_record_start: fn(path: I64) {
+    events: alloc_map_try(REPLAY_EVENTS_MAX * REPLAY_EVENT_BYTES)
+    data_value: if (events == I64{0}) { I64{0} } else { alloc_map_try(REPLAY_DATA_MAX) }
+    if (data_value == I64{0}) {
+        if (events != I64{0}) { alloc_unmap(events, REPLAY_EVENTS_MAX * REPLAY_EVENT_BYTES) }
+        replay_refuse(rt_static_text("record: no memory for the recording's log of "), path)
+        return
+    }
+    root: replay_root_new(events, data_value)
+    sync_store(wrapping(root + I64{40}), path)
+    #Raw("the observation start runs on the main thread before any task") {
+        replay_root = root
+        replay_mode = REPLAY_RECORD
+    }
+    observe_exit_install()
+}
+
+// The whole recording, read into one mapping: its header checked, and its
+// events and data sized to fill the file exactly.
+replay_replay_start: fn(path: I64) {
+    name: fd_c_path(path)
+    fd: host_sys_open(name, I64{524288}, I64{0})
+    fd_c_path_drop(name, path)
+    if (fd < I64{0}) {
+        replay_refuse(rt_static_text("replay: cannot open the recording "), path)
+        return
+    }
+    size: host_sys_lseek(fd, I64{0}, I64{2})
+    ^_: host_sys_lseek(fd, I64{0}, I64{0})
+    region: if (size >= REPLAY_HEADER_BYTES) { alloc_map_try(size) } else { I64{0} }
+    ^got: I64{0}
+    if (region != I64{0}) {
+        loop got < size {
+            read: host_sys_read(fd, wrapping(region + got), wrapping(size - got))
+            if (read == I64{-4}) { skip }
+            if (read <= I64{0}) { break }
+            got = wrapping(got + read)
+        }
+    }
+    ^_: host_sys_close(fd)
+    whole: region != I64{0} && got == size
+    count: if whole { rt_text_word(wrapping(region + I64{16})) } else { I64{-1} }
+    bytes: if whole { rt_text_word(wrapping(region + I64{24})) } else { I64{-1} }
+    valid: whole && rt_text_word(region) == REPLAY_MAGIC && rt_text_word(wrapping(region + I64{8})) == REPLAY_VERSION && count >= I64{0} && count <= REPLAY_EVENTS_MAX && bytes >= I64{0} && bytes <= REPLAY_DATA_MAX && REPLAY_HEADER_BYTES + count * REPLAY_EVENT_BYTES + bytes == size
+    if !valid {
+        if (region != I64{0}) { alloc_unmap(region, size) }
+        replay_refuse(rt_static_text("replay: not a recording of `jet run --record`: "), path)
+        return
+    }
+    events: wrapping(region + REPLAY_HEADER_BYTES)
+    root: replay_root_new(events, wrapping(events + count * REPLAY_EVENT_BYTES))
+    sync_store(wrapping(root + I64{16}), count)
+    sync_store(wrapping(root + I64{32}), bytes)
+    jet_rt_string_drop(path)
+    #Raw("the observation start runs on the main thread before any task") {
+        replay_turn_code = rt_replay_take_turn_address()
+        replay_verify_code = rt_replay_output_verify_address()
+        replay_root = root
+        replay_mode = REPLAY_REPLAY
+    }
+    observe_exit_install()
 }
 
 // The reruns of one test (TestSchedule.jet schedule_begin): each sync
@@ -684,16 +296,32 @@ replay_schedule_end: fn() {
 replay_task: fn(control: I64) -> I64 {
     if (control == I64{0}) { return I64{0} }
     id: sync_load(wrapping(control + I64{192}))
-    if (id != I64{0} || !control_is_root(control)) { return id }
+    if (id != I64{0} || !scheduler_control_is_root(control)) { return id }
     sync_store(wrapping(control + I64{192}), I64{1})
     I64{1}
+}
+
+// `value` shifted right by `bits` (1..63), zeros shifted in.
+replay_shift: fn(value: I64, bits: I64) -> I64 {
+    (value >> bits) & wrapping((I64{1} << (I64{64} - bits)) - I64{1})
+}
+
+// The id of the `ordinal`th thing `maker` made: SplitMix64's finalizer over
+// the two, never 0 (no id) or 1 (a root).
+replay_mix: fn(maker: I64, ordinal: I64) -> I64 {
+    ^mixed: wrapping(wrapping(maker * I64{-7046029254386353131}) + ordinal)
+    mixed = wrapping((mixed ~ replay_shift(mixed, I64{30})) * I64{-4658895280553007687})
+    mixed = wrapping((mixed ~ replay_shift(mixed, I64{27})) * I64{-7723592293110705685})
+    mixed = mixed ~ replay_shift(mixed, I64{31})
+    if (mixed == I64{0} || mixed == I64{1}) { mixed = wrapping(mixed + I64{2}) }
+    mixed
 }
 
 // A new Shared value's or channel's replay id, 0 outside a mode or a task
 // with one.
 replay_object_new: fn() -> I64 {
     if (replay_mode == REPLAY_OFF) { return I64{0} }
-    maker: control_current()
+    maker: scheduler_control_current()
     id: replay_task(maker)
     if (id == I64{0}) { return I64{0} }
     replay_mix(id, sync_add(wrapping(maker + I64{200}), I64{1}))
@@ -725,6 +353,55 @@ replay_spawned: fn(control: I64) {
     coll_call2(replay_turn_code, kind, object)
 }
 
+// replay_take under a replay: waits until the log's next turn names the
+// task, then checks the recorded event and answers its kind. -1 for a task
+// with no replay id: nothing to give back.
+#Export(c) priv jet_rt_replay_take_turn: fn(kind: I64, object: I64) -> I64 {
+    if (replay_mode == REPLAY_SCHEDULE) { return schedule_turn(kind, object) }
+    id: replay_task(scheduler_control_current())
+    if (id == I64{0}) { return I64{-1} }
+    count: replay_count()
+    ^ticket: I64{-1}
+    ^seen: I64{-1}
+    ^waited: I64{0}
+    ^last: I64{0}
+    loop {
+        turn: sync_load(replay_root)
+        if (turn >= count) {
+            replay_diverge(turn, kind, object, id)
+            break
+        }
+        event_value: replay_event(turn)
+        if (sync_load(event_value) == id) {
+            recorded: sync_load(wrapping(event_value + I64{8}))
+            if ((recorded >> I64{4}) != (kind >> I64{4}) || (kind < REPLAY_SELECT && sync_load(wrapping(event_value + I64{16})) != object)) {
+                replay_diverge(turn, kind, object, id)
+                break
+            }
+            ticket = recorded
+            break
+        }
+        // The stall counts the time the program ran: a gap between two
+        // checks longer than two periods (a debugger held the program)
+        // counts as one period.
+        now: sync_now_ns()
+        if (turn != seen) {
+            seen = turn
+            waited = I64{0}
+        } else {
+            gap: now - last
+            waited += if (gap > REPLAY_POLL_NS * I64{2}) { REPLAY_POLL_NS } else { gap }
+            if (waited >= REPLAY_STALL_NS) {
+                replay_stalled(turn)
+                break
+            }
+        }
+        last = now
+        ^_: sync_wait(replay_root, turn, sync_deadline(REPLAY_POLL_NS))
+    }
+    ticket
+}
+
 // The object or extra word (`at` 16 or 24) of the event whose turn the
 // running task holds.
 replay_recorded: fn(at: I64) -> I64 {
@@ -737,7 +414,7 @@ replay_recorded: fn(at: I64) -> I64 {
         return
     }
     sync_store(replay_root, wrapping(sync_load(replay_root) + I64{1}))
-    wake2(replay_root, I64{2147483647})
+    sync_wake(replay_root, I64{2147483647})
 }
 
 // A recording's event of the running task, `kind` on `object`, logged where
@@ -750,6 +427,28 @@ replay_recorded: fn(at: I64) -> I64 {
     replay_log_event(kind, object)
 }
 
+replay_log_event: fn(kind: I64, object: I64) {
+    if (replay_mode == REPLAY_SCHEDULE) {
+        schedule_logged(kind, object)
+        return
+    }
+    id: replay_task(scheduler_control_current())
+    if (id != I64{0}) { replay_append(id, kind, object, I64{0}) }
+}
+
+// The FNV-1a hash of the `length` bytes at `bytes`, then an LF when `line`:
+// the text a print or eprint wrote.
+replay_output_hash: fn(bytes: I64, length: I64, line: Bool) -> I64 {
+    ^hash: I64{-3750763034362895579}
+    ^at: I64{0}
+    loop at < length {
+        hash = wrapping((hash ~ rt_text_byte(wrapping(bytes + at))) * I64{1099511628211})
+        at += I64{1}
+    }
+    if line { hash = wrapping((hash ~ I64{10}) * I64{1099511628211}) }
+    hash
+}
+
 // A recording's print or eprint (`kind`) of `length` bytes at `bytes` and
 // an LF when `line`: its hash and length, logged where the write completes
 // (replay_output_record).
@@ -758,6 +457,13 @@ replay_recorded: fn(at: I64) -> I64 {
         return
     }
     replay_output_record(kind, bytes, length, line)
+}
+
+replay_output_record: fn(kind: I64, bytes: I64, length: I64, line: Bool) {
+    id: replay_task(scheduler_control_current())
+    if (id != I64{0}) {
+        replay_append(id, kind, replay_output_hash(bytes, length, line), if line { wrapping(length + I64{1}) } else { length })
+    }
 }
 
 // A replay's print or eprint, holding the turn `ticket` before it writes:
@@ -770,6 +476,49 @@ replay_recorded: fn(at: I64) -> I64 {
     ^_: coll_call5(replay_verify_code, ticket, kind, bytes, length, if line { I64{1} } else { I64{0} })
 }
 
+// `line` is 1 when the text ends in print's LF; the answer is always 0.
+#Export(c) priv jet_rt_replay_output_verify: fn(ticket: I64, kind: I64, bytes: I64, length: I64, line: I64) -> I64 {
+    ended: line != I64{0}
+    written: if ended { wrapping(length + I64{1}) } else { length }
+    if (replay_recorded(I64{24}) == written && replay_recorded(I64{16}) == replay_output_hash(bytes, length, ended)) {
+        return I64{0}
+    }
+    if !replay_claim() { return I64{0} }
+    message: replay_head(sync_load(replay_root))
+    replay_push(message, rt_static_text(", got "))
+    replay_push_event(message, kind, I64{0})
+    replay_push(message, rt_static_text(" of "))
+    rt_text_push_number(message, written)
+    replay_push(message, rt_static_text(" other bytes by "))
+    replay_push_task(message, replay_task(scheduler_control_current()))
+    replay_finish(message)
+    I64{0}
+}
+
+replay_append: fn(task: I64, kind: I64, object: I64, extra: I64) {
+    turn: sync_add(replay_root, I64{1})
+    if (turn >= REPLAY_EVENTS_MAX) {
+        return
+    }
+    event_value: replay_event(turn)
+    sync_store(event_value, task)
+    sync_store(wrapping(event_value + I64{8}), kind)
+    sync_store(wrapping(event_value + I64{16}), object)
+    sync_store(wrapping(event_value + I64{24}), extra)
+}
+
+// An input of `length` bytes at `bytes`: copied into the recording's data,
+// as the event's extra, or the recording's end when they do not fit.
+replay_append_bytes: fn(task: I64, kind: I64, bytes: I64, length: I64) {
+    offset: sync_add(wrapping(replay_root + I64{32}), length)
+    if (offset > REPLAY_DATA_MAX - length) {
+        replay_append(task, REPLAY_END, length, I64{-1})
+        return
+    }
+    rt_text_bytes_copy(wrapping(replay_data() + offset), bytes, length)
+    replay_append(task, kind, length, offset)
+}
+
 // A two-word input at `out` (a clock read's seconds and nanoseconds): logged
 // by a recording, the recorded words in a replay.
 replay_words: fn(kind: I64, out: I64) {
@@ -777,11 +526,11 @@ replay_words: fn(kind: I64, out: I64) {
         return
     }
     if (replay_mode == REPLAY_SCHEDULE) {
-        if (kind == REPLAY_CLOCK && current4() == I64{0}) { schedule_virtual_clock(out) }
+        if (kind == REPLAY_CLOCK && world_current() == I64{0}) { schedule_virtual_clock(out) }
         return
     }
     if (replay_mode == REPLAY_RECORD) {
-        id: replay_task(control_current())
+        id: replay_task(scheduler_control_current())
         if (id != I64{0}) {
             replay_append(id, kind, sync_load(out), sync_load(wrapping(out + I64{8})))
         }
@@ -803,7 +552,7 @@ replay_bytes: fn(kind: I64, bytes: I64, length: I64) {
         return
     }
     if (replay_mode == REPLAY_RECORD) {
-        id: replay_task(control_current())
+        id: replay_task(scheduler_control_current())
         if (id != I64{0}) { replay_append_bytes(id, kind, bytes, length) }
         return
     }
@@ -822,7 +571,7 @@ replay_bytes: fn(kind: I64, bytes: I64, length: I64) {
 // The running task, at the turn it holds, cannot do the recorded event: it
 // did `kind` on `object` instead.
 replay_mismatch: fn(kind: I64, object: I64) {
-    replay_diverge(sync_load(replay_root), kind, object, replay_task(control_current()))
+    replay_diverge(sync_load(replay_root), kind, object, replay_task(scheduler_control_current()))
 }
 
 // An owned text input or 0 (an environment value, or none): logged by a
@@ -830,7 +579,7 @@ replay_mismatch: fn(kind: I64, object: I64) {
 replay_text: fn(kind: I64, value: I64) -> I64 {
     if (replay_mode == REPLAY_OFF) { return value }
     if (replay_mode == REPLAY_RECORD) {
-        id: replay_task(control_current())
+        id: replay_task(scheduler_control_current())
         if (id == I64{0}) { return value }
         if (value == I64{0}) { replay_append(id, kind, I64{-1}, I64{0}) } else {
             replay_append_bytes(id, kind, rt_text_data(value), rt_text_len(value))
@@ -839,7 +588,7 @@ replay_text: fn(kind: I64, value: I64) -> I64 {
     }
     ticket: replay_take(kind, I64{0})
     if (ticket < I64{0}) { return value }
-    if (value != I64{0}) { text_mod.jet_rt_string_drop(value) }
+    if (value != I64{0}) { jet_rt_string_drop(value) }
     length: replay_recorded(I64{16})
     result: if (length < I64{0}) { I64{0} } else { rt_text_copy(wrapping(replay_data() + replay_recorded(I64{24})), length) }
     replay_give(ticket)
@@ -851,7 +600,7 @@ replay_text: fn(kind: I64, value: I64) -> I64 {
 replay_word: fn(kind: I64, value: I64) -> I64 {
     if (replay_mode == REPLAY_OFF) { return value }
     if (replay_mode == REPLAY_RECORD) {
-        id: replay_task(control_current())
+        id: replay_task(scheduler_control_current())
         if (id != I64{0}) { replay_append(id, kind, value, I64{0}) }
         return value
     }
@@ -869,7 +618,7 @@ replay_word: fn(kind: I64, value: I64) -> I64 {
 replay_read: fn(bytes: I64, length: I64, result: I64) -> I64 {
     if (replay_mode == REPLAY_OFF) { return result }
     if (replay_mode == REPLAY_RECORD) {
-        id: replay_task(control_current())
+        id: replay_task(scheduler_control_current())
         if (id == I64{0}) { return result }
         if (result > I64{0}) { replay_append_bytes(id, REPLAY_INPUT, bytes, result) } else {
             replay_append(id, REPLAY_INPUT + REPLAY_FAILED, result, I64{0})
@@ -908,8 +657,188 @@ replay_exit: fn(stop: I64) {
     }
 }
 
+// Writes the recording: its header, events and data. Nothing here
+// allocates, as a fault's report runs it (Fault.jet jet_rt_fault_signal):
+// one fresh page holds the header and the NUL-terminated path.
+replay_write: fn() {
+    path: sync_load(wrapping(replay_root + I64{40}))
+    count: replay_count()
+    used: sync_load(wrapping(replay_root + I64{32}))
+    bytes: if (used > REPLAY_DATA_MAX) { REPLAY_DATA_MAX } else { used }
+    length: rt_text_len(path)
+    size: alloc_align(wrapping(REPLAY_HEADER_BYTES + wrapping(length + I64{1})), I64{4096})
+    header: alloc_map_try(size)
+    if (header == I64{0}) {
+        return
+    }
+    rt_text_store(header, REPLAY_MAGIC)
+    rt_text_store(wrapping(header + I64{8}), REPLAY_VERSION)
+    rt_text_store(wrapping(header + I64{16}), count)
+    rt_text_store(wrapping(header + I64{24}), bytes)
+    // The fresh mapping is zeroed, so the copy ends at a NUL.
+    name: wrapping(header + REPLAY_HEADER_BYTES)
+    rt_text_bytes_copy(name, rt_text_data(path), length)
+    // O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, owner-only.
+    fd: host_sys_open(name, I64{524865}, I64{384})
+    if (fd >= I64{0}) {
+        ^_: host_write_all(fd, header, REPLAY_HEADER_BYTES)
+        ^_: host_write_all(fd, replay_event(I64{0}), count * REPLAY_EVENT_BYTES)
+        ^_: host_write_all(fd, replay_data(), bytes)
+        ^_: host_sys_close(fd)
+    }
+    alloc_unmap(header, size)
+}
+
 replay_push: fn(text: I64, part: I64) {
     rt_text_append(text, rt_text_data(part), rt_text_len(part))
+}
+
+// A recording that cannot be had stops the program: `head`, then the path.
+replay_refuse: fn(head: I64, path: I64) {
+    message: jet_rt_string_builder_new()
+    replay_push(message, head)
+    replay_push(message, path)
+    jet_rt_string_drop(path)
+    replay_stop(message)
+}
+
+// Ends the process with `message` on stderr, exit 70, as a runtime stop.
+replay_stop: fn(message: I64) {
+    trap_stop(I64{1}, rt_text_data(message), rt_text_len(message), I64{0}, I64{0})
+    trap_defect_prepare()
+    host_stdout_drain()
+    trap_write(rt_text_data(message), rt_text_len(message))
+    trap_write_static(rt_static_text("\n"))
+    trap_defect_exit(EXIT_RUNTIME_PANIC)
+}
+
+// The first divergence's claim. A task that loses it waits for the
+// process's end rather than run on past its turn.
+replay_claim: fn() -> Bool {
+    stopped: wrapping(replay_root + I64{48})
+    claimed: sync_swap(stopped, I64{1}) == I64{0}
+    if !claimed {
+        loop { ^_: sync_wait(stopped, I64{1}, I64{-1}) }
+    }
+    claimed
+}
+
+// `replay diverged at sync event 7: recorded edit of Shared value 1 by task
+// 2, got send on channel 1 by task 3  main.jet:14`.
+replay_diverge: fn(turn: I64, kind: I64, object: I64, task: I64) {
+    if !replay_claim() {
+        return
+    }
+    message: replay_head(turn)
+    replay_push(message, rt_static_text(", got "))
+    replay_push_event(message, kind, object)
+    if (kind != REPLAY_END) {
+        replay_push(message, rt_static_text(" by "))
+        replay_push_task(message, task)
+    }
+    replay_finish(message)
+}
+
+// `replay diverged at sync event 7: recorded print by task 2, which no task
+// took in 10s`.
+replay_stalled: fn(turn: I64) {
+    if !replay_claim() {
+        return
+    }
+    message: replay_head(turn)
+    replay_push(message, rt_static_text(", which no task took in 10s"))
+    replay_finish(message)
+}
+
+replay_head: fn(turn: I64) -> I64 {
+    message: jet_rt_string_builder_new()
+    replay_push(message, rt_static_text("replay diverged at sync event "))
+    rt_text_push_number(message, wrapping(turn + I64{1}))
+    replay_push(message, rt_static_text(": recorded "))
+    if (turn >= replay_count()) {
+        replay_push(message, rt_static_text("the recording's end"))
+        return message
+    }
+    event_value: replay_event(turn)
+    kind: sync_load(wrapping(event_value + I64{8}))
+    replay_push_event(message, kind, sync_load(wrapping(event_value + I64{16})))
+    if (kind == REPLAY_PRINT || kind == REPLAY_EPRINT) {
+        replay_push(message, rt_static_text(" of "))
+        rt_text_push_number(message, sync_load(wrapping(event_value + I64{24})))
+        replay_push(message, rt_static_text(" bytes"))
+    }
+    if (kind != REPLAY_END) {
+        replay_push(message, rt_static_text(" by "))
+        replay_push_task(message, sync_load(event_value))
+    }
+    message
+}
+
+// The running task's line, then the stop.
+replay_finish: fn(message: I64) {
+    site: wait_cycle_site()
+    if (site != I64{0}) {
+        replay_push(message, rt_static_text("  "))
+        replay_push(message, site)
+        jet_rt_string_drop(site)
+    }
+    replay_stop(message)
+}
+
+// `spawn of task 3`, `edit of Shared value 1`, `receive on channel 2`.
+replay_push_event: fn(text: I64, kind: I64, object: I64) {
+    family: kind & I64{-16}
+    failed: (kind & I64{15}) != I64{0}
+    if (family == REPLAY_END) {
+        replay_push(text, rt_static_text("the run's end"))
+        return
+    }
+    if (family == REPLAY_SPAWN || family == REPLAY_JOIN) {
+        replay_push(text, if (family == REPLAY_SPAWN) { rt_static_text("spawn of ") } else { rt_static_text("join of ") })
+        replay_push_task(text, object)
+        return
+    }
+    if (family == REPLAY_READ || family == REPLAY_EDIT) {
+        if failed { replay_push(text, rt_static_text("timed-out ")) }
+        replay_push(text, if (family == REPLAY_READ) { rt_static_text("read of ") } else { rt_static_text("edit of ") })
+        replay_push_object(text, object, REPLAY_READ, rt_static_text("Shared value"))
+        return
+    }
+    if (family >= REPLAY_SEND && family < REPLAY_SELECT) {
+        replay_push(text, replay_channel_verb(family, failed))
+        replay_push_object(text, object, REPLAY_SEND, rt_static_text("channel"))
+        return
+    }
+    if (family == REPLAY_SELECT) {
+        if {
+            (object == REPLAY_SELECT_NONE) -> {
+                replay_push(text, rt_static_text("select with no arm ready"))
+            }
+            (object == REPLAY_SELECT_CLOSED) -> {
+                replay_push(text, rt_static_text("select of closed channels"))
+            }
+            else -> {
+                replay_push(text, if failed { rt_static_text("select of empty arm ") } else { rt_static_text("select of arm ") })
+                rt_text_push_number(text, object)
+            }
+        }
+        return
+    }
+    replay_push(
+        text,
+        if {
+            (family == REPLAY_PRINT) -> rt_static_text("print")
+            (family == REPLAY_EPRINT) -> rt_static_text("eprint")
+            (family == REPLAY_CLOCK) -> rt_static_text("clock read")
+            (family == REPLAY_ENTROPY) -> rt_static_text("entropy read")
+            (family == REPLAY_ENV) -> rt_static_text("environment read")
+            (family == REPLAY_ARGUMENTS || family == REPLAY_ARGUMENT) -> rt_static_text("argument read")
+            (family == REPLAY_INPUT_WAIT) -> rt_static_text("stdin wait")
+            (family == REPLAY_YIELD) -> rt_static_text("yield")
+            (family == REPLAY_SLEEP) -> rt_static_text("sleep")
+            else -> rt_static_text("file or socket read")
+        },
+    )
 }
 
 replay_channel_verb: fn(family: I64, failed: Bool) -> I64 {
@@ -922,4 +851,66 @@ replay_channel_verb: fn(family: I64, failed: Bool) -> I64 {
         else -> rt_static_text("receiver drop of ")
     }
 }
+
+// `task N`: the main task is task 1, a spawned one numbered after it in the
+// recording's spawn order.
+replay_push_task: fn(text: I64, task: I64) {
+    ^number: if (task == I64{1}) { I64{1} } else { I64{0} }
+    ^spawns: I64{1}
+    ^at: I64{0}
+    count: replay_count()
+    loop number == (I64{0}) && at < count {
+        event_value: replay_event(at)
+        if (sync_load(wrapping(event_value + I64{8})) == REPLAY_SPAWN) {
+            spawns += I64{1}
+            if (sync_load(wrapping(event_value + I64{16})) == task) { number = spawns }
+        }
+        at += I64{1}
+    }
+    if (number == I64{0}) {
+        replay_push(text, rt_static_text("a task not in the recording"))
+        return
+    }
+    replay_push(text, rt_static_text("task "))
+    rt_text_push_number(text, number)
+}
+
+// `<noun> N`: Shared values (from REPLAY_READ) or channels (from
+// REPLAY_SEND) numbered in the order the recording first names them.
+replay_push_object: fn(text: I64, object: I64, low: I64, noun: I64) {
+    high: if (low == REPLAY_READ) { REPLAY_SEND } else { REPLAY_SELECT }
+    replay_push(text, noun)
+    if (object == I64{0}) {
+        return
+    }
+    capacity: I64{4096}
+    seen: jet_rt_alloc(capacity * I64{8}, I64{8})
+    ^known: I64{0}
+    ^number: I64{0}
+    ^at: I64{0}
+    count: replay_count()
+    loop number == (I64{0}) && at < count && known < capacity {
+        event_value: replay_event(at)
+        kind: sync_load(wrapping(event_value + I64{8}))
+        named: sync_load(wrapping(event_value + I64{16}))
+        if (kind >= low && kind < high && named != I64{0}) {
+            ^index: I64{0}
+            loop index < known && sync_load(wrapping(seen + index * I64{8})) != named {
+                index += I64{1}
+            }
+            if (index == known) {
+                sync_store(wrapping(seen + known * I64{8}), named)
+                known += I64{1}
+                if (named == object) { number = known }
+            }
+        }
+        at += I64{1}
+    }
+    jet_rt_free(seen, capacity * I64{8}, I64{8})
+    if (number == I64{0}) {
+        replay_push(text, rt_static_text(" not in the recording"))
+        return
+    }
+    replay_push(text, rt_static_text(" "))
+    rt_text_push_number(text, number)
 }

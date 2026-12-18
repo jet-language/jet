@@ -5,28 +5,21 @@
 // probe on that name's row. Result<[[U8]], IOError>: return tag,
 // data/length/error out words.
 
-use {
-    alloc
-    host_files
-    host_held_directory
-    scheduler
-}
-
 // The entry's directory bit: d_type, or for DT_UNKNOWN an
 // O_PATH|O_NOFOLLOW probe and fstat. 1 a directory, 0 not, or -errno when
 // the probe fails.
 fs_directory_kind: fn(fd: I64, entry: I64) -> I64 {
-    kind: shared3.rt_text_byte(wrapping(entry + I64{18}))
+    kind: rt_text_byte(wrapping(entry + I64{18}))
     if (kind != I64{0}) { return if (kind == I64{4}) { I64{1} } else { I64{0} } }
-    probe: shared3.host_sys_openat(fd, entry + I64{19}, I64{2752512}, I64{0})
+    probe: host_sys_openat(fd, entry + I64{19}, I64{2752512}, I64{0})
     if (probe < I64{0}) { return probe }
-    stat: alloc.jet_rt_alloc(I64{144}, I64{8})
+    stat: jet_rt_alloc(I64{144}, I64{8})
     // The owned descriptor and full Linux stat buffer live through fstat and
     // close.
-    status: shared3.host_sys_fstat(probe, stat)
-    ^_: shared3.host_sys_close(probe)
-    result: if (status < I64{0}) { status } else if ((shared3.rt_text_word(wrapping(stat + I64{24}))) & I64{61440} == I64{16384}) { I64{1} } else { I64{0} }
-    alloc.jet_rt_free(stat, I64{144}, I64{8})
+    status: host_sys_fstat(probe, stat)
+    ^_: host_sys_close(probe)
+    result: if (status < I64{0}) { status } else if ((rt_text_word(wrapping(stat + I64{24}))) & I64{61440} == I64{16384}) { I64{1} } else { I64{0} }
+    jet_rt_free(stat, I64{144}, I64{8})
     result
 }
 
@@ -35,15 +28,15 @@ fs_directory_kind: fn(fd: I64, entry: I64) -> I64 {
 // bytes.
 fs_directory_row: fn(entry: I64, length: I64, kind: I64, code: I64) -> I64 {
     head: if (kind == I64{2}) { I64{3} } else { I64{1} }
-    data_value: alloc.jet_rt_alloc((length + head) * shared3.RT_HOST_U8_STRIDE, I64{8})
-    shared3.host_u8_put(data_value, I64{0}, kind)
+    data_value: jet_rt_alloc((length + head) * RT_HOST_U8_STRIDE, I64{8})
+    host_u8_put(data_value, I64{0}, kind)
     if (kind == I64{2}) {
-        shared3.host_u8_put(data_value, I64{1}, code & I64{255})
-        shared3.host_u8_put(data_value, I64{2}, (code >> I64{8}) & I64{255})
+        host_u8_put(data_value, I64{1}, code & I64{255})
+        host_u8_put(data_value, I64{2}, (code >> I64{8}) & I64{255})
     }
     ^at: I64{0}
     loop at < length {
-        shared3.host_u8_put(data_value, at + head, shared3.rt_text_byte(wrapping(wrapping(entry + I64{19}) + at)))
+        host_u8_put(data_value, at + head, rt_text_byte(wrapping(wrapping(entry + I64{19}) + at)))
         at += I64{1}
     }
     data_value
@@ -51,62 +44,62 @@ fs_directory_row: fn(entry: I64, length: I64, kind: I64, code: I64) -> I64 {
 
 // A growing row table, Table24: list data0, count8, capacity16.
 fs_directory_table: fn() -> I64 {
-    table: alloc.jet_rt_alloc(I64{24}, I64{8})
-    shared3.zero3(table, I64{24})
+    table: jet_rt_alloc(I64{24}, I64{8})
+    thread_zero(table, I64{24})
     table
 }
 
 fs_directory_push: fn(table: I64, row: I64, row_length: I64) {
-    count: shared3.rt_text_word(wrapping(table + I64{8}))
-    capacity: shared3.rt_text_word(wrapping(table + I64{16}))
+    count: rt_text_word(wrapping(table + I64{8}))
+    capacity: rt_text_word(wrapping(table + I64{16}))
     if (count == capacity) {
         next_capacity: if (capacity == I64{0}) { I64{16} } else { capacity * I64{2} }
-        next_data: alloc.jet_rt_alloc(next_capacity * I64{24}, I64{8})
-        data_value: shared3.rt_text_word(table)
-        if (count != I64{0}) { shared3.coll_copy(data_value, next_data, count * I64{24}) }
-        alloc.jet_rt_free(data_value, capacity * I64{24}, I64{8})
-        shared3.rt_text_store(table, next_data)
-        shared3.rt_text_store(wrapping(table + I64{16}), next_capacity)
+        next_data: jet_rt_alloc(next_capacity * I64{24}, I64{8})
+        data_value: rt_text_word(table)
+        if (count != I64{0}) { coll_copy(data_value, next_data, count * I64{24}) }
+        jet_rt_free(data_value, capacity * I64{24}, I64{8})
+        rt_text_store(table, next_data)
+        rt_text_store(wrapping(table + I64{16}), next_capacity)
     }
-    header: wrapping(shared3.rt_text_word(table) + count * I64{24})
-    shared3.rt_text_store(header, row_length)
-    shared3.rt_text_store(wrapping(header + I64{8}), row_length)
-    shared3.rt_text_store(wrapping(header + I64{16}), row)
-    shared3.rt_text_store(wrapping(table + I64{8}), count + I64{1})
+    header: wrapping(rt_text_word(table) + count * I64{24})
+    rt_text_store(header, row_length)
+    rt_text_store(wrapping(header + I64{8}), row_length)
+    rt_text_store(wrapping(header + I64{16}), row)
+    rt_text_store(wrapping(table + I64{8}), count + I64{1})
 }
 
 // Frees the table, its rows and their bytes.
 fs_directory_table_drop: fn(table: I64) {
-    data_value: shared3.rt_text_word(table)
-    count: shared3.rt_text_word(wrapping(table + I64{8}))
+    data_value: rt_text_word(table)
+    count: rt_text_word(wrapping(table + I64{8}))
     ^index: I64{0}
     loop index < count {
         header: wrapping(data_value + index * I64{24})
-        alloc.jet_rt_free(shared3.rt_text_word(wrapping(header + I64{16})), shared3.rt_text_word(header) * shared3.RT_HOST_U8_STRIDE, I64{8})
+        jet_rt_free(rt_text_word(wrapping(header + I64{16})), rt_text_word(header) * RT_HOST_U8_STRIDE, I64{8})
         index += I64{1}
     }
-    alloc.jet_rt_free(data_value, shared3.rt_text_word(wrapping(table + I64{16})) * I64{24}, I64{8})
-    alloc.jet_rt_free(table, I64{24}, I64{8})
+    jet_rt_free(data_value, rt_text_word(wrapping(table + I64{16})) * I64{24}, I64{8})
+    jet_rt_free(table, I64{24}, I64{8})
 }
 
 // Writes the table's rows to the output words and frees the table. The list
 // result ABI publishes no capacity: the rows move into an exactly sized owner.
 fs_directory_publish: fn(table: I64, output: I64, length: I64) {
-    ^data_value: shared3.rt_text_word(table)
-    count: shared3.rt_text_word(wrapping(table + I64{8}))
-    capacity: shared3.rt_text_word(wrapping(table + I64{16}))
+    ^data_value: rt_text_word(table)
+    count: rt_text_word(wrapping(table + I64{8}))
+    capacity: rt_text_word(wrapping(table + I64{16}))
     if (count != capacity) {
         ^exact: I64{0}
         if (count != I64{0}) {
-            exact = alloc.jet_rt_alloc(count * I64{24}, I64{8})
-            shared3.coll_copy(data_value, exact, count * I64{24})
+            exact = jet_rt_alloc(count * I64{24}, I64{8})
+            coll_copy(data_value, exact, count * I64{24})
         }
-        alloc.jet_rt_free(data_value, capacity * I64{24}, I64{8})
+        jet_rt_free(data_value, capacity * I64{24}, I64{8})
         data_value = exact
     }
-    alloc.jet_rt_free(table, I64{24}, I64{8})
-    shared3.rt_text_store(output, data_value)
-    shared3.rt_text_store(length, count)
+    jet_rt_free(table, I64{24}, I64{8})
+    rt_text_store(output, data_value)
+    rt_text_store(length, count)
 }
 
 // The rows of one getdents64 buffer, pushed to `table`. `.` and `..` are left
@@ -117,13 +110,13 @@ fs_directory_scan: fn(fd: I64, scratch: I64, got: I64, table: I64, whole: Bool) 
     ^at: I64{0}
     loop at < got {
         entry: wrapping(scratch + at)
-        record_length: (shared3.rt_text_word(wrapping(entry + I64{16}))) & I64{65535}
+        record_length: (rt_text_word(wrapping(entry + I64{16}))) & I64{65535}
         ^bytes: I64{0}
-        loop shared3.rt_text_byte(wrapping(wrapping(entry + I64{19}) + bytes)) != (I64{0}) {
+        loop rt_text_byte(wrapping(wrapping(entry + I64{19}) + bytes)) != (I64{0}) {
             bytes += I64{1}
         }
-        dot: bytes == I64{1} && shared3.rt_text_byte(wrapping(entry + I64{19})) == I64{46}
-        parent: bytes == I64{2} && shared3.rt_text_byte(wrapping(entry + I64{19})) == I64{46} && shared3.rt_text_byte(wrapping(entry + I64{20})) == I64{46}
+        dot: bytes == I64{1} && rt_text_byte(wrapping(entry + I64{19})) == I64{46}
+        parent: bytes == I64{2} && rt_text_byte(wrapping(entry + I64{19})) == I64{46} && rt_text_byte(wrapping(entry + I64{20})) == I64{46}
         kind: if (dot || parent) { I64{-2} } else { fs_directory_kind(fd, entry) }
         if (kind < I64{0} && kind != I64{-2}) {
             if whole { return -kind }
@@ -136,34 +129,34 @@ fs_directory_scan: fn(fd: I64, scratch: I64, got: I64, table: I64, whole: Bool) 
 }
 
 #Export(c) jet_fs_directory_list: fn(handle: I64, output: I64, length: I64, error: I64) -> I64 {
-    key: shared3.host_native_int(handle)
-    if (scheduler.jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
-    base: host_held_directory.fs_held_shown(key)
-    if (base == I64{0}) { return host_held_directory.fs_held_closed(shared3.HOST_IO_OP_READ, error) }
-    fd: shared3.fs_open_at(key, shared3.rt_static_text("."), I64{3}, I64{0}, I64{-1}, I64{0}, error)
+    key: host_native_int(handle)
+    if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
+    base: fs_held_shown(key)
+    if (base == I64{0}) { return fs_held_closed(HOST_IO_OP_READ, error) }
+    fd: fs_open_at(key, rt_static_text("."), I64{3}, I64{0}, I64{-1}, I64{0}, error)
     if (fd < I64{0}) {
-        host_held_directory.fs_shown_drop(base)
+        fs_shown_drop(base)
         return I64{0}
     }
-    scratch: alloc.jet_rt_alloc(I64{8192}, I64{8})
+    scratch: jet_rt_alloc(I64{8192}, I64{8})
     table: fs_directory_table()
     ^failure: I64{0}
     loop failure == (I64{0}) {
         // An owned fresh directory descriptor and writable getdents64 buffer.
-        got: shared3.host_sys_getdents64(fd, scratch, I64{8192})
+        got: host_sys_getdents64(fd, scratch, I64{8192})
         if (got < I64{0}) { failure = -got }
         if (got <= I64{0}) { break }
         failure = fs_directory_scan(fd, scratch, got, table, true)
     }
-    ^_: shared3.host_sys_close(fd)
-    alloc.jet_rt_free(scratch, I64{8192}, I64{8})
+    ^_: host_sys_close(fd)
+    jet_rt_free(scratch, I64{8192}, I64{8})
     if (failure != I64{0}) {
         fs_directory_table_drop(table)
-        ^_: shared3.fs_errno(shared3.HOST_IO_OP_READ, base, failure, error)
-        host_held_directory.fs_shown_drop(base)
+        ^_: compiler_fs_errno(HOST_IO_OP_READ, base, failure, error)
+        fs_shown_drop(base)
         return I64{0}
     }
-    host_held_directory.fs_shown_drop(base)
+    fs_shown_drop(base)
     fs_directory_publish(table, output, length)
     I64{1}
 }
@@ -173,33 +166,31 @@ fs_directory_scan: fn(fd: I64, scratch: I64, got: I64, table: I64, whole: Bool) 
 // directory is read to its end; a failed probe is that name's kind-2 row. A
 // failed directory read is the IOError.
 #Export(c) jet_fs_directory_read: fn(handle: I64, output: I64, length: I64, error: I64) -> I64 {
-    key: shared3.host_native_int(handle)
-    if (scheduler.jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
-    state: shared3.fs_held_state(key)
-    if (state == I64{0}) { return host_held_directory.fs_held_closed(shared3.HOST_IO_OP_READ, error) }
-    fd: host_files.jet_fd_number_raw(state)
-    scratch: alloc.jet_rt_alloc(I64{8192}, I64{8})
+    key: host_native_int(handle)
+    if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
+    state: fs_held_state(key)
+    if (state == I64{0}) { return fs_held_closed(HOST_IO_OP_READ, error) }
+    fd: jet_fd_number_raw(state)
+    scratch: jet_rt_alloc(I64{8192}, I64{8})
     table: fs_directory_table()
     ^failure: I64{0}
-    loop failure == (I64{0}) && shared3.rt_text_word(wrapping(table + I64{8})) == (I64{0}) {
+    loop failure == (I64{0}) && rt_text_word(wrapping(table + I64{8})) == (I64{0}) {
         // The retained held descriptor and writable getdents64 buffer.
-        got: shared3.host_sys_getdents64(fd, scratch, I64{8192})
+        got: host_sys_getdents64(fd, scratch, I64{8192})
         if (got < I64{0}) { failure = -got }
         if (got <= I64{0}) { break }
         ^_: fs_directory_scan(fd, scratch, got, table, false)
     }
-    host_files.jet_fd_drop_raw(state)
-    alloc.jet_rt_free(scratch, I64{8192}, I64{8})
+    jet_fd_drop_raw(state)
+    jet_rt_free(scratch, I64{8192}, I64{8})
     if (failure != I64{0}) {
         fs_directory_table_drop(table)
-        shown: host_held_directory.fs_held_shown(key)
-        if (shown == I64{0}) { return host_held_directory.fs_held_closed(shared3.HOST_IO_OP_READ, error) }
-        ^_: shared3.fs_errno(shared3.HOST_IO_OP_READ, shown, failure, error)
-        host_held_directory.fs_shown_drop(shown)
+        shown: fs_held_shown(key)
+        if (shown == I64{0}) { return fs_held_closed(HOST_IO_OP_READ, error) }
+        ^_: compiler_fs_errno(HOST_IO_OP_READ, shown, failure, error)
+        fs_shown_drop(shown)
         return I64{0}
     }
     fs_directory_publish(table, output, length)
     I64{1}
 }
-
-shared3: module {}

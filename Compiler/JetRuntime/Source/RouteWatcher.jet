@@ -1,17 +1,3 @@
-use {
-    alloc
-    data_sequences
-    host_files
-    host_io
-    host_net_carriers
-    int
-    net_errors
-    net_routes
-    scheduler
-    text_mod: text
-    trap
-}
-
 // WatchHandle/WatchSet and their shared (Rc) state. The devtools readiness
 // publication has no native sink registry; a process without devtools sinks
 // publishes to none. WatchState96: refs0 target8 (0 files, 1 process, 2 port)
@@ -51,15 +37,15 @@ WATCH_ROW_DIRECTORY: I64{40}
 
 // `text` is borrowed.
 watch_state_new: fn(target: I64, text: I64, number: I64, snapshot: I64, ready: I64) -> I64 {
-    state: alloc.jet_rt_alloc(WATCH_STATE_BYTES, I64{8})
-    shared3.zero3(state, WATCH_STATE_BYTES)
-    shared3.sync_store(state, I64{1})
-    shared3.sync_store(wrapping(state + I64{8}), target)
-    text_mod.jet_rt_string_clone_into(wrapping(state + WATCH_STATE_TEXT), text)
-    shared3.sync_store(wrapping(state + WATCH_STATE_NUMBER), number)
-    shared3.sync_store(wrapping(state + WATCH_STATE_SNAPSHOT), snapshot)
-    shared3.sync_store(wrapping(state + WATCH_STATE_SEEN), ready)
-    shared3.sync_store(wrapping(state + WATCH_STATE_ACTIVE), I64{1})
+    state: jet_rt_alloc(WATCH_STATE_BYTES, I64{8})
+    thread_zero(state, WATCH_STATE_BYTES)
+    sync_store(state, I64{1})
+    sync_store(wrapping(state + I64{8}), target)
+    jet_rt_string_clone_into(wrapping(state + WATCH_STATE_TEXT), text)
+    sync_store(wrapping(state + WATCH_STATE_NUMBER), number)
+    sync_store(wrapping(state + WATCH_STATE_SNAPSHOT), snapshot)
+    sync_store(wrapping(state + WATCH_STATE_SEEN), ready)
+    sync_store(wrapping(state + WATCH_STATE_ACTIVE), I64{1})
     state
 }
 
@@ -67,20 +53,20 @@ watch_snapshot_drop: fn(snapshot: I64) {
     if (snapshot == I64{0}) {
         return
     }
-    length: shared3.word8(snapshot)
-    data_value: shared3.word8(wrapping(snapshot + I64{16}))
+    length: trap_word(snapshot)
+    data_value: trap_word(wrapping(snapshot + I64{16}))
     ^at: I64{0}
     loop at < length {
-        text_mod.jet_rt_string_drop(wrapping(data_value + at * WATCH_ROW_BYTES))
+        jet_rt_string_drop(wrapping(data_value + at * WATCH_ROW_BYTES))
         at += I64{1}
     }
-    capacity: shared3.word8(wrapping(snapshot + I64{8}))
-    if (capacity != I64{0}) { alloc.jet_rt_free(data_value, capacity * WATCH_ROW_BYTES, I64{8}) }
-    alloc.jet_rt_free(snapshot, I64{24}, I64{8})
+    capacity: trap_word(wrapping(snapshot + I64{8}))
+    if (capacity != I64{0}) { jet_rt_free(data_value, capacity * WATCH_ROW_BYTES, I64{8}) }
+    jet_rt_free(snapshot, I64{24}, I64{8})
 }
 
 #Export(c) jet_rt_handle_clone_watch_handle: fn(value: I64) -> I64 {
-    ^_: shared3.sync_add(value, I64{1})
+    ^_: sync_add(value, I64{1})
     value
 }
 
@@ -88,26 +74,26 @@ watch_snapshot_drop: fn(snapshot: I64) {
     if (value == I64{0}) {
         return
     }
-    if (shared3.sync_add(value, I64{-1}) != I64{1}) {
+    if (sync_add(value, I64{-1}) != I64{1}) {
         return
     }
-    invoke: shared3.sync_load(wrapping(value + WATCH_STATE_INVOKE))
+    invoke: sync_load(wrapping(value + WATCH_STATE_INVOKE))
     if (invoke != I64{0}) {
-        env: shared3.sync_load(wrapping(value + WATCH_STATE_ENV))
-        release: shared3.sync_load(wrapping(value + WATCH_STATE_RELEASE))
-        shared3.sync_store(wrapping(value + WATCH_STATE_ENV), I64{0})
-        shared3.sync_store(wrapping(value + WATCH_STATE_INVOKE), I64{0})
-        shared3.sync_store(wrapping(value + WATCH_STATE_RELEASE), I64{0})
-        ^_: shared3.coll_call2(invoke, env, I64{0})
-        shared3.event_release_closure(env, release)
+        env: sync_load(wrapping(value + WATCH_STATE_ENV))
+        release: sync_load(wrapping(value + WATCH_STATE_RELEASE))
+        sync_store(wrapping(value + WATCH_STATE_ENV), I64{0})
+        sync_store(wrapping(value + WATCH_STATE_INVOKE), I64{0})
+        sync_store(wrapping(value + WATCH_STATE_RELEASE), I64{0})
+        ^_: coll_call2(invoke, env, I64{0})
+        event_release_closure(env, release)
     }
-    text_mod.jet_rt_string_drop(wrapping(value + WATCH_STATE_TEXT))
-    watch_snapshot_drop(shared3.sync_load(wrapping(value + WATCH_STATE_SNAPSHOT)))
-    alloc.jet_rt_free(value, WATCH_STATE_BYTES, I64{8})
+    jet_rt_string_drop(wrapping(value + WATCH_STATE_TEXT))
+    watch_snapshot_drop(sync_load(wrapping(value + WATCH_STATE_SNAPSHOT)))
+    jet_rt_free(value, WATCH_STATE_BYTES, I64{8})
 }
 
 #Export(c) jet_rt_handle_clone_watch_set: fn(value: I64) -> I64 {
-    ^_: shared3.sync_add(value, I64{1})
+    ^_: sync_add(value, I64{1})
     value
 }
 
@@ -115,52 +101,52 @@ watch_snapshot_drop: fn(snapshot: I64) {
     if (value == I64{0}) {
         return
     }
-    if (shared3.sync_add(value, I64{-1}) != I64{1}) {
+    if (sync_add(value, I64{-1}) != I64{1}) {
         return
     }
-    length: shared3.sync_load(wrapping(value + I64{8}))
-    data_value: shared3.sync_load(wrapping(value + I64{24}))
+    length: sync_load(wrapping(value + I64{8}))
+    data_value: sync_load(wrapping(value + I64{24}))
     ^at: I64{0}
     loop at < length {
-        jet_rt_handle_drop_watch_handle(shared3.word8(wrapping(data_value + at * I64{8})))
+        jet_rt_handle_drop_watch_handle(trap_word(wrapping(data_value + at * I64{8})))
         at += I64{1}
     }
-    capacity: shared3.sync_load(wrapping(value + I64{16}))
-    if (capacity != I64{0}) { alloc.jet_rt_free(data_value, capacity * I64{8}, I64{8}) }
-    alloc.jet_rt_free(value, I64{32}, I64{8})
+    capacity: sync_load(wrapping(value + I64{16}))
+    if (capacity != I64{0}) { jet_rt_free(data_value, capacity * I64{8}, I64{8}) }
+    jet_rt_free(value, I64{32}, I64{8})
 }
 
 // `path` is borrowed.
 watch_snapshot_push: fn(snapshot: I64, path: I64, modified: I64, length: I64, directory: I64) {
-    count: shared3.word8(snapshot)
-    capacity: shared3.word8(wrapping(snapshot + I64{8}))
+    count: trap_word(snapshot)
+    capacity: trap_word(wrapping(snapshot + I64{8}))
     if (count == capacity) {
         grown: if (capacity == I64{0}) { I64{8} } else { capacity * I64{2} }
-        buf_data: alloc.jet_rt_alloc(grown * WATCH_ROW_BYTES, I64{8})
+        buf_data: jet_rt_alloc(grown * WATCH_ROW_BYTES, I64{8})
         if (capacity != I64{0}) {
-            shared3.coll_copy(shared3.word8(wrapping(snapshot + I64{16})), buf_data, capacity * WATCH_ROW_BYTES)
-            alloc.jet_rt_free(shared3.word8(wrapping(snapshot + I64{16})), capacity * WATCH_ROW_BYTES, I64{8})
+            coll_copy(trap_word(wrapping(snapshot + I64{16})), buf_data, capacity * WATCH_ROW_BYTES)
+            jet_rt_free(trap_word(wrapping(snapshot + I64{16})), capacity * WATCH_ROW_BYTES, I64{8})
         }
-        shared3.store7(wrapping(snapshot + I64{8}), grown)
-        shared3.store7(wrapping(snapshot + I64{16}), buf_data)
+        trap_store(wrapping(snapshot + I64{8}), grown)
+        trap_store(wrapping(snapshot + I64{16}), buf_data)
     }
-    row: wrapping(shared3.word8(wrapping(snapshot + I64{16})) + count * WATCH_ROW_BYTES)
-    text_mod.jet_rt_string_clone_into(row, path)
-    shared3.store7(wrapping(row + WATCH_ROW_MODIFIED), modified)
-    shared3.store7(wrapping(row + WATCH_ROW_LENGTH), length)
-    shared3.store7(wrapping(row + WATCH_ROW_DIRECTORY), directory)
-    shared3.store7(snapshot, count + I64{1})
+    row: wrapping(trap_word(wrapping(snapshot + I64{16})) + count * WATCH_ROW_BYTES)
+    jet_rt_string_clone_into(row, path)
+    trap_store(wrapping(row + WATCH_ROW_MODIFIED), modified)
+    trap_store(wrapping(row + WATCH_ROW_LENGTH), length)
+    trap_store(wrapping(row + WATCH_ROW_DIRECTORY), directory)
+    trap_store(snapshot, count + I64{1})
 }
 
 // Path.join for a directory entry name (NUL-terminated at `name`).
 watch_join: fn(parent: I64, name: I64) -> I64 {
-    text: text_mod.jet_rt_string_builder_new()
-    text_mod.jet_rt_string_builder_push(text, parent)
-    length: shared3.rt_text_len(parent)
-    if (length > I64{0} && shared3.rt_text_byte(wrapping(wrapping(shared3.rt_text_data(parent) + length) - I64{1})) != I64{47}) {
-        shared3.rt_text_append(text, shared3.rt_text_data(shared3.rt_static_text("/")), I64{1})
+    text: jet_rt_string_builder_new()
+    jet_rt_string_builder_push(text, parent)
+    length: rt_text_len(parent)
+    if (length > I64{0} && rt_text_byte(wrapping(wrapping(rt_text_data(parent) + length) - I64{1})) != I64{47}) {
+        rt_text_append(text, rt_text_data(rt_static_text("/")), I64{1})
     }
-    shared3.rt_text_append(text, name, shared3.byte_length(name))
+    rt_text_append(text, name, host_startup_byte_length(name))
     text
 }
 
@@ -169,77 +155,77 @@ watch_join: fn(parent: I64, name: I64) -> I64 {
 // holds 24-byte String values; each popped path moves to the cell `path`
 // first, as the walk pushes its entries over the slot it vacates.
 watch_snapshot: fn(root: I64, snapshot: I64, error: I64) -> Bool {
-    ^stack: alloc.jet_rt_alloc(I64{8} * shared3.RT_TEXT_VALUE_BYTES, I64{8})
+    ^stack: jet_rt_alloc(I64{8} * RT_TEXT_VALUE_BYTES, I64{8})
     ^stack_capacity: I64{8}
     ^depth: I64{1}
-    text_mod.jet_rt_string_clone_into(stack, root)
-    path: alloc.jet_rt_alloc(shared3.RT_TEXT_VALUE_BYTES, I64{8})
-    facts: alloc.jet_rt_alloc(I64{160}, I64{8})
-    buffer: alloc.jet_rt_alloc(shared3.FILES_DIRENT_BYTES, I64{8})
+    jet_rt_string_clone_into(stack, root)
+    path: jet_rt_alloc(RT_TEXT_VALUE_BYTES, I64{8})
+    facts: jet_rt_alloc(I64{160}, I64{8})
+    buffer: jet_rt_alloc(FILES_DIRENT_BYTES, I64{8})
     ^failed: false
     loop depth > (I64{0}) && !failed {
         depth -= I64{1}
-        shared3.rt_text_move_words(path, wrapping(stack + depth * shared3.RT_TEXT_VALUE_BYTES))
-        host_files.jet_fs_stat_raw(path, false, facts, wrapping(facts + I64{128}))
-        code: shared3.files_out_errno(wrapping(facts + I64{128}))
+        rt_text_move_words(path, wrapping(stack + depth * RT_TEXT_VALUE_BYTES))
+        jet_fs_stat_raw(path, false, facts, wrapping(facts + I64{128}))
+        code: files_out_errno(wrapping(facts + I64{128}))
         if (code != I64{0}) {
-            ^_: shared3.fs_errno(shared3.HOST_IO_OP_READ, path, code, error)
-            text_mod.jet_rt_string_drop(path)
+            ^_: compiler_fs_errno(HOST_IO_OP_READ, path, code, error)
+            jet_rt_string_drop(path)
             failed = true
             break
         }
-        mode: shared3.word8(wrapping(facts + I64{16})) & I64{61440}
-        seconds: shared3.word8(wrapping(facts + I64{80}))
-        modified: if (seconds < I64{0}) { I64{0} } else { seconds * I64{1000} + shared3.word8(wrapping(facts + I64{88})) /% I64{1000000} }
+        mode: trap_word(wrapping(facts + I64{16})) & I64{61440}
+        seconds: trap_word(wrapping(facts + I64{80}))
+        modified: if (seconds < I64{0}) { I64{0} } else { seconds * I64{1000} + trap_word(wrapping(facts + I64{88})) /% I64{1000000} }
         directory: mode == I64{16384}
-        watch_snapshot_push(snapshot, path, modified, shared3.word8(wrapping(facts + I64{56})), if directory { I64{1} } else { I64{0} })
+        watch_snapshot_push(snapshot, path, modified, trap_word(wrapping(facts + I64{56})), if directory { I64{1} } else { I64{0} })
         if directory {
-            name: shared3.fd_c_fs_path(path)
+            name: fd_c_fs_path(path)
             ^fd: I64{-4}
-            loop fd == (I64{-4}) { fd = shared3.host_sys_open(name, shared3.FILES_O_DIRECTORY_CLOEXEC, I64{0}) }
-            shared3.fd_c_fs_path_drop(name)
+            loop fd == (I64{-4}) { fd = host_sys_open(name, FILES_O_DIRECTORY_CLOEXEC, I64{0}) }
+            fd_c_fs_path_drop(name)
             if (fd < I64{0}) {
-                ^_: shared3.fs_errno(shared3.HOST_IO_OP_READ, path, -fd, error)
+                ^_: compiler_fs_errno(HOST_IO_OP_READ, path, -fd, error)
                 failed = true
             } else {
                 loop {
-                    count: shared3.host_sys_getdents64(fd, buffer, shared3.FILES_DIRENT_BYTES)
+                    count: host_sys_getdents64(fd, buffer, FILES_DIRENT_BYTES)
                     if (count == I64{0}) { break }
                     if (count < I64{0}) {
-                        ^_: shared3.fs_errno(shared3.HOST_IO_OP_READ, path, -count, error)
+                        ^_: compiler_fs_errno(HOST_IO_OP_READ, path, -count, error)
                         failed = true
                         break
                     }
                     ^at: I64{0}
                     loop at < count {
                         record: wrapping(buffer + at)
-                        at += shared3.rt_text_byte(wrapping(record + I64{16})) | (shared3.rt_text_byte(wrapping(record + I64{17})) << I64{8})
+                        at += rt_text_byte(wrapping(record + I64{16})) | (rt_text_byte(wrapping(record + I64{17})) << I64{8})
                         entry: wrapping(record + I64{19})
-                        if shared3.files_dot_entry(entry) { skip }
+                        if files_dot_entry(entry) { skip }
                         if (depth == stack_capacity) {
-                            grown: alloc.jet_rt_alloc(stack_capacity * I64{2} * shared3.RT_TEXT_VALUE_BYTES, I64{8})
-                            shared3.coll_copy(stack, grown, stack_capacity * shared3.RT_TEXT_VALUE_BYTES)
-                            alloc.jet_rt_free(stack, stack_capacity * shared3.RT_TEXT_VALUE_BYTES, I64{8})
+                            grown: jet_rt_alloc(stack_capacity * I64{2} * RT_TEXT_VALUE_BYTES, I64{8})
+                            coll_copy(stack, grown, stack_capacity * RT_TEXT_VALUE_BYTES)
+                            jet_rt_free(stack, stack_capacity * RT_TEXT_VALUE_BYTES, I64{8})
                             stack = grown
                             stack_capacity *= I64{2}
                         }
-                        shared3.rt_text_settle(wrapping(stack + depth * shared3.RT_TEXT_VALUE_BYTES), watch_join(path, entry))
+                        rt_text_settle(wrapping(stack + depth * RT_TEXT_VALUE_BYTES), watch_join(path, entry))
                         depth += I64{1}
                     }
                 }
-                ^_: shared3.host_sys_close(fd)
+                ^_: host_sys_close(fd)
             }
         }
-        text_mod.jet_rt_string_drop(path)
+        jet_rt_string_drop(path)
     }
     loop depth > (I64{0}) {
         depth -= I64{1}
-        text_mod.jet_rt_string_drop(wrapping(stack + depth * shared3.RT_TEXT_VALUE_BYTES))
+        jet_rt_string_drop(wrapping(stack + depth * RT_TEXT_VALUE_BYTES))
     }
-    alloc.jet_rt_free(stack, stack_capacity * shared3.RT_TEXT_VALUE_BYTES, I64{8})
-    alloc.jet_rt_free(path, shared3.RT_TEXT_VALUE_BYTES, I64{8})
-    alloc.jet_rt_free(buffer, shared3.FILES_DIRENT_BYTES, I64{8})
-    alloc.jet_rt_free(facts, I64{160}, I64{8})
+    jet_rt_free(stack, stack_capacity * RT_TEXT_VALUE_BYTES, I64{8})
+    jet_rt_free(path, RT_TEXT_VALUE_BYTES, I64{8})
+    jet_rt_free(buffer, FILES_DIRENT_BYTES, I64{8})
+    jet_rt_free(facts, I64{160}, I64{8})
     if !failed { watch_snapshot_sort(snapshot) }
     !failed
 }
@@ -249,13 +235,13 @@ watch_min: fn(left: I64, right: I64) -> I64 { if (left < right) { left } else { 
 // A stable bottom-up merge of the snapshot rows by path bytes through one
 // scratch buffer; the header keeps whichever buffer holds the result.
 watch_snapshot_sort: fn(snapshot: I64) {
-    length: shared3.word8(snapshot)
+    length: trap_word(snapshot)
     if (length < I64{2}) {
         return
     }
-    original: shared3.word8(wrapping(snapshot + I64{16}))
+    original: trap_word(wrapping(snapshot + I64{16}))
     ^source: original
-    ^target: alloc.jet_rt_alloc(length * WATCH_ROW_BYTES, I64{8})
+    ^target: jet_rt_alloc(length * WATCH_ROW_BYTES, I64{8})
     ^width: I64{1}
     loop width < length {
         ^start: I64{0}
@@ -266,12 +252,12 @@ watch_snapshot_sort: fn(snapshot: I64) {
             ^right: middle
             ^at: start
             loop at < end {
-                from_left: right >= end || (left < middle && text_mod.jet_rt_string_compare(wrapping(source + left * WATCH_ROW_BYTES), wrapping(source + right * WATCH_ROW_BYTES)) <= I64{0})
+                from_left: right >= end || (left < middle && jet_rt_string_compare(wrapping(source + left * WATCH_ROW_BYTES), wrapping(source + right * WATCH_ROW_BYTES)) <= I64{0})
                 if from_left {
-                    shared3.coll_copy(wrapping(source + left * WATCH_ROW_BYTES), wrapping(target + at * WATCH_ROW_BYTES), WATCH_ROW_BYTES)
+                    coll_copy(wrapping(source + left * WATCH_ROW_BYTES), wrapping(target + at * WATCH_ROW_BYTES), WATCH_ROW_BYTES)
                     left += I64{1}
                 } else {
-                    shared3.coll_copy(wrapping(source + right * WATCH_ROW_BYTES), wrapping(target + at * WATCH_ROW_BYTES), WATCH_ROW_BYTES)
+                    coll_copy(wrapping(source + right * WATCH_ROW_BYTES), wrapping(target + at * WATCH_ROW_BYTES), WATCH_ROW_BYTES)
                     right += I64{1}
                 }
                 at += I64{1}
@@ -284,23 +270,23 @@ watch_snapshot_sort: fn(snapshot: I64) {
         width *= I64{2}
     }
     if (source == original) {
-        alloc.jet_rt_free(target, length * WATCH_ROW_BYTES, I64{8})
+        jet_rt_free(target, length * WATCH_ROW_BYTES, I64{8})
         return
     }
-    alloc.jet_rt_free(original, shared3.word8(wrapping(snapshot + I64{8})) * WATCH_ROW_BYTES, I64{8})
-    shared3.store7(wrapping(snapshot + I64{8}), length)
-    shared3.store7(wrapping(snapshot + I64{16}), source)
+    jet_rt_free(original, trap_word(wrapping(snapshot + I64{8})) * WATCH_ROW_BYTES, I64{8})
+    trap_store(wrapping(snapshot + I64{8}), length)
+    trap_store(wrapping(snapshot + I64{16}), source)
 }
 
 // WatchHandle.files: Err(IOError) when the initial snapshot fails.
 #Export(c) jet_watcher_files: fn(path: I64, output: I64, error: I64) -> I64 {
-    snapshot: alloc.jet_rt_alloc(I64{24}, I64{8})
-    shared3.zero3(snapshot, I64{24})
+    snapshot: jet_rt_alloc(I64{24}, I64{8})
+    thread_zero(snapshot, I64{24})
     if !watch_snapshot(path, snapshot, error) {
         watch_snapshot_drop(snapshot)
         return I64{0}
     }
-    shared3.rt_text_store(output, watch_state_new(I64{0}, path, I64{0}, snapshot, I64{0}))
+    rt_text_store(output, watch_state_new(I64{0}, path, I64{0}, snapshot, I64{0}))
     I64{1}
 }
 
@@ -308,113 +294,113 @@ watch_snapshot_sort: fn(snapshot: I64) {
 // is not positive or not an i32 is not alive.
 watch_process_alive: fn(pid: I64) -> Bool {
     if (pid <= I64{0} || pid > I64{2147483647}) { return false }
-    result: shared3.host_sys_kill(pid, I64{0})
+    result: host_sys_kill(pid, I64{0})
     result == I64{0} || result == I64{-1}
 }
 
 // WatchHandle.process_pid: seen_ready starts as the first liveness probe.
 #Export(c) jet_watcher_process_pid: fn(pid: I64) -> I64 {
-    native: int.jet_int_owned_to_i64(pid)
-    if (scheduler.jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
+    native: jet_int_owned_to_i64(pid)
+    if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
     ready: watch_process_alive(native)
-    watch_state_new(I64{1}, shared3.rt_static_text(""), native, I64{0}, if ready { I64{1} } else { I64{0} })
+    watch_state_new(I64{1}, rt_static_text(""), native, I64{0}, if ready { I64{1} } else { I64{0} })
 }
 
 // WatchHandle.port: not ready until a later poll connects.
 #Export(c) jet_watcher_port: fn(host: I64, port: I64) -> I64 {
-    native: int.jet_int_owned_to_i64(port)
-    if (scheduler.jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
+    native: jet_int_owned_to_i64(port)
+    if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
     watch_state_new(I64{2}, host, native, I64{0}, I64{0})
 }
 
 // WatchSet.new: an empty shared handle list.
 #Export(c) jet_watcher_set: fn() -> I64 {
-    value: alloc.jet_rt_alloc(I64{32}, I64{8})
-    shared3.zero3(value, I64{32})
-    shared3.sync_store(value, I64{1})
+    value: jet_rt_alloc(I64{32}, I64{8})
+    thread_zero(value, I64{32})
+    sync_store(value, I64{1})
     value
 }
 
 // Append `word` to the native List header [length, capacity, data] at `list`.
 watch_words_push: fn(list: I64, word: I64) {
-    count: shared3.word8(list)
-    capacity: shared3.word8(wrapping(list + I64{8}))
+    count: trap_word(list)
+    capacity: trap_word(wrapping(list + I64{8}))
     if (count == capacity) {
         grown: if (capacity == I64{0}) { I64{8} } else { capacity * I64{2} }
-        buf_data: alloc.jet_rt_alloc(grown * I64{8}, I64{8})
+        buf_data: jet_rt_alloc(grown * I64{8}, I64{8})
         if (capacity != I64{0}) {
-            shared3.coll_copy(shared3.word8(wrapping(list + I64{16})), buf_data, capacity * I64{8})
-            alloc.jet_rt_free(shared3.word8(wrapping(list + I64{16})), capacity * I64{8}, I64{8})
+            coll_copy(trap_word(wrapping(list + I64{16})), buf_data, capacity * I64{8})
+            jet_rt_free(trap_word(wrapping(list + I64{16})), capacity * I64{8}, I64{8})
         }
-        shared3.store7(wrapping(list + I64{8}), grown)
-        shared3.store7(wrapping(list + I64{16}), buf_data)
+        trap_store(wrapping(list + I64{8}), grown)
+        trap_store(wrapping(list + I64{16}), buf_data)
     }
-    shared3.store7(wrapping(shared3.word8(wrapping(list + I64{16})) + count * I64{8}), word)
-    shared3.store7(list, count + I64{1})
+    trap_store(wrapping(trap_word(wrapping(list + I64{16})) + count * I64{8}), word)
+    trap_store(list, count + I64{1})
 }
 
 // The next 24-byte String slot of the native List header [length, capacity,
 // data] at `events`, its length counting it.
 watch_event_slot: fn(events: I64) -> I64 {
-    count: shared3.word8(events)
-    capacity: shared3.word8(wrapping(events + I64{8}))
+    count: trap_word(events)
+    capacity: trap_word(wrapping(events + I64{8}))
     if (count == capacity) {
         grown: if (capacity == I64{0}) { I64{8} } else { capacity * I64{2} }
-        buf_data: alloc.jet_rt_alloc(grown * shared3.RT_TEXT_VALUE_BYTES, I64{8})
+        buf_data: jet_rt_alloc(grown * RT_TEXT_VALUE_BYTES, I64{8})
         if (capacity != I64{0}) {
-            shared3.coll_copy(shared3.word8(wrapping(events + I64{16})), buf_data, capacity * shared3.RT_TEXT_VALUE_BYTES)
-            alloc.jet_rt_free(shared3.word8(wrapping(events + I64{16})), capacity * shared3.RT_TEXT_VALUE_BYTES, I64{8})
+            coll_copy(trap_word(wrapping(events + I64{16})), buf_data, capacity * RT_TEXT_VALUE_BYTES)
+            jet_rt_free(trap_word(wrapping(events + I64{16})), capacity * RT_TEXT_VALUE_BYTES, I64{8})
         }
-        shared3.store7(wrapping(events + I64{8}), grown)
-        shared3.store7(wrapping(events + I64{16}), buf_data)
+        trap_store(wrapping(events + I64{8}), grown)
+        trap_store(wrapping(events + I64{16}), buf_data)
     }
-    shared3.store7(events, count + I64{1})
-    wrapping(shared3.word8(wrapping(events + I64{16})) + count * shared3.RT_TEXT_VALUE_BYTES)
+    trap_store(events, count + I64{1})
+    wrapping(trap_word(wrapping(events + I64{16})) + count * RT_TEXT_VALUE_BYTES)
 }
 
 // One event's three String values: `kind`, a static WatchKind name, and
 // `detail`, a static or owned text it takes over, around a clone of the
 // String value at `path` (0: an empty path).
 watch_event_push: fn(events: I64, kind: I64, path: I64, detail: I64) {
-    shared3.rt_text_settle(watch_event_slot(events), kind)
+    rt_text_settle(watch_event_slot(events), kind)
     named: watch_event_slot(events)
-    if (path == I64{0}) { shared3.rt_text_settle(named, I64{0}) } else { text_mod.jet_rt_string_clone_into(named, path) }
-    shared3.rt_text_settle(watch_event_slot(events), detail)
+    if (path == I64{0}) { rt_text_settle(named, I64{0}) } else { jet_rt_string_clone_into(named, path) }
+    rt_text_settle(watch_event_slot(events), detail)
 }
 
 // jet_watch_event: a file event names its row's path and "dir" or "file".
 watch_file_event: fn(events: I64, kind: I64, row: I64) {
-    detail: if (shared3.word8(wrapping(row + WATCH_ROW_DIRECTORY)) != I64{0}) { shared3.rt_static_text("dir") } else { shared3.rt_static_text("file") }
+    detail: if (trap_word(wrapping(row + WATCH_ROW_DIRECTORY)) != I64{0}) { rt_static_text("dir") } else { rt_static_text("file") }
     watch_event_push(events, kind, row, detail)
 }
 
 // The (modified, len, isDir) facts of two rows are equal.
 watch_row_same: fn(left: I64, right: I64) -> Bool {
-    shared3.word8(wrapping(left + WATCH_ROW_MODIFIED)) == shared3.word8(wrapping(right + WATCH_ROW_MODIFIED)) && shared3.word8(wrapping(left + WATCH_ROW_LENGTH)) == shared3.word8(wrapping(right + WATCH_ROW_LENGTH)) && shared3.word8(wrapping(left + WATCH_ROW_DIRECTORY)) == shared3.word8(wrapping(right + WATCH_ROW_DIRECTORY))
+    trap_word(wrapping(left + WATCH_ROW_MODIFIED)) == trap_word(wrapping(right + WATCH_ROW_MODIFIED)) && trap_word(wrapping(left + WATCH_ROW_LENGTH)) == trap_word(wrapping(right + WATCH_ROW_LENGTH)) && trap_word(wrapping(left + WATCH_ROW_DIRECTORY)) == trap_word(wrapping(right + WATCH_ROW_DIRECTORY))
 }
 
 // jet_watch_diff over two path-sorted snapshots: Created or Modified rows of
 // `next` in path order, then the Removed rows of `previous` in path order.
 watch_diff: fn(previous: I64, next: I64, events: I64) {
-    old_count: shared3.word8(previous)
-    old_rows: shared3.word8(wrapping(previous + I64{16}))
-    new_count: shared3.word8(next)
-    new_rows: shared3.word8(wrapping(next + I64{16}))
+    old_count: trap_word(previous)
+    old_rows: trap_word(wrapping(previous + I64{16}))
+    new_count: trap_word(next)
+    new_rows: trap_word(wrapping(next + I64{16}))
     ^at: I64{0}
     ^other: I64{0}
     loop at < new_count {
         row: new_rows + at * WATCH_ROW_BYTES
         ^order: I64{1}
         loop other < old_count {
-            order = text_mod.jet_rt_string_compare(wrapping(old_rows + other * WATCH_ROW_BYTES), row)
+            order = jet_rt_string_compare(wrapping(old_rows + other * WATCH_ROW_BYTES), row)
             if (order >= I64{0}) { break }
             other += I64{1}
         }
         if (other < old_count && order == I64{0}) {
             if !watch_row_same(wrapping(old_rows + other * WATCH_ROW_BYTES), row) {
-                watch_file_event(events, shared3.rt_static_text("Modified"), row)
+                watch_file_event(events, rt_static_text("Modified"), row)
             }
-        } else { watch_file_event(events, shared3.rt_static_text("Created"), row) }
+        } else { watch_file_event(events, rt_static_text("Created"), row) }
         at += I64{1}
     }
     at = I64{0}
@@ -423,12 +409,12 @@ watch_diff: fn(previous: I64, next: I64, events: I64) {
         row: old_rows + at * WATCH_ROW_BYTES
         ^order: I64{1}
         loop other < new_count {
-            order = text_mod.jet_rt_string_compare(wrapping(new_rows + other * WATCH_ROW_BYTES), row)
+            order = jet_rt_string_compare(wrapping(new_rows + other * WATCH_ROW_BYTES), row)
             if (order >= I64{0}) { break }
             other += I64{1}
         }
         if (other >= new_count || order != I64{0}) {
-            watch_file_event(events, shared3.rt_static_text("Removed"), row)
+            watch_file_event(events, rt_static_text("Removed"), row)
         }
         at += I64{1}
     }
@@ -439,37 +425,37 @@ watch_diff: fn(previous: I64, next: I64, events: I64) {
 // Debug text, and the old snapshot stays.
 watch_poll_files: fn(state: I64, events: I64) {
     root: wrapping(state + WATCH_STATE_TEXT)
-    next: alloc.jet_rt_alloc(I64{24}, I64{8})
-    shared3.zero3(next, I64{24})
-    error: alloc.jet_rt_alloc(I64{8}, I64{8})
-    shared3.zero3(error, I64{8})
+    next: jet_rt_alloc(I64{24}, I64{8})
+    thread_zero(next, I64{24})
+    error: jet_rt_alloc(I64{8}, I64{8})
+    thread_zero(error, I64{8})
     if watch_snapshot(root, next, error) {
-        previous: shared3.sync_load(wrapping(state + WATCH_STATE_SNAPSHOT))
+        previous: sync_load(wrapping(state + WATCH_STATE_SNAPSHOT))
         watch_diff(previous, next, events)
         watch_snapshot_drop(previous)
-        shared3.sync_store(wrapping(state + WATCH_STATE_SNAPSHOT), next)
+        sync_store(wrapping(state + WATCH_STATE_SNAPSHOT), next)
     } else {
         watch_snapshot_drop(next)
-        failure: shared3.word8(error)
-        watch_event_push(events, shared3.rt_static_text("Error"), root, shared3.rt_io_error_debug(failure))
-        host_io.jet_rt_handle_drop_io_error(failure)
+        failure: trap_word(error)
+        watch_event_push(events, rt_static_text("Error"), root, rt_io_error_debug(failure))
+        jet_rt_handle_drop_io_error(failure)
     }
-    alloc.jet_rt_free(error, I64{8}, I64{8})
+    jet_rt_free(error, I64{8}, I64{8})
 }
 
 // A process poll reports a liveness edge; a process never seen alive
 // reports that it is not running on every poll.
 watch_poll_process: fn(state: I64, events: I64) {
-    alive: watch_process_alive(shared3.sync_load(wrapping(state + WATCH_STATE_NUMBER)))
-    seen: shared3.sync_load(wrapping(state + WATCH_STATE_SEEN)) != I64{0}
+    alive: watch_process_alive(sync_load(wrapping(state + WATCH_STATE_NUMBER)))
+    seen: sync_load(wrapping(state + WATCH_STATE_SEEN)) != I64{0}
     if (seen && !alive) {
-        shared3.sync_store(wrapping(state + WATCH_STATE_SEEN), I64{0})
-        watch_event_push(events, shared3.rt_static_text("Exited"), I64{0}, shared3.rt_static_text("process exited"))
+        sync_store(wrapping(state + WATCH_STATE_SEEN), I64{0})
+        watch_event_push(events, rt_static_text("Exited"), I64{0}, rt_static_text("process exited"))
     } else if (!seen && alive) {
-        shared3.sync_store(wrapping(state + WATCH_STATE_SEEN), I64{1})
-        watch_event_push(events, shared3.rt_static_text("Ready"), I64{0}, shared3.rt_static_text("process is running"))
+        sync_store(wrapping(state + WATCH_STATE_SEEN), I64{1})
+        watch_event_push(events, rt_static_text("Ready"), I64{0}, rt_static_text("process is running"))
     } else if (!seen && !alive) {
-        watch_event_push(events, shared3.rt_static_text("Exited"), I64{0}, shared3.rt_static_text("process is not running"))
+        watch_event_push(events, rt_static_text("Exited"), I64{0}, rt_static_text("process is not running"))
     }
 }
 
@@ -477,12 +463,12 @@ watch_poll_process: fn(state: I64, events: I64) {
 // connected stream or the failure is dropped at once.
 watch_port_ready: fn(host: I64, port: I64) -> Bool {
     if (port < I64{0} || port > I64{65535}) { return false }
-    slots: alloc.jet_rt_alloc(I64{16}, I64{8})
-    shared3.zero3(slots, I64{16})
-    connected: net_routes.net_tcp_connect_happy(host, port, I64{9223372036854775807}, slots, wrapping(slots + I64{8})) != I64{0}
-    host_net_carriers.jet_rt_handle_drop_jet_tcp_stream(shared3.word8(slots))
-    net_errors.jet_rt_handle_drop_jet_net_error(shared3.word8(wrapping(slots + I64{8})))
-    alloc.jet_rt_free(slots, I64{16}, I64{8})
+    slots: jet_rt_alloc(I64{16}, I64{8})
+    thread_zero(slots, I64{16})
+    connected: net_tcp_connect_happy(host, port, I64{9223372036854775807}, slots, wrapping(slots + I64{8})) != I64{0}
+    jet_rt_handle_drop_jet_tcp_stream(trap_word(slots))
+    jet_rt_handle_drop_jet_net_error(trap_word(wrapping(slots + I64{8})))
+    jet_rt_free(slots, I64{16}, I64{8})
     connected
 }
 
@@ -490,71 +476,71 @@ watch_port_ready: fn(host: I64, port: I64) -> Bool {
 // clears seen_ready.
 watch_poll_port: fn(state: I64, events: I64) {
     host: wrapping(state + WATCH_STATE_TEXT)
-    port: shared3.sync_load(wrapping(state + WATCH_STATE_NUMBER))
+    port: sync_load(wrapping(state + WATCH_STATE_NUMBER))
     ready: watch_port_ready(host, port)
-    seen: shared3.sync_load(wrapping(state + WATCH_STATE_SEEN)) != I64{0}
+    seen: sync_load(wrapping(state + WATCH_STATE_SEEN)) != I64{0}
     if (ready && !seen) {
-        shared3.sync_store(wrapping(state + WATCH_STATE_SEEN), I64{1})
-        detail: text_mod.jet_rt_string_builder_new()
-        text_mod.jet_rt_string_builder_push(detail, host)
-        text_mod.jet_rt_string_builder_push(detail, shared3.rt_static_text(":"))
-        shared3.rt_text_push_number(detail, port)
-        watch_event_push(events, shared3.rt_static_text("Ready"), I64{0}, detail)
-    } else if (!ready && seen) { shared3.sync_store(wrapping(state + WATCH_STATE_SEEN), I64{0}) }
+        sync_store(wrapping(state + WATCH_STATE_SEEN), I64{1})
+        detail: jet_rt_string_builder_new()
+        jet_rt_string_builder_push(detail, host)
+        jet_rt_string_builder_push(detail, rt_static_text(":"))
+        rt_text_push_number(detail, port)
+        watch_event_push(events, rt_static_text("Ready"), I64{0}, detail)
+    } else if (!ready && seen) { sync_store(wrapping(state + WATCH_STATE_SEEN), I64{0}) }
 }
 
 // WatchHandle.poll: an inactive watch answers no events. The events' column
 // holds String values, moved out of the poll's list.
 #Export(c) jet_watcher_poll: fn(state: I64, out_data: I64) -> I64 {
-    events: alloc.jet_rt_alloc(I64{24}, I64{8})
-    shared3.zero3(events, I64{24})
-    if (scheduler.jet_scheduler_native_propagate() == I64{0} && shared3.sync_load(wrapping(state + WATCH_STATE_ACTIVE)) != I64{0}) {
-        target: shared3.sync_load(wrapping(state + I64{8}))
+    events: jet_rt_alloc(I64{24}, I64{8})
+    thread_zero(events, I64{24})
+    if (jet_scheduler_native_propagate() == I64{0} && sync_load(wrapping(state + WATCH_STATE_ACTIVE)) != I64{0}) {
+        target: sync_load(wrapping(state + I64{8}))
         if (target == I64{0}) { watch_poll_files(state, events) } else if (target == I64{1}) {
             watch_poll_process(state, events)
         } else { watch_poll_port(state, events) }
     }
-    length: shared3.word8(events)
-    data_value: data_sequences.coll_text_output(length, out_data)
-    capacity: shared3.word8(wrapping(events + I64{8}))
+    length: trap_word(events)
+    data_value: coll_text_output(length, out_data)
+    capacity: trap_word(wrapping(events + I64{8}))
     if (capacity != I64{0}) {
-        shared3.coll_copy(shared3.word8(wrapping(events + I64{16})), data_value, length * shared3.RT_TEXT_VALUE_BYTES)
-        alloc.jet_rt_free(shared3.word8(wrapping(events + I64{16})), capacity * shared3.RT_TEXT_VALUE_BYTES, I64{8})
+        coll_copy(trap_word(wrapping(events + I64{16})), data_value, length * RT_TEXT_VALUE_BYTES)
+        jet_rt_free(trap_word(wrapping(events + I64{16})), capacity * RT_TEXT_VALUE_BYTES, I64{8})
     }
-    alloc.jet_rt_free(events, I64{24}, I64{8})
+    jet_rt_free(events, I64{24}, I64{8})
     length
 }
 
-#Export(c) jet_watcher_cancel: fn(state: I64) { shared3.sync_store(wrapping(state + WATCH_STATE_ACTIVE), I64{0}) }
+#Export(c) jet_watcher_cancel: fn(state: I64) { sync_store(wrapping(state + WATCH_STATE_ACTIVE), I64{0}) }
 
 #Export(c) jet_watcher_is_active: fn(state: I64) -> Bool {
-    shared3.sync_load(wrapping(state + WATCH_STATE_ACTIVE)) != I64{0}
+    sync_load(wrapping(state + WATCH_STATE_ACTIVE)) != I64{0}
 }
 
 #Export(c) jet_watcher_target: fn(state: I64) -> I64 {
-    int.jet_int_owned_from_i64(shared3.sync_load(wrapping(state + I64{8})))
+    jet_int_owned_from_i64(sync_load(wrapping(state + I64{8})))
 }
 
 #Export(c) jet_watcher_text_into: fn(out: I64, state: I64) {
-    text_mod.jet_rt_string_clone_into(out, wrapping(state + WATCH_STATE_TEXT))
+    jet_rt_string_clone_into(out, wrapping(state + WATCH_STATE_TEXT))
 }
 
 #Export(c) jet_watcher_number: fn(state: I64) -> I64 {
-    int.jet_int_owned_from_i64(shared3.sync_load(wrapping(state + WATCH_STATE_NUMBER)))
+    jet_int_owned_from_i64(sync_load(wrapping(state + WATCH_STATE_NUMBER)))
 }
 
 #Export(c) jet_watcher_id: fn(state: I64) -> I64 {
-    int.jet_int_owned_from_i64(state)
+    jet_int_owned_from_i64(state)
 }
 
 #Export(c) jet_watcher_on_drop: fn(state: I64, env: I64, invoke: I64, release: I64) {
-    if (shared3.sync_load(wrapping(state + WATCH_STATE_INVOKE)) != I64{0}) {
-        shared3.event_release_closure(env, release)
+    if (sync_load(wrapping(state + WATCH_STATE_INVOKE)) != I64{0}) {
+        event_release_closure(env, release)
         return
     }
-    shared3.sync_store(wrapping(state + WATCH_STATE_ENV), env)
-    shared3.sync_store(wrapping(state + WATCH_STATE_RELEASE), release)
-    shared3.sync_store(wrapping(state + WATCH_STATE_INVOKE), invoke)
+    sync_store(wrapping(state + WATCH_STATE_ENV), env)
+    sync_store(wrapping(state + WATCH_STATE_RELEASE), release)
+    sync_store(wrapping(state + WATCH_STATE_INVOKE), invoke)
 }
 
 // WatchSet.add keeps its own count of the handle.
@@ -563,15 +549,13 @@ watch_poll_port: fn(state: I64, events: I64) {
 }
 
 #Export(c) jet_watcher_set_len: fn(set: I64) -> I64 {
-    int.jet_int_owned_from_i64(shared3.word8(wrapping(set + I64{8})))
+    jet_int_owned_from_i64(trap_word(wrapping(set + I64{8})))
 }
 
 #Export(c) jet_watcher_set_get: fn(set: I64, index: I64) -> I64 {
-    at: int.jet_int_owned_to_i64(index)
-    if (at < I64{0} || at >= shared3.word8(wrapping(set + I64{8}))) {
-        trap.jet_rt_unreachable(shared3.rt_text_data(shared3.rt_static_text("watch set index out of range")), I64{28})
+    at: jet_int_owned_to_i64(index)
+    if (at < I64{0} || at >= trap_word(wrapping(set + I64{8}))) {
+        jet_rt_unreachable(rt_text_data(rt_static_text("watch set index out of range")), I64{28})
     }
-    jet_rt_handle_clone_watch_handle(shared3.word8(wrapping(shared3.word8(wrapping(set + I64{24})) + at * I64{8})))
+    jet_rt_handle_clone_watch_handle(trap_word(wrapping(trap_word(wrapping(set + I64{24})) + at * I64{8})))
 }
-
-shared3: module {}

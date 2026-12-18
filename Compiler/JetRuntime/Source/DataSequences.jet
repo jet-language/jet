@@ -1,61 +1,3 @@
-use {
-    alloc
-    scheduler
-    text
-}
-
-data_u8_list_copy_into: fn(source: I64, target: I64) {
-    length: shared3.rt_text_word(wrapping(source + shared3.DATA_SEQUENCE_LENGTH))
-    data_value: if (length == I64{0}) { I64{0} } else { alloc.jet_rt_alloc(length * shared3.RT_HOST_U8_STRIDE, I64{8}) }
-    shared3.rt_text_store(wrapping(target + shared3.DATA_SEQUENCE_LENGTH), length)
-    shared3.rt_text_store(wrapping(target + shared3.DATA_SEQUENCE_CAPACITY), length)
-    shared3.rt_text_store(wrapping(target + shared3.DATA_SEQUENCE_DATA), data_value)
-    original: shared3.rt_text_word(wrapping(source + shared3.DATA_SEQUENCE_DATA))
-    ^at: I64{0}
-    loop at < length {
-        shared3.host_u8_put(data_value, at, shared3.host_u8_get(original, at))
-        at += I64{1}
-    }
-}
-
-// core.mem.__list_reserve_exact (Lists.jet lower_encoding_list_leaf): grow the
-// exclusively lent native List header to exactly len + additional elements of
-// `stride` bytes. Failure (negative/overflowing request, no memory) returns
-// false and keeps the original allocation intact; policy is authored in Jet.
-#Export(c) jet_rt_encoding_list_reserve_exact: fn(header: I64, stride: I64, additional: I64) -> Bool {
-    if (additional < I64{0} || stride <= I64{0} || header == I64{0}) { return false }
-    length: shared3.word8(header)
-    capacity: shared3.word8(wrapping(header + I64{8}))
-    if (additional > I64{9223372036854775807} - length) { return false }
-    required: length + additional
-    if (required <= capacity) { return true }
-    if (required > I64{9223372036854775807} /% stride) { return false }
-    data_value: shared3.word8(wrapping(header + I64{16}))
-    // An older list grows from its owner's allocator (alloc_grow_carrier).
-    next: shared3.grow_try(if (capacity != I64{0}) { data_value } else { I64{0} }, header, required * stride, I64{8})
-    if (next == I64{0}) { return false }
-    if (length != I64{0}) { shared3.rt_text_bytes_copy(next, data_value, length * stride) }
-    if (capacity != I64{0}) { alloc.jet_rt_free(data_value, capacity * stride, I64{8}) }
-    shared3.store7(wrapping(header + I64{8}), required)
-    shared3.store7(wrapping(header + I64{16}), next)
-    true
-}
-
-// Frees a [len, cap, data] header's data of 8-byte words.
-coll_word_list_drop: fn(header: I64) {
-    capacity: shared3.word8(wrapping(header + I64{8}))
-    if (capacity != I64{0}) { alloc.jet_rt_free(shared3.word8(wrapping(header + I64{16})), capacity * I64{8}, I64{8}) }
-}
-
-// A fresh buffer of `length` String values, its address stored at
-// `out_data` (0 for none): a route's returned text column.
-coll_text_output: fn(length: I64, out_data: I64) -> I64 {
-    data_value: if (length == I64{0}) { I64{0} } else { alloc.jet_rt_alloc(length * shared3.RT_TEXT_VALUE_BYTES, I64{8}) }
-    shared3.store7(out_data, data_value)
-    data_value
-}
-
-shared3: module {
 // Shared native List header geometry and ownership.
 // Sequence stops remain the canonical foreign index/capacity stops in Trap.
 // Existing native List ABI (coll_list_* below); holders own their shell.
@@ -71,8 +13,8 @@ data_sequence_new: fn(capacity: I64, stride: I64) -> I64 {
     if (capacity < I64{0} || capacity > I64{9223372036854775807} /% stride) {
         rt_seq_capacity_overflow_stop()
     }
-    header: alloc.jet_rt_alloc(DATA_SEQUENCE_BYTES, I64{8})
-    data_value: if (capacity == I64{0}) { I64{8} } else { alloc.jet_rt_alloc(capacity * stride, I64{8}) }
+    header: jet_rt_alloc(DATA_SEQUENCE_BYTES, I64{8})
+    data_value: if (capacity == I64{0}) { I64{8} } else { jet_rt_alloc(capacity * stride, I64{8}) }
     rt_text_store(wrapping(header + DATA_SEQUENCE_LENGTH), I64{0})
     rt_text_store(wrapping(header + DATA_SEQUENCE_CAPACITY), capacity)
     rt_text_store(wrapping(header + DATA_SEQUENCE_DATA), data_value)
@@ -94,18 +36,32 @@ data_sequence_reserve: fn(sequence: I64, stride: I64) -> I64 {
     limit: I64{9223372036854775807} /% stride
     if capacity >= limit { rt_seq_capacity_overflow_stop() }
     next: if (capacity == I64{0}) { I64{4} } else if (capacity > limit /% I64{2}) { limit } else { capacity * I64{2} }
-    data_value: alloc.jet_rt_alloc(next * stride, I64{8})
+    data_value: jet_rt_alloc(next * stride, I64{8})
     coll_copy(old, data_value, length * stride)
-    if (capacity != I64{0}) { alloc.jet_rt_free(old, capacity * stride, I64{8}) }
+    if (capacity != I64{0}) { jet_rt_free(old, capacity * stride, I64{8}) }
     rt_text_store(wrapping(sequence + DATA_SEQUENCE_CAPACITY), next)
     rt_text_store(wrapping(sequence + DATA_SEQUENCE_DATA), data_value)
     data_value + length * stride
 }
 
+data_u8_list_copy_into: fn(source: I64, target: I64) {
+    length: rt_text_word(wrapping(source + DATA_SEQUENCE_LENGTH))
+    data_value: if (length == I64{0}) { I64{0} } else { jet_rt_alloc(length * RT_HOST_U8_STRIDE, I64{8}) }
+    rt_text_store(wrapping(target + DATA_SEQUENCE_LENGTH), length)
+    rt_text_store(wrapping(target + DATA_SEQUENCE_CAPACITY), length)
+    rt_text_store(wrapping(target + DATA_SEQUENCE_DATA), data_value)
+    original: rt_text_word(wrapping(source + DATA_SEQUENCE_DATA))
+    ^at: I64{0}
+    loop at < length {
+        host_u8_put(data_value, at, host_u8_get(original, at))
+        at += I64{1}
+    }
+}
+
 data_u8_list_drop_fields: fn(value: I64) {
     capacity: rt_text_word(wrapping(value + DATA_SEQUENCE_CAPACITY))
     if (capacity != I64{0}) {
-        alloc.jet_rt_free(rt_text_word(wrapping(value + DATA_SEQUENCE_DATA)), capacity * RT_HOST_U8_STRIDE, I64{8})
+        jet_rt_free(rt_text_word(wrapping(value + DATA_SEQUENCE_DATA)), capacity * RT_HOST_U8_STRIDE, I64{8})
     }
 }
 
@@ -113,14 +69,14 @@ data_u8_list_drop_fields: fn(value: I64) {
 // `source`'s.
 data_text_list_copy_into: fn(source: I64, target: I64) {
     length: rt_text_word(wrapping(source + DATA_SEQUENCE_LENGTH))
-    data_value: if (length == I64{0}) { I64{0} } else { alloc.jet_rt_alloc(length * RT_TEXT_VALUE_BYTES, I64{8}) }
+    data_value: if (length == I64{0}) { I64{0} } else { jet_rt_alloc(length * RT_TEXT_VALUE_BYTES, I64{8}) }
     rt_text_store(wrapping(target + DATA_SEQUENCE_LENGTH), length)
     rt_text_store(wrapping(target + DATA_SEQUENCE_CAPACITY), length)
     rt_text_store(wrapping(target + DATA_SEQUENCE_DATA), data_value)
     original: rt_text_word(wrapping(source + DATA_SEQUENCE_DATA))
     ^at: I64{0}
     loop at < length {
-        text.jet_rt_string_clone_into(wrapping(data_value + at * RT_TEXT_VALUE_BYTES), wrapping(original + at * RT_TEXT_VALUE_BYTES))
+        jet_rt_string_clone_into(wrapping(data_value + at * RT_TEXT_VALUE_BYTES), wrapping(original + at * RT_TEXT_VALUE_BYTES))
         at += I64{1}
     }
 }
@@ -130,15 +86,38 @@ data_text_list_copy_into: fn(source: I64, target: I64) {
 // compare, kind, child0, child1]. Callbacks operate on borrowed payload slots.
 // Only initialized payload bytes are read (Bool is one byte; Unit is empty).
 
+// core.mem.__list_reserve_exact (Lists.jet lower_encoding_list_leaf): grow the
+// exclusively lent native List header to exactly len + additional elements of
+// `stride` bytes. Failure (negative/overflowing request, no memory) returns
+// false and keeps the original allocation intact; policy is authored in Jet.
+#Export(c) jet_rt_encoding_list_reserve_exact: fn(header: I64, stride: I64, additional: I64) -> Bool {
+    if (additional < I64{0} || stride <= I64{0} || header == I64{0}) { return false }
+    length: trap_word(header)
+    capacity: trap_word(wrapping(header + I64{8}))
+    if (additional > I64{9223372036854775807} - length) { return false }
+    required: length + additional
+    if (required <= capacity) { return true }
+    if (required > I64{9223372036854775807} /% stride) { return false }
+    data_value: trap_word(wrapping(header + I64{16}))
+    // An older list grows from its owner's allocator (alloc_grow_carrier).
+    next: alloc_grow_try(if (capacity != I64{0}) { data_value } else { I64{0} }, header, required * stride, I64{8})
+    if (next == I64{0}) { return false }
+    if (length != I64{0}) { rt_text_bytes_copy(next, data_value, length * stride) }
+    if (capacity != I64{0}) { jet_rt_free(data_value, capacity * stride, I64{8}) }
+    trap_store(wrapping(header + I64{8}), required)
+    trap_store(wrapping(header + I64{16}), next)
+    true
+}
+
 coll_payload: fn(meta: I64) -> I64 {
-    kind: word8(wrapping(meta + I64{48})) & I64{4294967295}
+    kind: trap_word(wrapping(meta + I64{48})) & I64{4294967295}
     if (kind == I64{11}) { return I64{0} }
     if (kind == I64{9}) { return I64{1} }
-    word8(meta)
+    trap_word(meta)
 }
 
 coll_size: fn(meta: I64) -> I64 {
-    width: word8(meta)
+    width: trap_word(meta)
     if (width < I64{8}) { I64{8} } else { width }
 }
 
@@ -147,11 +126,11 @@ coll_size: fn(meta: I64) -> I64 {
 coll_zero: fn(address: I64, size: I64) {
     ^at: I64{0}
     loop at + (I64{8}) <= size {
-        store7(wrapping(address + at), I64{0})
+        trap_store(wrapping(address + at), I64{0})
         at += I64{8}
     }
     loop at < size {
-        put3(wrapping(address + at), I64{0})
+        trap_put(wrapping(address + at), I64{0})
         at += I64{1}
     }
 }
@@ -159,21 +138,21 @@ coll_zero: fn(address: I64, size: I64) {
 coll_copy: fn(source: I64, target: I64, size: I64) {
     ^at: I64{0}
     loop at + (I64{8}) <= size {
-        store7(wrapping(target + at), word8(wrapping(source + at)))
+        trap_store(wrapping(target + at), trap_word(wrapping(source + at)))
         at += I64{8}
     }
     loop at < size {
-        put3(wrapping(target + at), byte4(wrapping(source + at)))
+        trap_put(wrapping(target + at), trap_byte(wrapping(source + at)))
         at += I64{1}
     }
 }
 
 coll_meta_copy: fn(source: I64) -> I64 {
     if (source == I64{0}) { return I64{0} }
-    target: alloc.jet_rt_alloc(I64{72}, I64{8})
+    target: jet_rt_alloc(I64{72}, I64{8})
     coll_copy(source, target, I64{56})
-    store7(wrapping(target + I64{56}), coll_meta_copy(word8(wrapping(source + I64{56}))))
-    store7(wrapping(target + I64{64}), coll_meta_copy(word8(wrapping(source + I64{64}))))
+    trap_store(wrapping(target + I64{56}), coll_meta_copy(trap_word(wrapping(source + I64{56}))))
+    trap_store(wrapping(target + I64{64}), coll_meta_copy(trap_word(wrapping(source + I64{64}))))
     target
 }
 
@@ -181,33 +160,33 @@ coll_meta_drop: fn(meta: I64) {
     if (meta == I64{0}) {
         return
     }
-    coll_meta_drop(word8(wrapping(meta + I64{56})))
-    coll_meta_drop(word8(wrapping(meta + I64{64})))
-    alloc.jet_rt_free(meta, I64{72}, I64{8})
+    coll_meta_drop(trap_word(wrapping(meta + I64{56})))
+    coll_meta_drop(trap_word(wrapping(meta + I64{64})))
+    jet_rt_free(meta, I64{72}, I64{8})
 }
 
 coll_slot_new: fn(meta: I64) -> I64 {
-    slot: alloc.jet_rt_alloc_8(coll_size(meta))
+    slot: jet_rt_alloc_8(coll_size(meta))
     coll_zero(slot, coll_size(meta))
     slot
 }
 
 coll_slot_clone: fn(source: I64, target: I64, meta: I64) {
-    before: scheduler.jet_scheduler_native_status()
-    coll_call2_unit(word8(wrapping(meta + I64{8})), source, target)
-    hook_checks_arm(before)
+    before: jet_scheduler_native_status()
+    coll_call2_unit(trap_word(wrapping(meta + I64{8})), source, target)
+    scheduler_hook_checks_arm(before)
 }
 
 coll_slot_drop: fn(slot: I64, meta: I64) {
-    code: word8(wrapping(meta + I64{16}))
+    code: trap_word(wrapping(meta + I64{16}))
     if (code != I64{0}) {
-        before: scheduler.jet_scheduler_native_status()
-        saved: scheduler.jet_rt_session_cleanup_enter(before)
-        scheduler.jet_scheduler_shield_enter()
+        before: jet_scheduler_native_status()
+        saved: jet_rt_session_cleanup_enter(before)
+        jet_scheduler_shield_enter()
         coll_call1_unit(code, slot)
-        scheduler.jet_scheduler_shield_leave()
-        hook_checks_arm(before)
-        scheduler.jet_rt_session_cleanup_leave(saved)
+        jet_scheduler_shield_leave()
+        scheduler_hook_checks_arm(before)
+        jet_rt_session_cleanup_leave(saved)
     }
 }
 
@@ -216,52 +195,52 @@ coll_slot_free: fn(slot: I64, meta: I64) {
         return
     }
     coll_slot_drop(slot, meta)
-    alloc.jet_rt_free_8(slot, coll_size(meta))
+    jet_rt_free_8(slot, coll_size(meta))
 }
 
 coll_list_new: fn() -> I64 {
-    header: alloc.jet_rt_alloc_8(I64{24})
+    header: jet_rt_alloc_8(I64{24})
     coll_zero(header, I64{24})
     header
 }
 
 coll_list_push: fn(header: I64, slot: I64, meta: I64) {
-    length: word8(header)
-    capacity: word8(wrapping(header + I64{8}))
-    stride: word8(meta)
-    ^data_value: word8(wrapping(header + I64{16}))
+    length: trap_word(header)
+    capacity: trap_word(wrapping(header + I64{8}))
+    stride: trap_word(meta)
+    ^data_value: trap_word(wrapping(header + I64{16}))
     if length == capacity {
         grown: if (capacity == I64{0}) { I64{4} } else { capacity * I64{2} }
-        buffer: alloc.jet_rt_alloc_8(grown * stride)
+        buffer: jet_rt_alloc_8(grown * stride)
         if (length != I64{0}) { coll_copy(data_value, buffer, length * stride) }
-        if (capacity != I64{0}) { alloc.jet_rt_free_8(data_value, capacity * stride) }
-        store7(wrapping(header + I64{8}), grown)
-        store7(wrapping(header + I64{16}), buffer)
+        if (capacity != I64{0}) { jet_rt_free_8(data_value, capacity * stride) }
+        trap_store(wrapping(header + I64{8}), grown)
+        trap_store(wrapping(header + I64{16}), buffer)
         data_value = buffer
     }
     coll_copy(slot, wrapping(data_value + length * stride), coll_payload(meta))
-    store7(header, length + I64{1})
+    trap_store(header, length + I64{1})
 }
 
 coll_list_drop: fn(header: I64, meta: I64, start: I64) {
-    length: word8(header)
-    data_value: word8(wrapping(header + I64{16}))
-    stride: word8(meta)
+    length: trap_word(header)
+    data_value: trap_word(wrapping(header + I64{16}))
+    stride: trap_word(meta)
     ^at: start
     loop at < length {
         coll_slot_drop(data_value + at * stride, meta)
         at += I64{1}
     }
-    capacity: word8(wrapping(header + I64{8}))
-    if (capacity > I64{0}) { alloc.jet_rt_free_8(data_value, capacity * stride) }
+    capacity: trap_word(wrapping(header + I64{8}))
+    if (capacity > I64{0}) { jet_rt_free_8(data_value, capacity * stride) }
     coll_zero(header, I64{24})
 }
 
 coll_bytes_copy: fn(ptr: I64, len: I64) -> I64 {
-    data_value: alloc.jet_rt_alloc(len * RT_HOST_U8_STRIDE, I64{8})
+    data_value: jet_rt_alloc(len * RT_HOST_U8_STRIDE, I64{8})
     ^at: I64{0}
     loop at < len {
-        host_u8_put(data_value, at, byte4(wrapping(ptr + at)))
+        host_u8_put(data_value, at, trap_byte(wrapping(ptr + at)))
         at += I64{1}
     }
     data_value
@@ -277,21 +256,34 @@ coll_result_size: fn(ok: I64, error: I64) -> I64 {
 
 // Exchanges words `left` and `right` of the 8-byte slots at `data_value`.
 coll_i64_swap: fn(data_value: I64, left: I64, right: I64) {
-    value: word8(wrapping(data_value + left * I64{8}))
-    store7(wrapping(data_value + left * I64{8}), word8(wrapping(data_value + right * I64{8})))
-    store7(wrapping(data_value + right * I64{8}), value)
+    value: trap_word(wrapping(data_value + left * I64{8}))
+    trap_store(wrapping(data_value + left * I64{8}), trap_word(wrapping(data_value + right * I64{8})))
+    trap_store(wrapping(data_value + right * I64{8}), value)
 }
 
 // Drops a [len, cap, data] header's String values and frees its data.
 coll_text_list_drop: fn(header: I64) {
-    length: word8(header)
-    capacity: word8(wrapping(header + I64{8}))
-    data_value: word8(wrapping(header + I64{16}))
+    length: trap_word(header)
+    capacity: trap_word(wrapping(header + I64{8}))
+    data_value: trap_word(wrapping(header + I64{16}))
     ^at: I64{0}
     loop at < length {
-        text.jet_rt_string_drop(wrapping(data_value + at * RT_TEXT_VALUE_BYTES))
+        jet_rt_string_drop(wrapping(data_value + at * RT_TEXT_VALUE_BYTES))
         at += I64{1}
     }
-    if (capacity != I64{0}) { alloc.jet_rt_free(data_value, capacity * RT_TEXT_VALUE_BYTES, I64{8}) }
+    if (capacity != I64{0}) { jet_rt_free(data_value, capacity * RT_TEXT_VALUE_BYTES, I64{8}) }
 }
+
+// Frees a [len, cap, data] header's data of 8-byte words.
+coll_word_list_drop: fn(header: I64) {
+    capacity: trap_word(wrapping(header + I64{8}))
+    if (capacity != I64{0}) { jet_rt_free(trap_word(wrapping(header + I64{16})), capacity * I64{8}, I64{8}) }
+}
+
+// A fresh buffer of `length` String values, its address stored at
+// `out_data` (0 for none): a route's returned text column.
+coll_text_output: fn(length: I64, out_data: I64) -> I64 {
+    data_value: if (length == I64{0}) { I64{0} } else { jet_rt_alloc(length * RT_TEXT_VALUE_BYTES, I64{8}) }
+    trap_store(out_data, data_value)
+    data_value
 }

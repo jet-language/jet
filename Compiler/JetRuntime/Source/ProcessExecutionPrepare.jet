@@ -1,441 +1,6 @@
-use {
-    alloc
-    host_spawn
-    text_mod: text
-}
-
-process_execution_env_remove: fn(env: I64, key: I64) {
-    data_value: shared3.fd_word(env, I64{16})
-    length: shared3.fd_word(env, I64{0})
-    ^read: I64{0}
-    ^write: I64{0}
-    loop read < length {
-        row: wrapping(data_value + read * shared3.PROCESS_ENV_ROW_BYTES)
-        if text_mod.jet_rt_string_eq(row, key) {
-            text_mod.jet_rt_string_drop(row)
-            text_mod.jet_rt_string_drop(wrapping(row + shared3.PROCESS_ENV_ROW_TEXT))
-        } else {
-            if (write != read) { shared3.coll_copy(row, wrapping(data_value + write * shared3.PROCESS_ENV_ROW_BYTES), shared3.PROCESS_ENV_ROW_BYTES) }
-            write += I64{1}
-        }
-        read += I64{1}
-    }
-    shared3.fd_put(env, I64{0}, write)
-}
-
-process_execution_environment: fn(spec: I64, failure: I64) -> I64 {
-    env: shared3.data_sequence_new(I64{0}, shared3.PROCESS_ENV_ROW_BYTES)
-    if (shared3.fd_word(spec, shared3.ENV_CLEAR) & I64{255} == I64{0}) {
-        root: shared3.environment_current()
-        shared3.acquire(root, false)
-        // The logical environment holds each key once (logical_environment_append
-        // drops an earlier match), so its rows move in as they are: no lookup.
-        ^entry: shared3.fd_word(root, I64{56})
-        loop entry != (I64{0}) {
-            row: shared3.data_sequence_reserve(env, shared3.PROCESS_ENV_ROW_BYTES)
-            shared3.rt_text_copy_into(row, shared3.fd_word(entry, I64{8}), shared3.fd_word(entry, I64{16}))
-            shared3.rt_text_copy_into(wrapping(row + shared3.PROCESS_ENV_ROW_TEXT), shared3.fd_word(entry, I64{24}), shared3.fd_word(entry, I64{32}))
-            shared3.fd_put(env, I64{0}, shared3.fd_word(env, I64{0}) + I64{1})
-            entry = shared3.fd_word(entry, I64{0})
-        }
-        shared3.release5(root, false)
-        count_slot: alloc.jet_rt_alloc(I64{8}, I64{8})
-        nodes: shared3.env_nodes_outer_to_inner(count_slot)
-        node_count: shared3.rt_text_word(count_slot)
-        alloc.jet_rt_free(count_slot, I64{8}, I64{8})
-        if (node_count > I64{0}) {
-            ^ni: I64{0}
-            loop ni < node_count {
-                node: shared3.rt_text_word(wrapping(nodes + ni * I64{8}))
-                mlen: shared3.sync_load(wrapping(node + I64{40}))
-                mdata: shared3.sync_load(wrapping(node + I64{56}))
-                ^mi: I64{0}
-                loop mi < mlen {
-                    mrow: wrapping(mdata + mi * shared3.ENV_ROW)
-                    k: mrow
-                    v: wrapping(mrow + shared3.ENV_ROW_VALUE)
-                    if shared3.env_is_tombstone(v) {
-                        process_execution_env_remove(env, k)
-                    } else {
-                        shared3.process_execution_env_set(env, k, v)
-                    }
-                    mi += I64{1}
-                }
-                ni += I64{1}
-            }
-            alloc.jet_rt_free(nodes, wrapping(node_count * I64{8}), I64{8})
-        }
-    }
-    sets: shared3.fd_word(spec, shared3.ENV_SET)
-    removes: shared3.fd_word(spec, shared3.ENV_REMOVE)
-    ^at: I64{0}
-    loop at < shared3.fd_word(sets, I64{0}) + shared3.fd_word(removes, I64{0}) {
-        setting: at < shared3.fd_word(sets, I64{0})
-        row: if setting { shared3.fd_word(sets, I64{16}) + at * shared3.PROCESS_ENV_ROW_BYTES } else { I64{0} }
-        key: if setting { row } else { shared3.process_text_at(removes, at - shared3.fd_word(sets, I64{0})) }
-        value: if setting { wrapping(row + shared3.PROCESS_ENV_ROW_TEXT) } else { I64{0} }
-        invalid_name: shared3.rt_text_len(key) == I64{0} || shared3.process_execution_has(key, I64{0}) || shared3.process_execution_has(key, I64{61})
-        if (invalid_name || (setting && shared3.process_execution_has(value, I64{0}))) {
-            shared3.process_text_list_drop(env, true)
-            kind: shared3.process_raw_box(if invalid_name { I64{0} } else { I64{1} })
-            cause: text_mod.jet_rt_string_builder_new()
-            shared3.rt_env_error_show(cause, kind)
-            shared3.encoding_enum_drop(kind)
-            ^_: shared3.compiler_fs_error(shared3.HOST_IO_KIND_INVALID_INPUT, shared3.HOST_IO_OP_RESOLVE, key, I64{0}, cause, failure)
-            return I64{0}
-        }
-        if setting { shared3.process_execution_env_set(env, key, value) } else {
-            process_execution_env_remove(env, key)
-        }
-        at += I64{1}
-    }
-    env
-}
-
-process_execution_nul_columns: fn(list: I64) -> I64 {
-    length: shared3.fd_word(list, I64{0})
-    columns: alloc.jet_rt_alloc((length + I64{1}) * I64{8}, I64{8})
-    ^at: I64{0}
-    loop at < length {
-        shared3.fd_put(columns, at * I64{8}, shared3.fd_c_path(shared3.process_text_at(list, at)))
-        at += I64{1}
-    }
-    shared3.fd_put(columns, length * I64{8}, I64{0})
-    columns
-}
-
-process_execution_nul_drop: fn(columns: I64, list: I64) {
-    ^at: I64{0}
-    loop at < shared3.fd_word(list, I64{0}) {
-        alloc.jet_rt_free(shared3.fd_word(columns, at * I64{8}), shared3.rt_text_len(shared3.process_text_at(list, at)) + I64{1}, I64{1})
-        at += I64{1}
-    }
-    alloc.jet_rt_free(columns, (shared3.fd_word(list, I64{0}) + I64{1}) * I64{8}, I64{8})
-}
-
-// Why launch refuses `.cpu_affinity(cpus)`, as an owned InvalidInput text, or
-// 0: the list is empty, or a CPU is below 0 or past the PROCESS_CPU_SET_CPUS
-// set the child's sched_setaffinity mask holds.
-process_execution_affinity_refusal: fn(cpus: I64) -> I64 {
-    if (shared3.fd_word(cpus, I64{0}) == I64{0}) {
-        return shared3.rt_static_text("cpu_affinity needs at least one CPU")
-    }
-    ^at: I64{0}
-    loop at < shared3.fd_word(cpus, I64{0}) {
-        cpu: shared3.fd_word(shared3.fd_word(cpus, I64{16}), at * I64{8})
-        if (cpu < I64{0} || cpu >= shared3.PROCESS_CPU_SET_CPUS) {
-            text: text_mod.jet_rt_string_builder_new()
-            text_mod.jet_rt_string_builder_push(text, shared3.rt_static_text("cpu "))
-            shared3.rt_text_push_number(text, cpu)
-            if (cpu < I64{0}) {
-                text_mod.jet_rt_string_builder_push(text, shared3.rt_static_text(" is negative; CPUs are numbered from 0"))
-            } else {
-                text_mod.jet_rt_string_builder_push(text, shared3.rt_static_text(" is past the "))
-                shared3.rt_text_push_number(text, shared3.PROCESS_CPU_SET_CPUS)
-                text_mod.jet_rt_string_builder_push(text, shared3.rt_static_text("-CPU affinity set"))
-            }
-            return text
-        }
-        at += I64{1}
-    }
-    I64{0}
-}
-
-// The CPU list as the PROCESS_CPU_SET_BYTES mask sched_setaffinity reads
-// (bit `cpu % 8` of byte `cpu / 8`); the caller frees it. A CPU outside the
-// set has no bit: launch has refused it already, and a plan leaves it out.
-process_execution_affinity_mask: fn(cpus: I64) -> I64 {
-    mask: alloc.jet_rt_alloc(shared3.PROCESS_CPU_SET_BYTES, I64{8})
-    shared3.coll_zero(mask, shared3.PROCESS_CPU_SET_BYTES)
-    ^at: I64{0}
-    loop at < shared3.fd_word(cpus, I64{0}) {
-        cpu: shared3.fd_word(shared3.fd_word(cpus, I64{16}), at * I64{8})
-        if (cpu >= I64{0} && cpu < shared3.PROCESS_CPU_SET_CPUS) {
-            byte: wrapping(mask + cpu / I64{8})
-            shared3.rt_text_put(byte, shared3.rt_text_byte(byte) | I64{1} << (cpu % I64{8}))
-        }
-        at += I64{1}
-    }
-    mask
-}
-
-process_execution_affinity_has: fn(mask: I64, cpu: I64) -> Bool {
-    shared3.rt_text_byte(wrapping(mask + cpu / I64{8})) & I64{1} << (cpu % I64{8}) != I64{0}
-}
-
-// `.io_idle()` or `.io_priority(level)` as the kernel's ioprio_set value: IOPRIO_CLASS_IDLE
-// (3) or IOPRIO_CLASS_BE (2) shifted by IOPRIO_CLASS_SHIFT (13), or'd with
-// the level checked by process_execution_io_priority_refusal; 0 when unset.
-process_execution_ioprio: fn(spec: I64) -> I64 {
-    class: shared3.fd_word(spec, shared3.IO_PRIORITY)
-    if (class == shared3.PROCESS_IO_PRIORITY_IDLE) { return I64{3} << I64{13} }
-    if (class == shared3.PROCESS_IO_PRIORITY_BEST_EFFORT) {
-        return (I64{2} << I64{13}) | shared3.fd_word(spec, shared3.IO_PRIORITY_LEVEL)
-    }
-    I64{0}
-}
-
-// Why launch refuses `.io_priority(level)`, as an owned InvalidInput text,
-// or 0: the level is outside 0..PROCESS_IO_PRIORITY_LEVELS-1.
-process_execution_io_priority_refusal: fn(spec: I64) -> I64 {
-    if (shared3.fd_word(spec, shared3.IO_PRIORITY) != shared3.PROCESS_IO_PRIORITY_BEST_EFFORT) {
-        return I64{0}
-    }
-    level: shared3.fd_word(spec, shared3.IO_PRIORITY_LEVEL)
-    if (level >= I64{0} && level < shared3.PROCESS_IO_PRIORITY_LEVELS) { return I64{0} }
-    text: text_mod.jet_rt_string_builder_new()
-    text_mod.jet_rt_string_builder_push(text, shared3.rt_static_text("io_priority level "))
-    shared3.rt_text_push_number(text, level)
-    text_mod.jet_rt_string_builder_push(text, shared3.rt_static_text(" is outside 0.."))
-    shared3.rt_text_push_number(text, shared3.PROCESS_IO_PRIORITY_LEVELS - I64{1})
-    text
-}
-
-// Writes the id map line HostSpawn's child gives the new user namespace at
-// `block` + `at` (Isolation192: the length, then the bytes): the caller's
-// `id` as 0 inside, or as itself when `caller`.
-process_execution_id_map: fn(block: I64, at: I64, id: I64, caller: Bool) {
-    line: text_mod.jet_rt_string_builder_new()
-    shared3.rt_text_push_number(line, if caller { id } else { I64{0} })
-    text_mod.jet_rt_string_builder_push(line, shared3.rt_static_text(" "))
-    shared3.rt_text_push_number(line, id)
-    text_mod.jet_rt_string_builder_push(line, shared3.rt_static_text(" 1\n"))
-    shared3.fd_put(block, at, shared3.rt_text_len(line))
-    shared3.rt_text_bytes_copy(wrapping(block + at + I64{8}), shared3.rt_text_data(line), shared3.rt_text_len(line))
-    text_mod.jet_rt_string_drop(line)
-}
-
-process_execution_isolation: fn(spec: I64) -> I64 {
-    flags: shared3.fd_word(spec, shared3.ISOLATE)
-    block: alloc.jet_rt_alloc(shared3.SPAWN_ISOLATION_BYTES, I64{8})
-    shared3.coll_zero(block, shared3.SPAWN_ISOLATION_BYTES)
-    shared3.fd_put(block, I64{192}, flags & (shared3.PROCESS_ISOLATE_SANDBOX | shared3.PROCESS_ISOLATE_PROBE | shared3.PROCESS_ISOLATE_NO_SOCKET))
-    host_network: flags & shared3.PROCESS_ISOLATE_HOST_NETWORK != I64{0}
-    // CLONE_NEWUSER | CLONE_NEWNS, with CLONE_NEWNET for a network of its own.
-    shared3.fd_put(block, I64{0}, if host_network { I64{268566528} } else { I64{1342308352} })
-    caller: flags & shared3.PROCESS_ISOLATE_CALLER_IDS != I64{0}
-    process_execution_id_map(block, I64{8}, shared3.host_sys_getuid(), caller)
-    process_execution_id_map(block, I64{48}, shared3.host_sys_getgid(), caller)
-    binds: shared3.fd_word(spec, shared3.BINDS)
-    count: if (binds == I64{0}) { I64{0} } else { shared3.fd_word(binds, I64{0}) }
-    shared3.fd_put(block, I64{88}, count)
-    if (count > I64{0}) {
-        pairs: alloc.jet_rt_alloc(count * I64{16}, I64{8})
-        ^at: I64{0}
-        loop at < count {
-            row: wrapping(shared3.fd_word(binds, I64{16}) + at * shared3.PROCESS_ENV_ROW_BYTES)
-            shared3.fd_put(pairs, at * I64{16}, shared3.fd_c_fs_path(row))
-            shared3.fd_put(pairs, at * I64{16} + I64{8}, shared3.fd_c_fs_path(wrapping(row + shared3.PROCESS_ENV_ROW_TEXT)))
-            at += I64{1}
-        }
-        shared3.fd_put(block, I64{96}, pairs)
-    }
-    if !host_network {
-        shared3.fd_put(block, I64{104}, I64{1})
-        // The ifreq's interface name: "lo", NUL-padded.
-        shared3.fd_put(block, I64{112}, I64{28524})
-    }
-    shared3.fd_put(block, I64{152}, shared3.fd_c_fs_path(shared3.rt_static_text("/proc/self/uid_map")))
-    shared3.fd_put(block, I64{160}, shared3.fd_c_fs_path(shared3.rt_static_text("/proc/self/gid_map")))
-    shared3.fd_put(block, I64{168}, shared3.fd_c_fs_path(shared3.rt_static_text("/proc/self/setgroups")))
-    shared3.fd_put(block, I64{176}, shared3.fd_c_fs_path(shared3.rt_static_text("/")))
-    block
-}
-
-process_execution_isolation_drop: fn(block: I64) {
-    count: shared3.fd_word(block, I64{88})
-    if (count > I64{0}) {
-        pairs: shared3.fd_word(block, I64{96})
-        ^at: I64{0}
-        loop at < count * I64{2} {
-            shared3.fd_c_fs_path_drop(shared3.fd_word(pairs, at * I64{8}))
-            at += I64{1}
-        }
-        alloc.jet_rt_free(pairs, count * I64{16}, I64{8})
-    }
-    ^word: I64{152}
-    loop word <= I64{176} {
-        shared3.fd_c_fs_path_drop(shared3.fd_word(block, word))
-        word += I64{8}
-    }
-    alloc.jet_rt_free(block, shared3.SPAWN_ISOLATION_BYTES, I64{8})
-}
-
-// The IOError of a child that stopped in its isolation (HostSpawn
-// spawn_isolate) at `stage` with OS error `code`; false for any other stage.
-// A kernel without the namespaces, or one that refuses them to this process,
-// is a host without isolate: Unsupported.
-process_execution_isolation_error: fn(spec: I64, stage: I64, code: I64, failure: I64) -> Bool {
-    if (stage < I64{15} || (stage > I64{18} && stage < shared3.SPAWN_STAGE_BIND)) { return false }
-    cause: text_mod.jet_rt_string_builder_new()
-    if (stage >= shared3.SPAWN_STAGE_BIND) {
-        row: wrapping(shared3.fd_word(shared3.fd_word(spec, shared3.BINDS), I64{16}) + (stage - shared3.SPAWN_STAGE_BIND) * shared3.PROCESS_ENV_ROW_BYTES)
-        text_mod.jet_rt_string_builder_push(cause, shared3.rt_static_text("isolate: bind "))
-        text_mod.jet_rt_string_builder_push(cause, row)
-        text_mod.jet_rt_string_builder_push(cause, shared3.rt_static_text(" onto "))
-        text_mod.jet_rt_string_builder_push(cause, wrapping(row + shared3.PROCESS_ENV_ROW_TEXT))
-        text_mod.jet_rt_string_builder_push(cause, shared3.rt_static_text(" failed ("))
-    } else {
-        text_mod.jet_rt_string_builder_push(cause, if {
-            (stage == I64{15}) -> shared3.rt_static_text("isolate: this host refuses this process new namespaces (")
-            (stage == I64{16}) -> shared3.rt_static_text("isolate: the new user namespace refused its uid and gid maps (")
-            (stage == I64{17}) -> shared3.rt_static_text("isolate: the new mount namespace cannot be made private (")
-            else -> shared3.rt_static_text("isolate: the new network namespace cannot bring its loopback up (")
-        })
-    }
-    shared3.host_errno_cause_append(cause, code)
-    text_mod.jet_rt_string_builder_push(cause, shared3.rt_static_text(")"))
-    kind: if {
-        (stage == I64{15} && (code == I64{1} || code == I64{22} || code == I64{28} || code == I64{38})) -> shared3.HOST_IO_KIND_UNSUPPORTED
-        (code == I64{2}) -> shared3.HOST_IO_KIND_NOT_FOUND
-        (code == I64{1} || code == I64{13}) -> shared3.HOST_IO_KIND_PERMISSION_DENIED
-        else -> shared3.HOST_IO_KIND_OTHER
-    }
-    ^_: shared3.compiler_fs_error(kind, shared3.HOST_IO_OP_RESOLVE, shared3.process_execution_resource(spec), code, cause, failure)
-    true
-}
-
-// The IOError of a memory_scope the host cannot make. No cgroup v2 parent
-// this process may write (missing, read-only, denied) or no memory controller
-// there is a host without memory_scope: Unsupported. Any other OS error keeps
-// its own kind.
-process_execution_scope_error: fn(failed: I64, code: I64, failure: I64) -> I64 {
-    unsupported: code == I64{1} || code == I64{2} || code == I64{13} || code == I64{19} || code == I64{30} || code == I64{95}
-    if !unsupported { return shared3.fs_errno(shared3.HOST_IO_OP_WRITE, failed, code, failure) }
-    cause: text_mod.jet_rt_string_builder_new()
-    text_mod.jet_rt_string_builder_push(cause, shared3.rt_static_text("memory_scope needs a writable cgroup v2 parent with the memory controller ("))
-    shared3.host_errno_cause_append(cause, code)
-    text_mod.jet_rt_string_builder_push(cause, shared3.rt_static_text(")"))
-    shared3.compiler_fs_error(shared3.HOST_IO_KIND_UNSUPPORTED, shared3.HOST_IO_OP_WRITE, failed, code, cause, failure)
-}
-
-process_execution_pack: fn(spec: I64) -> I64 {
-    held_cwd: process_execution_held_cwd(spec)
-    mechanical: alloc.jet_rt_alloc(shared3.SPAWN_SPEC_BYTES, I64{8})
-    shared3.coll_zero(mechanical, shared3.SPAWN_SPEC_BYTES)
-    shared3.fd_put(mechanical, I64{0}, shared3.fd_word(spec, shared3.CMD))
-    shared3.fd_put(
-        mechanical,
-        I64{8},
-        if (shared3.fd_word(spec, shared3.CWD) == I64{0} || held_cwd) { I64{0} } else { I64{1} },
-    )
-    shared3.fd_put(mechanical, I64{16}, shared3.fd_word(spec, shared3.CWD))
-    shared3.fd_put(
-        mechanical,
-        I64{56},
-        if (shared3.fd_word(spec, shared3.STDIN) == I64{0}) { I64{0} } else { I64{1} },
-    )
-    shared3.fd_put(
-        mechanical,
-        I64{64},
-        if (shared3.fd_word(spec, shared3.STDIN) == I64{0}) {
-            shared3.PROCESS_STREAM_NULL
-        } else {
-            shared3.fd_word(shared3.fd_word(spec, shared3.STDIN), I64{0})
-        },
-    )
-    shared3.fd_put(mechanical, I64{72}, shared3.fd_word(spec, shared3.STDOUT))
-    shared3.fd_put(mechanical, I64{80}, shared3.fd_word(spec, shared3.STDERR))
-    ^field: shared3.TIMEOUT
-    ^target: I64{88}
-    loop field <= shared3.OPEN_FILE_LIMIT {
-        box: shared3.fd_word(spec, field)
-        shared3.fd_put(mechanical, target, if (box == I64{0}) { I64{0} } else { I64{1} })
-        shared3.fd_put(
-            mechanical,
-            target + I64{8},
-            if (box == I64{0}) { I64{0} } else { shared3.fd_word(box, I64{0}) },
-        )
-        field += I64{8}
-        target += I64{16}
-    }
-    terminal: shared3.fd_word(spec, shared3.TERMINAL)
-    shared3.fd_put(
-        mechanical,
-        I64{168},
-        if (terminal != I64{0} || shared3.fd_word(spec, shared3.DETACHED) & I64{255} != I64{0}) {
-            I64{1}
-        } else {
-            I64{0}
-        },
-    )
-    shared3.fd_put(mechanical, I64{176}, if (terminal == I64{0}) { I64{0} } else { I64{1} })
-    shared3.fd_put(mechanical, I64{184}, terminal)
-    shared3.fd_put(mechanical, I64{208}, shared3.fd_word(spec, shared3.DIRECTORIES))
-    // A detached child is meant to outlive this process: no parent death.
-    if (shared3.fd_word(spec, shared3.DETACHED) & I64{255} == I64{0}) {
-        shared3.fd_put(mechanical, I64{216}, shared3.fd_word(spec, shared3.PARENT_DEATH))
-    }
-    if (shared3.fd_word(spec, shared3.DETACHED) & I64{255} != I64{0}) {
-        shared3.fd_put(mechanical, I64{56}, I64{0})
-        shared3.fd_put(mechanical, I64{72}, shared3.PROCESS_STREAM_NULL)
-        shared3.fd_put(mechanical, I64{80}, shared3.PROCESS_STREAM_NULL)
-    }
-    cpus: shared3.fd_word(spec, shared3.CPU_AFFINITY)
-    if (cpus != I64{0}) { shared3.fd_put(mechanical, I64{224}, process_execution_affinity_mask(cpus)) }
-    shared3.fd_put(mechanical, I64{232}, process_execution_ioprio(spec))
-    mechanical
-}
-
-// Owner ruling (relaunch): a program `jet run` runs from memory that
-// launches its own script path (`os.executable()`) runs it through the same
-// jet at the same level. The loader's 0x4a455404 auxiliary entry lists that
-// command prefix (jet's path, `run`, its level flags) as NUL-terminated
-// words ending in an empty one. The script path follows the prefix and `--`
-// follows the script, so every later word reaches the program, never jet's
-// own flag parser. Returns the command to run instead, a list the caller
-// drops, or 0 to run `cmd` as given.
-HOST_AT_RELAUNCH: I64{1246057476}
-
-process_execution_relaunch: fn(cmd: I64) -> I64 {
-    prefix: shared3.host_getauxval(HOST_AT_RELAUNCH)
-    loaded: shared3.host_getauxval(shared3.HOST_AT_EXECUTABLE)
-    if (prefix == I64{0} || loaded == I64{0}) { return I64{0} }
-    first: shared3.process_text_at(cmd, I64{0})
-    length: shared3.byte_length(loaded)
-    if (shared3.rt_text_len(first) != length) { return I64{0} }
-    ^at: I64{0}
-    loop at < length {
-        if (shared3.rt_text_byte(wrapping(shared3.rt_text_data(first) + at)) != shared3.rt_text_byte(wrapping(loaded + at))) {
-            return I64{0}
-        }
-        at += I64{1}
-    }
-    list: shared3.process_text_list_new(I64{0})
-    ^word: prefix
-    loop {
-        size: shared3.byte_length(word)
-        if (size == I64{0}) { break }
-        text: shared3.rt_text_lossy(word, size)
-        shared3.process_text_list_take(list, text)
-        word = wrapping(word + size + I64{1})
-    }
-    shared3.process_text_list_push(list, first)
-    separator: shared3.rt_static_text("--")
-    shared3.process_text_list_push(list, separator)
-    at = I64{1}
-    loop at < shared3.fd_word(cmd, I64{0}) {
-        shared3.process_text_list_push(list, shared3.process_text_at(cmd, at))
-        at += I64{1}
-    }
-    list
-}
-
-process_execution_held_cwd: fn(spec: I64) -> Bool {
-    dirs: shared3.fd_word(spec, shared3.DIRECTORIES)
-    if (dirs == I64{0}) { return false }
-    ^at: I64{0}
-    loop at < shared3.fd_word(dirs, I64{0}) {
-        if (shared3.fd_word(shared3.fd_word(dirs, I64{16}), at * I64{24} + I64{16}) != I64{0}) { return true }
-        at += I64{1}
-    }
-    false
-}
-
-shared3: module {
 // Plain ProcessSpec240 -> borrowed HostSpawn Spec256.
 process_execution_first: fn(spec: I64) -> I64 {
-    cmd: fd_word(spec, CMD)
+    cmd: fd_word(spec, PROCESS_SPEC_CMD)
     if (fd_word(cmd, I64{0}) == I64{0}) {
         I64{0}
     } else {
@@ -451,7 +16,7 @@ process_execution_resource: fn(spec: I64) -> I64 {
 }
 
 process_execution_error: fn(spec: I64, operation: I64, cause: I64, failure: I64) -> I64 {
-    io_other(operation, process_execution_resource(spec), cause, failure)
+    host_io_other(operation, process_execution_resource(spec), cause, failure)
 }
 
 // InvalidInput naming the spec's resource; takes the owned `cause`.
@@ -468,29 +33,117 @@ process_execution_has: fn(text: I64, byte: I64) -> Bool {
     false
 }
 
+process_execution_env_remove: fn(env: I64, key: I64) {
+    data_value: fd_word(env, I64{16})
+    length: fd_word(env, I64{0})
+    ^read: I64{0}
+    ^write: I64{0}
+    loop read < length {
+        row: wrapping(data_value + read * PROCESS_ENV_ROW_BYTES)
+        if jet_rt_string_eq(row, key) {
+            jet_rt_string_drop(row)
+            jet_rt_string_drop(wrapping(row + PROCESS_ENV_ROW_TEXT))
+        } else {
+            if (write != read) { coll_copy(row, wrapping(data_value + write * PROCESS_ENV_ROW_BYTES), PROCESS_ENV_ROW_BYTES) }
+            write += I64{1}
+        }
+        read += I64{1}
+    }
+    fd_put(env, I64{0}, write)
+}
+
 process_execution_env_set: fn(env: I64, key: I64, value: I64) {
     process_execution_env_remove(env, key)
     row: data_sequence_reserve(env, PROCESS_ENV_ROW_BYTES)
-    text_mod.jet_rt_string_clone_into(row, key)
-    text_mod.jet_rt_string_clone_into(wrapping(row + PROCESS_ENV_ROW_TEXT), value)
+    jet_rt_string_clone_into(row, key)
+    jet_rt_string_clone_into(wrapping(row + PROCESS_ENV_ROW_TEXT), value)
     fd_put(env, I64{0}, fd_word(env, I64{0}) + I64{1})
+}
+
+process_execution_environment: fn(spec: I64, failure: I64) -> I64 {
+    env: data_sequence_new(I64{0}, PROCESS_ENV_ROW_BYTES)
+    if (fd_word(spec, PROCESS_SPEC_ENV_CLEAR) & I64{255} == I64{0}) {
+        root: logical_environment_current()
+        shared_acquire(root, false)
+        // The logical environment holds each key once (logical_environment_append
+        // drops an earlier match), so its rows move in as they are: no lookup.
+        ^entry: fd_word(root, I64{56})
+        loop entry != (I64{0}) {
+            row: data_sequence_reserve(env, PROCESS_ENV_ROW_BYTES)
+            rt_text_copy_into(row, fd_word(entry, I64{8}), fd_word(entry, I64{16}))
+            rt_text_copy_into(wrapping(row + PROCESS_ENV_ROW_TEXT), fd_word(entry, I64{24}), fd_word(entry, I64{32}))
+            fd_put(env, I64{0}, fd_word(env, I64{0}) + I64{1})
+            entry = fd_word(entry, I64{0})
+        }
+        shared_release(root, false)
+        count_slot: jet_rt_alloc(I64{8}, I64{8})
+        nodes: context_env_nodes_outer_to_inner(count_slot)
+        node_count: rt_text_word(count_slot)
+        jet_rt_free(count_slot, I64{8}, I64{8})
+        if (node_count > I64{0}) {
+            ^ni: I64{0}
+            loop ni < node_count {
+                node: rt_text_word(wrapping(nodes + ni * I64{8}))
+                mlen: sync_load(wrapping(node + I64{40}))
+                mdata: sync_load(wrapping(node + I64{56}))
+                ^mi: I64{0}
+                loop mi < mlen {
+                    mrow: wrapping(mdata + mi * CONTEXT_ENV_ROW)
+                    k: mrow
+                    v: wrapping(mrow + CONTEXT_ENV_ROW_VALUE)
+                    if context_env_is_tombstone(v) {
+                        process_execution_env_remove(env, k)
+                    } else {
+                        process_execution_env_set(env, k, v)
+                    }
+                    mi += I64{1}
+                }
+                ni += I64{1}
+            }
+            jet_rt_free(nodes, wrapping(node_count * I64{8}), I64{8})
+        }
+    }
+    sets: fd_word(spec, PROCESS_SPEC_ENV_SET)
+    removes: fd_word(spec, PROCESS_SPEC_ENV_REMOVE)
+    ^at: I64{0}
+    loop at < fd_word(sets, I64{0}) + fd_word(removes, I64{0}) {
+        setting: at < fd_word(sets, I64{0})
+        row: if setting { fd_word(sets, I64{16}) + at * PROCESS_ENV_ROW_BYTES } else { I64{0} }
+        key: if setting { row } else { process_text_at(removes, at - fd_word(sets, I64{0})) }
+        value: if setting { wrapping(row + PROCESS_ENV_ROW_TEXT) } else { I64{0} }
+        invalid_name: rt_text_len(key) == I64{0} || process_execution_has(key, I64{0}) || process_execution_has(key, I64{61})
+        if (invalid_name || (setting && process_execution_has(value, I64{0}))) {
+            process_text_list_drop(env, true)
+            kind: process_raw_box(if invalid_name { I64{0} } else { I64{1} })
+            cause: jet_rt_string_builder_new()
+            rt_env_error_show(cause, kind)
+            encoding_enum_drop(kind)
+            ^_: compiler_fs_error(HOST_IO_KIND_INVALID_INPUT, HOST_IO_OP_RESOLVE, key, I64{0}, cause, failure)
+            return I64{0}
+        }
+        if setting { process_execution_env_set(env, key, value) } else {
+            process_execution_env_remove(env, key)
+        }
+        at += I64{1}
+    }
+    env
 }
 
 // This process's inherited PATH as a String value at `out`; false, with
 // nothing written, when it is unset. The receipt resolves against it without
 // building a whole child environment.
 process_execution_inherited_path_into: fn(out: I64) -> Bool {
-    hit: env_lookup(rt_text_data(rt_static_text("PATH")), I64{4})
-    if (hit == ENV_UNSET) { return false }
+    hit: context_env_lookup(rt_text_data(rt_static_text("PATH")), I64{4})
+    if (hit == CONTEXT_ENV_UNSET) { return false }
     if (hit != I64{0}) {
-        text_mod.jet_rt_string_clone_into(out, hit)
+        jet_rt_string_clone_into(out, hit)
         return true
     }
-    root: environment_current()
-    acquire(root, false)
-    entry: environment_find(root, rt_text_data(rt_static_text("PATH")), I64{4})
+    root: logical_environment_current()
+    shared_acquire(root, false)
+    entry: logical_environment_find(root, rt_text_data(rt_static_text("PATH")), I64{4})
     if (entry != I64{0}) { rt_text_copy_into(out, fd_word(entry, I64{24}), fd_word(entry, I64{32})) }
-    release5(root, false)
+    shared_release(root, false)
     entry != I64{0}
 }
 
@@ -498,7 +151,7 @@ process_execution_env_get: fn(env: I64, key: I64) -> I64 {
     ^at: I64{0}
     loop at < fd_word(env, I64{0}) {
         row: wrapping(fd_word(env, I64{16}) + at * PROCESS_ENV_ROW_BYTES)
-        if text_mod.jet_rt_string_eq(row, key) { return wrapping(row + PROCESS_ENV_ROW_TEXT) }
+        if jet_rt_string_eq(row, key) { return wrapping(row + PROCESS_ENV_ROW_TEXT) }
         at += I64{1}
     }
     I64{0}
@@ -516,12 +169,12 @@ process_execution_candidates: fn(command: I64, path: I64) -> I64 {
     ^at: I64{0}
     loop at <= rt_text_len(search) {
         if (at == rt_text_len(search) || rt_text_byte(wrapping(rt_text_data(search) + at)) == I64{58}) {
-            text: text_mod.jet_rt_string_builder_new()
+            text: jet_rt_string_builder_new()
             if (at != start) {
                 rt_text_append(text, rt_text_data(search) + start, at - start)
-                text_mod.jet_rt_string_builder_push(text, rt_static_text("/"))
+                jet_rt_string_builder_push(text, rt_static_text("/"))
             }
-            text_mod.jet_rt_string_builder_push(text, command)
+            jet_rt_string_builder_push(text, command)
             process_text_list_take(list, text)
             start = at + I64{1}
         }
@@ -530,11 +183,82 @@ process_execution_candidates: fn(command: I64, path: I64) -> I64 {
     list
 }
 
+process_execution_nul_columns: fn(list: I64) -> I64 {
+    length: fd_word(list, I64{0})
+    columns: jet_rt_alloc((length + I64{1}) * I64{8}, I64{8})
+    ^at: I64{0}
+    loop at < length {
+        fd_put(columns, at * I64{8}, fd_c_path(process_text_at(list, at)))
+        at += I64{1}
+    }
+    fd_put(columns, length * I64{8}, I64{0})
+    columns
+}
+
+process_execution_nul_drop: fn(columns: I64, list: I64) {
+    ^at: I64{0}
+    loop at < fd_word(list, I64{0}) {
+        jet_rt_free(fd_word(columns, at * I64{8}), rt_text_len(process_text_at(list, at)) + I64{1}, I64{1})
+        at += I64{1}
+    }
+    jet_rt_free(columns, (fd_word(list, I64{0}) + I64{1}) * I64{8}, I64{8})
+}
+
+// Why launch refuses `.cpu_affinity(cpus)`, as an owned InvalidInput text, or
+// 0: the list is empty, or a CPU is below 0 or past the PROCESS_CPU_SET_CPUS
+// set the child's sched_setaffinity mask holds.
+process_execution_affinity_refusal: fn(cpus: I64) -> I64 {
+    if (fd_word(cpus, I64{0}) == I64{0}) {
+        return rt_static_text("cpu_affinity needs at least one CPU")
+    }
+    ^at: I64{0}
+    loop at < fd_word(cpus, I64{0}) {
+        cpu: fd_word(fd_word(cpus, I64{16}), at * I64{8})
+        if (cpu < I64{0} || cpu >= PROCESS_CPU_SET_CPUS) {
+            text: jet_rt_string_builder_new()
+            jet_rt_string_builder_push(text, rt_static_text("cpu "))
+            rt_text_push_number(text, cpu)
+            if (cpu < I64{0}) {
+                jet_rt_string_builder_push(text, rt_static_text(" is negative; CPUs are numbered from 0"))
+            } else {
+                jet_rt_string_builder_push(text, rt_static_text(" is past the "))
+                rt_text_push_number(text, PROCESS_CPU_SET_CPUS)
+                jet_rt_string_builder_push(text, rt_static_text("-CPU affinity set"))
+            }
+            return text
+        }
+        at += I64{1}
+    }
+    I64{0}
+}
+
+// The CPU list as the PROCESS_CPU_SET_BYTES mask sched_setaffinity reads
+// (bit `cpu % 8` of byte `cpu / 8`); the caller frees it. A CPU outside the
+// set has no bit: launch has refused it already, and a plan leaves it out.
+process_execution_affinity_mask: fn(cpus: I64) -> I64 {
+    mask: jet_rt_alloc(PROCESS_CPU_SET_BYTES, I64{8})
+    coll_zero(mask, PROCESS_CPU_SET_BYTES)
+    ^at: I64{0}
+    loop at < fd_word(cpus, I64{0}) {
+        cpu: fd_word(fd_word(cpus, I64{16}), at * I64{8})
+        if (cpu >= I64{0} && cpu < PROCESS_CPU_SET_CPUS) {
+            byte: wrapping(mask + cpu / I64{8})
+            rt_text_put(byte, rt_text_byte(byte) | I64{1} << (cpu % I64{8}))
+        }
+        at += I64{1}
+    }
+    mask
+}
+
+process_execution_affinity_has: fn(mask: I64, cpu: I64) -> Bool {
+    rt_text_byte(wrapping(mask + cpu / I64{8})) & I64{1} << (cpu % I64{8}) != I64{0}
+}
+
 // `.cpu_affinity(cpus)` as its limits value: the CPUs ascending, each run
 // as `first-last` (`0-3,8`).
 process_execution_affinity_text: fn(cpus: I64) -> I64 {
     mask: process_execution_affinity_mask(cpus)
-    text: text_mod.jet_rt_string_builder_new()
+    text: jet_rt_string_builder_new()
     ^start: I64{-1}
     ^wrote: false
     ^cpu: I64{0}
@@ -542,10 +266,10 @@ process_execution_affinity_text: fn(cpus: I64) -> I64 {
         set: if (cpu == PROCESS_CPU_SET_CPUS) { false } else { process_execution_affinity_has(mask, cpu) }
         if (set && start < I64{0}) { start = cpu }
         if (!set && start >= I64{0}) {
-            if wrote { text_mod.jet_rt_string_builder_push(text, rt_static_text(",")) }
+            if wrote { jet_rt_string_builder_push(text, rt_static_text(",")) }
             rt_text_push_number(text, start)
             if (cpu - I64{1} != start) {
-                text_mod.jet_rt_string_builder_push(text, rt_static_text("-"))
+                jet_rt_string_builder_push(text, rt_static_text("-"))
                 rt_text_push_number(text, cpu - I64{1})
             }
             wrote = true
@@ -553,19 +277,47 @@ process_execution_affinity_text: fn(cpus: I64) -> I64 {
         }
         cpu += I64{1}
     }
-    alloc.jet_rt_free(mask, PROCESS_CPU_SET_BYTES, I64{8})
+    jet_rt_free(mask, PROCESS_CPU_SET_BYTES, I64{8})
+    text
+}
+
+// `.io_idle()` or `.io_priority(level)` as the kernel's ioprio_set value: IOPRIO_CLASS_IDLE
+// (3) or IOPRIO_CLASS_BE (2) shifted by IOPRIO_CLASS_SHIFT (13), or'd with
+// the level checked by process_execution_io_priority_refusal; 0 when unset.
+process_execution_ioprio: fn(spec: I64) -> I64 {
+    class: fd_word(spec, PROCESS_SPEC_IO_PRIORITY)
+    if (class == PROCESS_IO_PRIORITY_IDLE) { return I64{3} << I64{13} }
+    if (class == PROCESS_IO_PRIORITY_BEST_EFFORT) {
+        return (I64{2} << I64{13}) | fd_word(spec, PROCESS_SPEC_IO_PRIORITY_LEVEL)
+    }
+    I64{0}
+}
+
+// Why launch refuses `.io_priority(level)`, as an owned InvalidInput text,
+// or 0: the level is outside 0..PROCESS_IO_PRIORITY_LEVELS-1.
+process_execution_io_priority_refusal: fn(spec: I64) -> I64 {
+    if (fd_word(spec, PROCESS_SPEC_IO_PRIORITY) != PROCESS_IO_PRIORITY_BEST_EFFORT) {
+        return I64{0}
+    }
+    level: fd_word(spec, PROCESS_SPEC_IO_PRIORITY_LEVEL)
+    if (level >= I64{0} && level < PROCESS_IO_PRIORITY_LEVELS) { return I64{0} }
+    text: jet_rt_string_builder_new()
+    jet_rt_string_builder_push(text, rt_static_text("io_priority level "))
+    rt_text_push_number(text, level)
+    jet_rt_string_builder_push(text, rt_static_text(" is outside 0.."))
+    rt_text_push_number(text, PROCESS_IO_PRIORITY_LEVELS - I64{1})
     text
 }
 
 // The I/O class as its limits value (`idle`, `best-effort:4`), or 0
 // when unset.
 process_execution_io_priority_text: fn(spec: I64) -> I64 {
-    class: fd_word(spec, IO_PRIORITY)
+    class: fd_word(spec, PROCESS_SPEC_IO_PRIORITY)
     if (class == PROCESS_IO_PRIORITY_IDLE) { return rt_static_text("idle") }
     if (class != PROCESS_IO_PRIORITY_BEST_EFFORT) { return I64{0} }
-    text: text_mod.jet_rt_string_builder_new()
-    text_mod.jet_rt_string_builder_push(text, rt_static_text("best-effort:"))
-    rt_text_push_number(text, fd_word(spec, IO_PRIORITY_LEVEL))
+    text: jet_rt_string_builder_new()
+    jet_rt_string_builder_push(text, rt_static_text("best-effort:"))
+    rt_text_push_number(text, fd_word(spec, PROCESS_SPEC_IO_PRIORITY_LEVEL))
     text
 }
 
@@ -573,15 +325,15 @@ process_execution_io_priority_text: fn(spec: I64) -> I64 {
 // with a high and `,swap=N` with swap allowed, so a plain scope keeps its
 // digest. Owned.
 process_execution_scope_text: fn(spec: I64) -> I64 {
-    text: text_mod.jet_rt_string_builder_new()
-    rt_text_push_number(text, fd_word(spec, MEMORY_SCOPE_BYTES))
-    if (fd_word(spec, MEMORY_SCOPE) & PROCESS_MEMORY_SCOPE_HAS_HIGH != I64{0}) {
-        text_mod.jet_rt_string_builder_push(text, rt_static_text(",high="))
-        rt_text_push_number(text, fd_word(spec, MEMORY_SCOPE_HIGH))
+    text: jet_rt_string_builder_new()
+    rt_text_push_number(text, fd_word(spec, PROCESS_SPEC_MEMORY_SCOPE_BYTES))
+    if (fd_word(spec, PROCESS_SPEC_MEMORY_SCOPE) & PROCESS_MEMORY_SCOPE_HAS_HIGH != I64{0}) {
+        jet_rt_string_builder_push(text, rt_static_text(",high="))
+        rt_text_push_number(text, fd_word(spec, PROCESS_SPEC_MEMORY_SCOPE_HIGH))
     }
-    if (fd_word(spec, MEMORY_SCOPE_SWAP) != I64{0}) {
-        text_mod.jet_rt_string_builder_push(text, rt_static_text(",swap="))
-        rt_text_push_number(text, fd_word(spec, MEMORY_SCOPE_SWAP))
+    if (fd_word(spec, PROCESS_SPEC_MEMORY_SCOPE_SWAP) != I64{0}) {
+        jet_rt_string_builder_push(text, rt_static_text(",swap="))
+        rt_text_push_number(text, fd_word(spec, PROCESS_SPEC_MEMORY_SCOPE_SWAP))
     }
     text
 }
@@ -589,7 +341,7 @@ process_execution_scope_text: fn(spec: I64) -> I64 {
 // `.isolate(ids:, network:)` as its limits value (`root`, `caller`, then
 // `,host-network` when the child keeps the host's network), or 0 when unset.
 process_execution_isolation_text: fn(spec: I64) -> I64 {
-    flags: fd_word(spec, ISOLATE)
+    flags: fd_word(spec, PROCESS_SPEC_ISOLATE)
     if (flags == I64{0}) { return I64{0} }
     caller: flags & PROCESS_ISOLATE_CALLER_IDS != I64{0}
     if (flags & PROCESS_ISOLATE_HOST_NETWORK == I64{0}) {
@@ -602,11 +354,25 @@ process_execution_isolation_text: fn(spec: I64) -> I64 {
 
 // One `.bind(source, target)` row as its limits value, `SOURCE:TARGET`. Owned.
 process_execution_bind_text: fn(row: I64) -> I64 {
-    text: text_mod.jet_rt_string_builder_new()
-    text_mod.jet_rt_string_builder_push(text, row)
-    text_mod.jet_rt_string_builder_push(text, rt_static_text(":"))
-    text_mod.jet_rt_string_builder_push(text, wrapping(row + PROCESS_ENV_ROW_TEXT))
+    text: jet_rt_string_builder_new()
+    jet_rt_string_builder_push(text, row)
+    jet_rt_string_builder_push(text, rt_static_text(":"))
+    jet_rt_string_builder_push(text, wrapping(row + PROCESS_ENV_ROW_TEXT))
     text
+}
+
+// Writes the id map line HostSpawn's child gives the new user namespace at
+// `block` + `at` (Isolation192: the length, then the bytes): the caller's
+// `id` as 0 inside, or as itself when `caller`.
+process_execution_id_map: fn(block: I64, at: I64, id: I64, caller: Bool) {
+    line: jet_rt_string_builder_new()
+    rt_text_push_number(line, if caller { id } else { I64{0} })
+    jet_rt_string_builder_push(line, rt_static_text(" "))
+    rt_text_push_number(line, id)
+    jet_rt_string_builder_push(line, rt_static_text(" 1\n"))
+    fd_put(block, at, rt_text_len(line))
+    rt_text_bytes_copy(wrapping(block + at + I64{8}), rt_text_data(line), rt_text_len(line))
+    jet_rt_string_drop(line)
 }
 
 // The Isolation block HostSpawn's child reads (HostSpawn.jet Isolation192)
@@ -619,8 +385,224 @@ PROCESS_ISOLATE_SANDBOX: I64{8}
 PROCESS_ISOLATE_PROBE: I64{16}
 PROCESS_ISOLATE_NO_SOCKET: I64{32}
 
+process_execution_isolation: fn(spec: I64) -> I64 {
+    flags: fd_word(spec, PROCESS_SPEC_ISOLATE)
+    block: jet_rt_alloc(SPAWN_ISOLATION_BYTES, I64{8})
+    coll_zero(block, SPAWN_ISOLATION_BYTES)
+    fd_put(block, I64{192}, flags & (PROCESS_ISOLATE_SANDBOX | PROCESS_ISOLATE_PROBE | PROCESS_ISOLATE_NO_SOCKET))
+    host_network: flags & PROCESS_ISOLATE_HOST_NETWORK != I64{0}
+    // CLONE_NEWUSER | CLONE_NEWNS, with CLONE_NEWNET for a network of its own.
+    fd_put(block, I64{0}, if host_network { I64{268566528} } else { I64{1342308352} })
+    caller: flags & PROCESS_ISOLATE_CALLER_IDS != I64{0}
+    process_execution_id_map(block, I64{8}, host_sys_getuid(), caller)
+    process_execution_id_map(block, I64{48}, host_sys_getgid(), caller)
+    binds: fd_word(spec, PROCESS_SPEC_BINDS)
+    count: if (binds == I64{0}) { I64{0} } else { fd_word(binds, I64{0}) }
+    fd_put(block, I64{88}, count)
+    if (count > I64{0}) {
+        pairs: jet_rt_alloc(count * I64{16}, I64{8})
+        ^at: I64{0}
+        loop at < count {
+            row: wrapping(fd_word(binds, I64{16}) + at * PROCESS_ENV_ROW_BYTES)
+            fd_put(pairs, at * I64{16}, fd_c_fs_path(row))
+            fd_put(pairs, at * I64{16} + I64{8}, fd_c_fs_path(wrapping(row + PROCESS_ENV_ROW_TEXT)))
+            at += I64{1}
+        }
+        fd_put(block, I64{96}, pairs)
+    }
+    if !host_network {
+        fd_put(block, I64{104}, I64{1})
+        // The ifreq's interface name: "lo", NUL-padded.
+        fd_put(block, I64{112}, I64{28524})
+    }
+    fd_put(block, I64{152}, fd_c_fs_path(rt_static_text("/proc/self/uid_map")))
+    fd_put(block, I64{160}, fd_c_fs_path(rt_static_text("/proc/self/gid_map")))
+    fd_put(block, I64{168}, fd_c_fs_path(rt_static_text("/proc/self/setgroups")))
+    fd_put(block, I64{176}, fd_c_fs_path(rt_static_text("/")))
+    block
+}
+
+process_execution_isolation_drop: fn(block: I64) {
+    count: fd_word(block, I64{88})
+    if (count > I64{0}) {
+        pairs: fd_word(block, I64{96})
+        ^at: I64{0}
+        loop at < count * I64{2} {
+            fd_c_fs_path_drop(fd_word(pairs, at * I64{8}))
+            at += I64{1}
+        }
+        jet_rt_free(pairs, count * I64{16}, I64{8})
+    }
+    ^word: I64{152}
+    loop word <= I64{176} {
+        fd_c_fs_path_drop(fd_word(block, word))
+        word += I64{8}
+    }
+    jet_rt_free(block, SPAWN_ISOLATION_BYTES, I64{8})
+}
+
+// The IOError of a child that stopped in its isolation (HostSpawn
+// spawn_isolate) at `stage` with OS error `code`; false for any other stage.
+// A kernel without the namespaces, or one that refuses them to this process,
+// is a host without isolate: Unsupported.
+process_execution_isolation_error: fn(spec: I64, stage: I64, code: I64, failure: I64) -> Bool {
+    if (stage < I64{15} || (stage > I64{18} && stage < SPAWN_STAGE_BIND)) { return false }
+    cause: jet_rt_string_builder_new()
+    if (stage >= SPAWN_STAGE_BIND) {
+        row: wrapping(fd_word(fd_word(spec, PROCESS_SPEC_BINDS), I64{16}) + (stage - SPAWN_STAGE_BIND) * PROCESS_ENV_ROW_BYTES)
+        jet_rt_string_builder_push(cause, rt_static_text("isolate: bind "))
+        jet_rt_string_builder_push(cause, row)
+        jet_rt_string_builder_push(cause, rt_static_text(" onto "))
+        jet_rt_string_builder_push(cause, wrapping(row + PROCESS_ENV_ROW_TEXT))
+        jet_rt_string_builder_push(cause, rt_static_text(" failed ("))
+    } else {
+        jet_rt_string_builder_push(cause, if {
+            (stage == I64{15}) -> rt_static_text("isolate: this host refuses this process new namespaces (")
+            (stage == I64{16}) -> rt_static_text("isolate: the new user namespace refused its uid and gid maps (")
+            (stage == I64{17}) -> rt_static_text("isolate: the new mount namespace cannot be made private (")
+            else -> rt_static_text("isolate: the new network namespace cannot bring its loopback up (")
+        })
+    }
+    host_errno_cause_append(cause, code)
+    jet_rt_string_builder_push(cause, rt_static_text(")"))
+    kind: if {
+        (stage == I64{15} && (code == I64{1} || code == I64{22} || code == I64{28} || code == I64{38})) -> HOST_IO_KIND_UNSUPPORTED
+        (code == I64{2}) -> HOST_IO_KIND_NOT_FOUND
+        (code == I64{1} || code == I64{13}) -> HOST_IO_KIND_PERMISSION_DENIED
+        else -> HOST_IO_KIND_OTHER
+    }
+    ^_: compiler_fs_error(kind, HOST_IO_OP_RESOLVE, process_execution_resource(spec), code, cause, failure)
+    true
+}
+
+// The IOError of a memory_scope the host cannot make. No cgroup v2 parent
+// this process may write (missing, read-only, denied) or no memory controller
+// there is a host without memory_scope: Unsupported. Any other OS error keeps
+// its own kind.
+process_execution_scope_error: fn(failed: I64, code: I64, failure: I64) -> I64 {
+    unsupported: code == I64{1} || code == I64{2} || code == I64{13} || code == I64{19} || code == I64{30} || code == I64{95}
+    if !unsupported { return compiler_fs_errno(HOST_IO_OP_WRITE, failed, code, failure) }
+    cause: jet_rt_string_builder_new()
+    jet_rt_string_builder_push(cause, rt_static_text("memory_scope needs a writable cgroup v2 parent with the memory controller ("))
+    host_errno_cause_append(cause, code)
+    jet_rt_string_builder_push(cause, rt_static_text(")"))
+    compiler_fs_error(HOST_IO_KIND_UNSUPPORTED, HOST_IO_OP_WRITE, failed, code, cause, failure)
+}
+
+process_execution_pack: fn(spec: I64) -> I64 {
+    held_cwd: process_execution_held_cwd(spec)
+    mechanical: jet_rt_alloc(SPAWN_SPEC_BYTES, I64{8})
+    coll_zero(mechanical, SPAWN_SPEC_BYTES)
+    fd_put(mechanical, I64{0}, fd_word(spec, PROCESS_SPEC_CMD))
+    fd_put(
+        mechanical,
+        I64{8},
+        if (fd_word(spec, PROCESS_SPEC_CWD) == I64{0} || held_cwd) { I64{0} } else { I64{1} },
+    )
+    fd_put(mechanical, I64{16}, fd_word(spec, PROCESS_SPEC_CWD))
+    fd_put(
+        mechanical,
+        I64{56},
+        if (fd_word(spec, PROCESS_SPEC_STDIN) == I64{0}) { I64{0} } else { I64{1} },
+    )
+    fd_put(
+        mechanical,
+        I64{64},
+        if (fd_word(spec, PROCESS_SPEC_STDIN) == I64{0}) {
+            PROCESS_STREAM_NULL
+        } else {
+            fd_word(fd_word(spec, PROCESS_SPEC_STDIN), I64{0})
+        },
+    )
+    fd_put(mechanical, I64{72}, fd_word(spec, PROCESS_SPEC_STDOUT))
+    fd_put(mechanical, I64{80}, fd_word(spec, PROCESS_SPEC_STDERR))
+    ^field: PROCESS_SPEC_TIMEOUT
+    ^target: I64{88}
+    loop field <= PROCESS_SPEC_OPEN_FILE_LIMIT {
+        box: fd_word(spec, field)
+        fd_put(mechanical, target, if (box == I64{0}) { I64{0} } else { I64{1} })
+        fd_put(
+            mechanical,
+            target + I64{8},
+            if (box == I64{0}) { I64{0} } else { fd_word(box, I64{0}) },
+        )
+        field += I64{8}
+        target += I64{16}
+    }
+    terminal: fd_word(spec, PROCESS_SPEC_TERMINAL)
+    fd_put(
+        mechanical,
+        I64{168},
+        if (terminal != I64{0} || fd_word(spec, PROCESS_SPEC_DETACHED) & I64{255} != I64{0}) {
+            I64{1}
+        } else {
+            I64{0}
+        },
+    )
+    fd_put(mechanical, I64{176}, if (terminal == I64{0}) { I64{0} } else { I64{1} })
+    fd_put(mechanical, I64{184}, terminal)
+    fd_put(mechanical, I64{208}, fd_word(spec, PROCESS_SPEC_DIRECTORIES))
+    // A detached child is meant to outlive this process: no parent death.
+    if (fd_word(spec, PROCESS_SPEC_DETACHED) & I64{255} == I64{0}) {
+        fd_put(mechanical, I64{216}, fd_word(spec, PROCESS_SPEC_PARENT_DEATH))
+    }
+    if (fd_word(spec, PROCESS_SPEC_DETACHED) & I64{255} != I64{0}) {
+        fd_put(mechanical, I64{56}, I64{0})
+        fd_put(mechanical, I64{72}, PROCESS_STREAM_NULL)
+        fd_put(mechanical, I64{80}, PROCESS_STREAM_NULL)
+    }
+    cpus: fd_word(spec, PROCESS_SPEC_CPU_AFFINITY)
+    if (cpus != I64{0}) { fd_put(mechanical, I64{224}, process_execution_affinity_mask(cpus)) }
+    fd_put(mechanical, I64{232}, process_execution_ioprio(spec))
+    mechanical
+}
+
+// Owner ruling (relaunch): a program `jet run` runs from memory that
+// launches its own script path (`os.executable()`) runs it through the same
+// jet at the same level. The loader's 0x4a455404 auxiliary entry lists that
+// command prefix (jet's path, `run`, its level flags) as NUL-terminated
+// words ending in an empty one. The script path follows the prefix and `--`
+// follows the script, so every later word reaches the program, never jet's
+// own flag parser. Returns the command to run instead, a list the caller
+// drops, or 0 to run `cmd` as given.
+HOST_AT_RELAUNCH: I64{1246057476}
+
+process_execution_relaunch: fn(cmd: I64) -> I64 {
+    prefix: host_getauxval(HOST_AT_RELAUNCH)
+    loaded: host_getauxval(HOST_AT_EXECUTABLE)
+    if (prefix == I64{0} || loaded == I64{0}) { return I64{0} }
+    first: process_text_at(cmd, I64{0})
+    length: host_startup_byte_length(loaded)
+    if (rt_text_len(first) != length) { return I64{0} }
+    ^at: I64{0}
+    loop at < length {
+        if (rt_text_byte(wrapping(rt_text_data(first) + at)) != rt_text_byte(wrapping(loaded + at))) {
+            return I64{0}
+        }
+        at += I64{1}
+    }
+    list: process_text_list_new(I64{0})
+    ^word: prefix
+    loop {
+        size: host_startup_byte_length(word)
+        if (size == I64{0}) { break }
+        text: rt_text_lossy(word, size)
+        process_text_list_take(list, text)
+        word = wrapping(word + size + I64{1})
+    }
+    process_text_list_push(list, first)
+    separator: rt_static_text("--")
+    process_text_list_push(list, separator)
+    at = I64{1}
+    loop at < fd_word(cmd, I64{0}) {
+        process_text_list_push(list, process_text_at(cmd, at))
+        at += I64{1}
+    }
+    list
+}
+
 process_execution_launch_native: fn(spec: I64, failure: I64) -> I64 {
-    cmd: fd_word(spec, CMD)
+    cmd: fd_word(spec, PROCESS_SPEC_CMD)
     if (fd_word(cmd, I64{0}) == I64{0}) {
         ^_: process_execution_invalid(spec, rt_static_text("process command needs at least one word"), failure)
         return I64{0}
@@ -635,16 +617,16 @@ process_execution_launch_native: fn(spec: I64, failure: I64) -> I64 {
         }
         at += I64{1}
     }
-    cwd: fd_word(spec, CWD)
+    cwd: fd_word(spec, PROCESS_SPEC_CWD)
     if (cwd != I64{0} && !process_execution_held_cwd(spec) && process_execution_has(cwd, I64{0})) {
         ^_: process_execution_invalid(spec, rt_static_text("nul byte found in provided data"), failure)
         return I64{0}
     }
-    if (fd_word(spec, TERMINAL) != I64{0} && fd_word(spec, DETACHED) & I64{255} != I64{0}) {
+    if (fd_word(spec, PROCESS_SPEC_TERMINAL) != I64{0} && fd_word(spec, PROCESS_SPEC_DETACHED) & I64{255} != I64{0}) {
         ^_: process_execution_error(spec, HOST_IO_OP_RESOLVE, rt_static_text("terminal sessions cannot be detached"), failure)
         return I64{0}
     }
-    cpus: fd_word(spec, CPU_AFFINITY)
+    cpus: fd_word(spec, PROCESS_SPEC_CPU_AFFINITY)
     if (cpus != I64{0}) {
         refusal: process_execution_affinity_refusal(cpus)
         if (refusal != I64{0}) {
@@ -657,28 +639,28 @@ process_execution_launch_native: fn(spec: I64, failure: I64) -> I64 {
         ^_: process_execution_invalid(spec, io_refusal, failure)
         return I64{0}
     }
-    scoped: fd_word(spec, MEMORY_SCOPE) != I64{0}
-    if (scoped && fd_word(spec, MEMORY_SCOPE_BYTES) < I64{1}) {
+    scoped: fd_word(spec, PROCESS_SPEC_MEMORY_SCOPE) != I64{0}
+    if (scoped && fd_word(spec, PROCESS_SPEC_MEMORY_SCOPE_BYTES) < I64{1}) {
         ^_: process_execution_invalid(spec, rt_static_text("memory_scope needs a cap of at least 1 byte"), failure)
         return I64{0}
     }
-    if (scoped && fd_word(spec, DETACHED) & I64{255} != I64{0}) {
+    if (scoped && fd_word(spec, PROCESS_SPEC_DETACHED) & I64{255} != I64{0}) {
         ^_: process_execution_invalid(spec, rt_static_text("a detached process outlives its handle, and a memory_scope ends with it"), failure)
         return I64{0}
     }
-    if (scoped && fd_word(spec, MEMORY_SCOPE) & PROCESS_MEMORY_SCOPE_HAS_HIGH != I64{0}) {
-        high: fd_word(spec, MEMORY_SCOPE_HIGH)
-        if (high < I64{1} || high > fd_word(spec, MEMORY_SCOPE_BYTES)) {
+    if (scoped && fd_word(spec, PROCESS_SPEC_MEMORY_SCOPE) & PROCESS_MEMORY_SCOPE_HAS_HIGH != I64{0}) {
+        high: fd_word(spec, PROCESS_SPEC_MEMORY_SCOPE_HIGH)
+        if (high < I64{1} || high > fd_word(spec, PROCESS_SPEC_MEMORY_SCOPE_BYTES)) {
             ^_: process_execution_invalid(spec, rt_static_text("memory_scope high needs 1 byte up to the cap"), failure)
             return I64{0}
         }
     }
-    if (scoped && fd_word(spec, MEMORY_SCOPE_SWAP) < I64{0}) {
+    if (scoped && fd_word(spec, PROCESS_SPEC_MEMORY_SCOPE_SWAP) < I64{0}) {
         ^_: process_execution_invalid(spec, rt_static_text("memory_scope swap needs 0 bytes or more"), failure)
         return I64{0}
     }
-    isolated: fd_word(spec, ISOLATE) != I64{0}
-    binds: fd_word(spec, BINDS)
+    isolated: fd_word(spec, PROCESS_SPEC_ISOLATE) != I64{0}
+    binds: fd_word(spec, PROCESS_SPEC_BINDS)
     if (binds != I64{0}) {
         if !isolated {
             ^_: process_execution_invalid(spec, rt_static_text("bind needs isolate(): a bind mount is made in the child's own mount namespace"), failure)
@@ -695,8 +677,8 @@ process_execution_launch_native: fn(spec: I64, failure: I64) -> I64 {
         }
     }
     // `.Stdout` names the child's stdout, so only stderr can take it.
-    stdin: fd_word(spec, STDIN)
-    if (fd_word(spec, STDOUT) == PROCESS_STREAM_STDOUT || (stdin != I64{0} && fd_word(stdin, I64{0}) == PROCESS_STREAM_STDOUT)) {
+    stdin: fd_word(spec, PROCESS_SPEC_STDIN)
+    if (fd_word(spec, PROCESS_SPEC_STDOUT) == PROCESS_STREAM_STDOUT || (stdin != I64{0} && fd_word(stdin, I64{0}) == PROCESS_STREAM_STDOUT)) {
         ^_: process_execution_invalid(spec, rt_static_text("`.Stdout` is legal only on stderr: `.stdin(.Stdout)` and `.stdout(.Stdout)` name no stream"), failure)
         return I64{0}
     }
@@ -706,10 +688,10 @@ process_execution_launch_native: fn(spec: I64, failure: I64) -> I64 {
     at = I64{0}
     loop at < fd_word(env, I64{0}) {
         row: wrapping(fd_word(env, I64{16}) + at * PROCESS_ENV_ROW_BYTES)
-        entry: text_mod.jet_rt_string_builder_new()
-        text_mod.jet_rt_string_builder_push(entry, row)
-        text_mod.jet_rt_string_builder_push(entry, rt_static_text("="))
-        text_mod.jet_rt_string_builder_push(entry, wrapping(row + PROCESS_ENV_ROW_TEXT))
+        entry: jet_rt_string_builder_new()
+        jet_rt_string_builder_push(entry, row)
+        jet_rt_string_builder_push(entry, rt_static_text("="))
+        jet_rt_string_builder_push(entry, wrapping(row + PROCESS_ENV_ROW_TEXT))
         process_text_list_take(env_list, entry)
         at += I64{1}
     }
@@ -723,7 +705,7 @@ process_execution_launch_native: fn(spec: I64, failure: I64) -> I64 {
     envp: process_execution_nul_columns(env_list)
     // ExecCandidates32, ErrorOut32 @32, and the memory_scope's procs
     // descriptor (or -errno) @64 and failing path @72.
-    facts: alloc.jet_rt_alloc(I64{80}, I64{8})
+    facts: jet_rt_alloc(I64{80}, I64{8})
     fd_put(facts, I64{0}, fd_word(candidates, I64{0}))
     fd_put(facts, I64{8}, candidate_columns)
     fd_put(facts, I64{16}, I64{0})  // ENOEXEC scripts do not run.
@@ -737,14 +719,14 @@ process_execution_launch_native: fn(spec: I64, failure: I64) -> I64 {
     fd_put(mechanical, I64{256}, isolation)
     ^resolved_cwd: I64{0}
     if !process_execution_held_cwd(spec) {
-        ctx_dir: dir_current()
+        ctx_dir: context_dir_current()
         if (ctx_dir != I64{0}) {
             if (cwd == I64{0}) {
                 fd_put(mechanical, I64{8}, I64{1})
                 fd_put(mechanical, I64{16}, ctx_dir)
             } else if (rt_text_len(cwd) > I64{0} && rt_text_byte(rt_text_data(cwd)) != I64{47}) {
-                resolved_cwd = alloc.jet_rt_alloc(I64{24}, I64{8})
-                dir_resolve_into(resolved_cwd, cwd)
+                resolved_cwd = jet_rt_alloc(I64{24}, I64{8})
+                context_dir_resolve_into(resolved_cwd, cwd)
                 fd_put(mechanical, I64{8}, I64{1})
                 fd_put(mechanical, I64{16}, resolved_cwd)
             }
@@ -754,8 +736,8 @@ process_execution_launch_native: fn(spec: I64, failure: I64) -> I64 {
     ^scope: I64{0}
     ^child: I64{0}
     if scoped {
-        high: if (fd_word(spec, MEMORY_SCOPE) & PROCESS_MEMORY_SCOPE_HAS_HIGH != I64{0}) { fd_word(spec, MEMORY_SCOPE_HIGH) } else { I64{0} }
-        scope = scope_open(fd_word(spec, MEMORY_SCOPE_BYTES), high, fd_word(spec, MEMORY_SCOPE_SWAP), wrapping(facts + I64{64}), wrapping(facts + I64{72}))
+        high: if (fd_word(spec, PROCESS_SPEC_MEMORY_SCOPE) & PROCESS_MEMORY_SCOPE_HAS_HIGH != I64{0}) { fd_word(spec, PROCESS_SPEC_MEMORY_SCOPE_HIGH) } else { I64{0} }
+        scope = process_scope_open(fd_word(spec, PROCESS_SPEC_MEMORY_SCOPE_BYTES), high, fd_word(spec, PROCESS_SPEC_MEMORY_SCOPE_SWAP), wrapping(facts + I64{64}), wrapping(facts + I64{72}))
         if (scope == I64{0}) {
             failed: rt_text_cell(fd_word(facts, I64{72}))
             ^_: process_execution_scope_error(failed, -fd_word(facts, I64{64}), failure)
@@ -766,7 +748,7 @@ process_execution_launch_native: fn(spec: I64, failure: I64) -> I64 {
         }
     }
     if (!scoped || scope != I64{0}) {
-        child = host_spawn.jet_process_spawn_raw(mechanical, facts, argv, envp, I64{0}, wrapping(facts + I64{32}))
+        child = jet_process_spawn_raw(mechanical, facts, argv, envp, I64{0}, wrapping(facts + I64{32}))
         // The child reports a failed launch (exec, cwd, descriptor, limit) as its
         // errno through HostSpawn's CLOEXEC pipe; the kind follows that errno as
         // file I/O's does (ENOENT NotFound, EACCES PermissionDenied, ...), and a
@@ -774,32 +756,42 @@ process_execution_launch_native: fn(spec: I64, failure: I64) -> I64 {
         if (child == I64{0}) {
             code: fd_word(facts, I64{40})
             if !process_execution_isolation_error(spec, fd_word(facts, I64{32}) >> I64{32}, code, failure) {
-                ^_: fs_errno(HOST_IO_OP_RESOLVE, process_execution_resource(spec), code, failure)
+                ^_: compiler_fs_errno(HOST_IO_OP_RESOLVE, process_execution_resource(spec), code, failure)
             }
         }
     }
     if (resolved_cwd != I64{0}) {
-        text_mod.jet_rt_string_drop(resolved_cwd)
-        alloc.jet_rt_free(resolved_cwd, I64{24}, I64{8})
+        jet_rt_string_drop(resolved_cwd)
+        jet_rt_free(resolved_cwd, I64{24}, I64{8})
     }
     if (scope != I64{0}) {
         spawn_close(fd_word(facts, I64{64}))
         if (child != I64{0}) { fd_put(child, I64{96}, scope) } else {
-            scope_remove(scope)
-            text_mod.jet_rt_string_drop(scope)
+            process_scope_remove(scope)
+            jet_rt_string_drop(scope)
         }
     }
     if (isolation != I64{0}) { process_execution_isolation_drop(isolation) }
     affinity: fd_word(mechanical, I64{224})
-    if (affinity != I64{0}) { alloc.jet_rt_free(affinity, PROCESS_CPU_SET_BYTES, I64{8}) }
-    alloc.jet_rt_free(mechanical, SPAWN_SPEC_BYTES, I64{8})
+    if (affinity != I64{0}) { jet_rt_free(affinity, PROCESS_CPU_SET_BYTES, I64{8}) }
+    jet_rt_free(mechanical, SPAWN_SPEC_BYTES, I64{8})
     process_execution_nul_drop(candidate_columns, candidates)
     process_execution_nul_drop(argv, words)
     if (relaunch != I64{0}) { process_text_list_drop(relaunch, false) }
     process_execution_nul_drop(envp, env_list)
     process_text_list_drop(candidates, false)
     process_text_list_drop(env_list, false)
-    alloc.jet_rt_free(facts, I64{80}, I64{8})
+    jet_rt_free(facts, I64{80}, I64{8})
     child
 }
+
+process_execution_held_cwd: fn(spec: I64) -> Bool {
+    dirs: fd_word(spec, PROCESS_SPEC_DIRECTORIES)
+    if (dirs == I64{0}) { return false }
+    ^at: I64{0}
+    loop at < fd_word(dirs, I64{0}) {
+        if (fd_word(fd_word(dirs, I64{16}), at * I64{24} + I64{16}) != I64{0}) { return true }
+        at += I64{1}
+    }
+    false
 }

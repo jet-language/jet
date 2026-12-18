@@ -1,9 +1,3 @@
-use {
-    int
-    iter
-    scheduler
-}
-
 // The file/stdin line policy, shared process state and a value's own
 // Iterator next/EOF policy are fixed. Lower supplies Jet callbacks to those
 // source methods, never a box or an FD72 projection. Borrowed
@@ -13,22 +7,33 @@ use {
 // runtime retry, decoding, line trimming or fault checkpoint is added here.
 // clone(payload) is needed only for a borrowed shared process stream.
 iter_source_node: fn(adapter: I64, by_value: I64, meta: I64, shared: Bool) -> I64 {
-    node: shared3.new7(I64{29}, meta)
-    ^payload: shared3.word8(adapter)
+    node: iter_new(I64{29}, meta)
+    ^payload: trap_word(adapter)
     owned: by_value != I64{0} || shared
     if (shared && by_value == I64{0}) {
-        payload = shared3.coll_call1(shared3.word8(wrapping(adapter + I64{24})), payload)
-        if (scheduler.jet_rt_session_propagate() != I64{0}) {
-            iter.jet_rt_native_iter_drop(node)
+        payload = coll_call1(trap_word(wrapping(adapter + I64{24})), payload)
+        if (jet_rt_session_propagate() != I64{0}) {
+            jet_rt_native_iter_drop(node)
             return I64{0}
         }
     }
-    shared3.store7(wrapping(node + I64{48}), payload)
-    shared3.store7(wrapping(node + I64{56}), shared3.word8(wrapping(adapter + I64{8})))
-    shared3.store7(wrapping(node + I64{64}), if owned { shared3.word8(wrapping(adapter + I64{16})) } else { I64{0} })
+    trap_store(wrapping(node + I64{48}), payload)
+    trap_store(wrapping(node + I64{56}), trap_word(wrapping(adapter + I64{8})))
+    trap_store(wrapping(node + I64{64}), if owned { trap_word(wrapping(adapter + I64{16})) } else { I64{0} })
     // L5 jet_rt_native_iter_drop calls release@64(payload@48) once under
     // Shield. source@16 is zero, so no recursive iterator drop touches payload.
     node
+}
+
+iter_source_pull: fn(node: I64, output: I64) -> Bool {
+    state: coll_call2(trap_word(wrapping(node + I64{56})), trap_word(wrapping(node + I64{48})), output)
+    // Return code is authoritative: 1 owns a moved output even if a stop is
+    // already pending; iter_pull/its consumer owns that slot's cleanup.
+    if (state != I64{1}) {
+        trap_store(wrapping(node + I64{144}), I64{1})
+        return false
+    }
+    true
 }
 
 // A borrowed file or stdin reader stays lazy, as an owned one does: the line
@@ -60,28 +65,39 @@ iter_line_source: fn(adapter: I64, by_value: I64, meta: I64) -> I64 {
 #Export(c) jet_rt_native_iter_iterator_source: fn(source: I64, by_value: I64, meta: I64) -> I64 {
     node: iter_source_node(source, by_value, meta, false)
     if (by_value < I64{2}) { return node }
-    offset: int.jet_int_owned_to_i64(shared3.word8(wrapping(source + I64{40})))
-    stride: int.jet_int_owned_to_i64(shared3.word8(wrapping(source + I64{48})))
-    limit: int.jet_int_owned_to_i64(shared3.word8(wrapping(source + I64{56})))
-    if (scheduler.jet_rt_session_propagate() == I64{0}) {
+    offset: jet_int_owned_to_i64(trap_word(wrapping(source + I64{40})))
+    stride: jet_int_owned_to_i64(trap_word(wrapping(source + I64{48})))
+    limit: jet_int_owned_to_i64(trap_word(wrapping(source + I64{56})))
+    if (jet_rt_session_propagate() == I64{0}) {
         if (offset < I64{0} || (by_value == I64{3} && limit < I64{0})) {
-            shared3.argument_stop(I64{0})
+            iter_argument_stop(I64{0})
         } else if (stride <= I64{0}) {
-            shared3.argument_stop(I64{1})
+            iter_argument_stop(I64{1})
         }
     }
-    if (scheduler.jet_rt_session_propagate() != I64{0}) {
-        shared3.discard_stopped_source(node)
+    if (jet_rt_session_propagate() != I64{0}) {
+        iter_discard_stopped_source(node)
         return I64{0}
     }
-    shared3.store7(wrapping(node + I64{32}), limit)
-    shared3.store7(wrapping(node + I64{120}), shared3.word8(wrapping(source + I64{32})))
-    shared3.store7(wrapping(node + I64{128}), offset)
-    shared3.store7(wrapping(node + I64{136}), stride)
+    trap_store(wrapping(node + I64{32}), limit)
+    trap_store(wrapping(node + I64{120}), trap_word(wrapping(source + I64{32})))
+    trap_store(wrapping(node + I64{128}), offset)
+    trap_store(wrapping(node + I64{136}), stride)
     // The cursor owns its position. Keep its address in the node's index
     // word instead of maintaining a second counter alongside the cursor.
-    shared3.store7(wrapping(node + I64{40}), shared3.word8(wrapping(source + I64{64})))
+    trap_store(wrapping(node + I64{40}), trap_word(wrapping(source + I64{64})))
     node
+}
+
+// Only the progress observer needs this projection. No lookahead: the
+// source length is already the unread suffix, not its initial length.
+iter_source_length: fn(node: I64) -> I64 {
+    upstream: trap_word(wrapping(node + I64{120}))
+    if (upstream == I64{0}) { return I64{-1} }
+    limit: trap_word(wrapping(node + I64{32}))
+    emitted: trap_word(trap_word(wrapping(node + I64{40})))
+    if (limit == emitted) { return I64{0} }
+    iter_extent_remaining(iter_exact_length(upstream), trap_word(wrapping(node + I64{128})), trap_word(wrapping(node + I64{136})), limit, emitted)
 }
 
 iter_extent_remaining: fn(length: I64, offset: I64, stride: I64, limit: I64, emitted: I64) -> I64 {
@@ -90,28 +106,4 @@ iter_extent_remaining: fn(length: I64, offset: I64, stride: I64, limit: I64, emi
     if (length <= gap) { return I64{0} }
     rest: (length - gap - I64{1}) /% stride + I64{1}
     if (limit >= I64{0} && limit - emitted < rest) { limit - emitted } else { rest }
-}
-
-shared3: module {
-iter_source_pull: fn(node: I64, output: I64) -> Bool {
-    state: coll_call2(word8(wrapping(node + I64{56})), word8(wrapping(node + I64{48})), output)
-    // Return code is authoritative: 1 owns a moved output even if a stop is
-    // already pending; iter_pull/its consumer owns that slot's cleanup.
-    if (state != I64{1}) {
-        store7(wrapping(node + I64{144}), I64{1})
-        return false
-    }
-    true
-}
-
-// Only the progress observer needs this projection. No lookahead: the
-// source length is already the unread suffix, not its initial length.
-iter_source_length: fn(node: I64) -> I64 {
-    upstream: word8(wrapping(node + I64{120}))
-    if (upstream == I64{0}) { return I64{-1} }
-    limit: word8(wrapping(node + I64{32}))
-    emitted: word8(word8(wrapping(node + I64{40})))
-    if (limit == emitted) { return I64{0} }
-    iter_extent_remaining(exact_length(upstream), word8(wrapping(node + I64{128})), word8(wrapping(node + I64{136})), limit, emitted)
-}
 }

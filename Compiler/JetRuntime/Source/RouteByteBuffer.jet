@@ -5,89 +5,77 @@
 // Int operands arrive as borrowed exact Int carriers; fixed-width writer
 // operands are the exact Int of the checked fixed-width value.
 
-use {
-    alloc
-    byte_handles
-    float_bits
-    int
-    text_bytes
-    text_methods
-    text_mod: text
-    text_routes
-    unicode
-}
-
-byte_buffer_sequence: fn(buffer: I64) -> I64 { shared3.word4(wrapping(buffer + byte_handles.BYTE_BUFFER_SEQUENCE)) }
+byte_buffer_sequence: fn(buffer: I64) -> I64 { dyn_word(wrapping(buffer + BYTE_BUFFER_SEQUENCE)) }
 
 byte_buffer_len: fn(buffer: I64) -> I64 {
-    shared3.word4(wrapping(byte_buffer_sequence(buffer) + shared3.DATA_SEQUENCE_LENGTH))
+    dyn_word(wrapping(byte_buffer_sequence(buffer) + DATA_SEQUENCE_LENGTH))
 }
 
 byte_buffer_data: fn(buffer: I64) -> I64 {
-    shared3.word4(wrapping(byte_buffer_sequence(buffer) + shared3.DATA_SEQUENCE_DATA))
+    dyn_word(wrapping(byte_buffer_sequence(buffer) + DATA_SEQUENCE_DATA))
 }
 
-byte_buffer_position: fn(buffer: I64) -> I64 { shared3.word4(wrapping(buffer + byte_handles.BYTE_BUFFER_POSITION)) }
+byte_buffer_position: fn(buffer: I64) -> I64 { dyn_word(wrapping(buffer + BYTE_BUFFER_POSITION)) }
 
 byte_buffer_set_position: fn(buffer: I64, position: I64) {
-    shared3.store3(wrapping(buffer + byte_handles.BYTE_BUFFER_POSITION), position)
+    dyn_store(wrapping(buffer + BYTE_BUFFER_POSITION), position)
 }
 
 // A fresh buffer holding a copy of `length` bytes at `data`, cursor at 0.
 byte_buffer_of: fn(data_value: I64, length: I64, capacity: I64) -> I64 {
-    sequence: shared3.data_sequence_new(if capacity < length { length } else { capacity }, shared3.RT_HOST_U8_STRIDE)
-    target: shared3.word4(wrapping(sequence + shared3.DATA_SEQUENCE_DATA))
+    sequence: data_sequence_new(if capacity < length { length } else { capacity }, RT_HOST_U8_STRIDE)
+    target: dyn_word(wrapping(sequence + DATA_SEQUENCE_DATA))
     ^at: I64{0}
     loop at < length {
-        shared3.host_u8_put(target, at, shared3.host_u8_get(data_value, at))
+        host_u8_put(target, at, host_u8_get(data_value, at))
         at += I64{1}
     }
-    shared3.store3(wrapping(sequence + shared3.DATA_SEQUENCE_LENGTH), length)
-    result: alloc.jet_rt_alloc(byte_handles.BYTE_BUFFER_BYTES, I64{8})
-    shared3.store3(wrapping(result + byte_handles.BYTE_BUFFER_SEQUENCE), sequence)
-    shared3.store3(wrapping(result + byte_handles.BYTE_BUFFER_POSITION), I64{0})
+    dyn_store(wrapping(sequence + DATA_SEQUENCE_LENGTH), length)
+    result: jet_rt_alloc(BYTE_BUFFER_BYTES, I64{8})
+    dyn_store(wrapping(result + BYTE_BUFFER_SEQUENCE), sequence)
+    dyn_store(wrapping(result + BYTE_BUFFER_POSITION), I64{0})
     result
 }
 
 // A fresh buffer holding the UTF-8 bytes of `text`; the text is dropped.
 byte_buffer_from_text: fn(text: I64) -> I64 {
-    result: byte_buffer_of(shared3.rt_text_data(text), shared3.rt_text_len(text), I64{0})
-    text_mod.jet_rt_string_drop(text)
+    result: byte_buffer_of(rt_text_data(text), rt_text_len(text), I64{0})
+    jet_rt_string_drop(text)
     result
 }
 
 // The lossy UTF-8 reading of the buffer's bytes as a fresh text.
 byte_buffer_text: fn(buffer: I64) -> I64 {
-    text_bytes.rt_string_from_bytes_lossy(byte_buffer_data(buffer), byte_buffer_len(buffer))
+    rt_string_from_bytes_lossy(byte_buffer_data(buffer), byte_buffer_len(buffer))
 }
 
 // The write address of `extra` more bytes at the end, growing the sequence
 // geometrically; the caller stores them and then byte_buffer_commit.
 byte_buffer_reserve: fn(buffer: I64, extra: I64) -> I64 {
     sequence: byte_buffer_sequence(buffer)
-    length: shared3.word4(wrapping(sequence + shared3.DATA_SEQUENCE_LENGTH))
-    capacity: shared3.word4(wrapping(sequence + shared3.DATA_SEQUENCE_CAPACITY))
-    old: shared3.word4(wrapping(sequence + shared3.DATA_SEQUENCE_DATA))
-    if extra <= capacity - length { return old + length * shared3.RT_HOST_U8_STRIDE }
-    limit: I64{9223372036854775807} /% shared3.RT_HOST_U8_STRIDE
+    length: dyn_word(wrapping(sequence + DATA_SEQUENCE_LENGTH))
+    capacity: dyn_word(wrapping(sequence + DATA_SEQUENCE_CAPACITY))
+    old: dyn_word(wrapping(sequence + DATA_SEQUENCE_DATA))
+    if extra <= capacity - length { return old + length * RT_HOST_U8_STRIDE }
+    limit: I64{9223372036854775807} /% RT_HOST_U8_STRIDE
     if extra > limit - length {
-        shared3.rt_seq_capacity_overflow_stop()
+        rt_seq_capacity_overflow_stop()
         return I64{0}
     }
     needed: length + extra
     ^grown: if (capacity < I64{8}) { I64{8} } else { capacity }
     loop grown < needed { grown = if (grown > limit /% I64{2}) { limit } else { grown * I64{2} } }
-    data_value: alloc.jet_rt_alloc(grown * shared3.RT_HOST_U8_STRIDE, I64{8})
-    shared3.coll_copy(old, data_value, length * shared3.RT_HOST_U8_STRIDE)
-    if (capacity != I64{0}) { alloc.jet_rt_free(old, capacity * shared3.RT_HOST_U8_STRIDE, I64{8}) }
-    shared3.store3(wrapping(sequence + shared3.DATA_SEQUENCE_CAPACITY), grown)
-    shared3.store3(wrapping(sequence + shared3.DATA_SEQUENCE_DATA), data_value)
-    data_value + length * shared3.RT_HOST_U8_STRIDE
+    data_value: jet_rt_alloc(grown * RT_HOST_U8_STRIDE, I64{8})
+    coll_copy(old, data_value, length * RT_HOST_U8_STRIDE)
+    if (capacity != I64{0}) { jet_rt_free(old, capacity * RT_HOST_U8_STRIDE, I64{8}) }
+    dyn_store(wrapping(sequence + DATA_SEQUENCE_CAPACITY), grown)
+    dyn_store(wrapping(sequence + DATA_SEQUENCE_DATA), data_value)
+    data_value + length * RT_HOST_U8_STRIDE
 }
 
 byte_buffer_commit: fn(buffer: I64, extra: I64) {
     sequence: byte_buffer_sequence(buffer)
-    shared3.store3(wrapping(sequence + shared3.DATA_SEQUENCE_LENGTH), shared3.word4(wrapping(sequence + shared3.DATA_SEQUENCE_LENGTH)) + extra)
+    dyn_store(wrapping(sequence + DATA_SEQUENCE_LENGTH), dyn_word(wrapping(sequence + DATA_SEQUENCE_LENGTH)) + extra)
 }
 
 // Appends the low `width` bytes of `bits`, least significant first when
@@ -100,7 +88,7 @@ byte_buffer_put_word: fn(buffer: I64, bits: I64, width: I64, little: Bool) {
     ^at: I64{0}
     loop at < width {
         shift: if little { at * I64{8} } else { (width - I64{1} - at) * I64{8} }
-        shared3.host_u8_put(target, at, (bits >> shift) & I64{255})
+        host_u8_put(target, at, (bits >> shift) & I64{255})
         at += I64{1}
     }
     byte_buffer_commit(buffer, width)
@@ -116,7 +104,7 @@ byte_buffer_put_bytes: fn(buffer: I64, data_value: I64, length: I64) {
     }
     ^at: I64{0}
     loop at < length {
-        shared3.host_u8_put(target, at, shared3.host_u8_get(data_value, at))
+        host_u8_put(target, at, host_u8_get(data_value, at))
         at += I64{1}
     }
     byte_buffer_commit(buffer, length)
@@ -125,19 +113,19 @@ byte_buffer_put_bytes: fn(buffer: I64, data_value: I64, length: I64) {
 // The two's-complement bit pattern of an exact Int that holds a checked
 // fixed-width value (a U64 above I64.MAX wraps to its unsigned bits).
 byte_buffer_bits: fn(carrier: I64) -> I64 {
-    if shared3.inline(carrier) { carrier } else { shared3.word5(carrier) }
+    if int_inline(carrier) { carrier } else { int_word(carrier) }
 }
 
 // An index or count operand: an exact Int beyond the inline range is past
 // any buffer (or below zero).
 byte_buffer_index: fn(carrier: I64) -> I64 {
-    if shared3.inline(carrier) { return carrier }
-    if shared3.negative2(carrier) { I64{-1} } else { I64{9223372036854775807} }
+    if int_inline(carrier) { return carrier }
+    if int_negative(carrier) { I64{-1} } else { I64{9223372036854775807} }
 }
 
 // The IEEE single-precision bits of `value`, which holds an F32 exactly.
 byte_buffer_f32_bits: fn(value: Float) -> I64 {
-    bits: float_bits.rt_f64_bits(value)
+    bits: rt_f64_bits(value)
     sign: ((bits >> I64{63}) & I64{1}) << I64{31}
     exponent: (bits >> I64{52}) & I64{2047}
     mantissa: bits & I64{4503599627370495}
@@ -157,7 +145,7 @@ byte_buffer_f32_bits: fn(value: Float) -> I64 {
 // An Option<U8> payload: the byte at `at` written to `some`, or absent.
 byte_buffer_option_byte: fn(buffer: I64, at: I64, some: I64) -> I64 {
     if (at < I64{0} || at >= byte_buffer_len(buffer)) { return I64{0} }
-    shared3.store3(some, shared3.host_u8_get(byte_buffer_data(buffer), at))
+    dyn_store(some, host_u8_get(byte_buffer_data(buffer), at))
     I64{1}
 }
 
@@ -165,16 +153,16 @@ byte_buffer_option_byte: fn(buffer: I64, at: I64, some: I64) -> I64 {
 // `output` (0 when empty), the length returned.
 byte_buffer_list: fn(data_value: I64, length: I64, output: I64) -> I64 {
     if (length == I64{0}) {
-        shared3.store3(output, I64{0})
+        dyn_store(output, I64{0})
         return I64{0}
     }
-    bytes: alloc.jet_rt_alloc(length * shared3.RT_HOST_U8_STRIDE, I64{8})
+    bytes: jet_rt_alloc(length * RT_HOST_U8_STRIDE, I64{8})
     ^at: I64{0}
     loop at < length {
-        shared3.host_u8_put(bytes, at, shared3.host_u8_get(data_value, at))
+        host_u8_put(bytes, at, host_u8_get(data_value, at))
         at += I64{1}
     }
-    shared3.store3(output, bytes)
+    dyn_store(output, bytes)
     length
 }
 
@@ -183,7 +171,7 @@ byte_buffer_list: fn(data_value: I64, length: I64, output: I64) -> I64 {
 byte_buffer_take: fn(buffer: I64, count: I64, data_out: I64, len_out: I64) -> I64 {
     position: byte_buffer_position(buffer)
     if (count < I64{0} || count > byte_buffer_len(buffer) - position) { return I64{0} }
-    shared3.store3(len_out, byte_buffer_list(wrapping(byte_buffer_data(buffer) + position * shared3.RT_HOST_U8_STRIDE), count, data_out))
+    dyn_store(len_out, byte_buffer_list(wrapping(byte_buffer_data(buffer) + position * RT_HOST_U8_STRIDE), count, data_out))
     byte_buffer_set_position(buffer, position + count)
     I64{1}
 }
@@ -192,21 +180,21 @@ byte_buffer_take: fn(buffer: I64, count: I64, data_out: I64, len_out: I64) -> I6
 // bytes between its bounds; a case mapping builds the mapped text.
 byte_buffer_mapped: fn(buffer: I64, kind: I64) -> I64 {
     text: byte_buffer_text(buffer)
-    data_value: shared3.rt_text_data(text)
-    length: shared3.rt_text_len(text)
+    data_value: rt_text_data(text)
+    length: rt_text_len(text)
     if (kind <= I64{2}) {
-        bounds: text_methods.text_trim_bounds(text, kind != I64{2}, kind != I64{1})
+        bounds: text_trim_bounds(text, kind != I64{2}, kind != I64{1})
         trimmed: byte_buffer_of(wrapping(data_value + bounds.start), bounds.end - bounds.start, I64{0})
-        text_mod.jet_rt_string_drop(text)
+        jet_rt_string_drop(text)
         return trimmed
     }
-    mapped: shared3.rt_text_builder_with_capacity(length)
+    mapped: rt_text_builder_with_capacity(length)
     if {
-        (kind == I64{3}) -> unicode.lower_append(mapped, data_value, I64{0}, length)
-        (kind == I64{4}) -> unicode.upper_append(mapped, data_value, length)
+        (kind == I64{3}) -> unicode_lower_append(mapped, data_value, I64{0}, length)
+        (kind == I64{4}) -> unicode_upper_append(mapped, data_value, length)
         else -> byte_buffer_title(mapped, data_value, length)
     }
-    text_mod.jet_rt_string_drop(text)
+    jet_rt_string_drop(text)
     byte_buffer_from_text(mapped)
 }
 
@@ -216,13 +204,13 @@ byte_buffer_title: fn(result: I64, data_value: I64, length: I64) {
     ^start: true
     ^at: I64{0}
     loop at < length {
-        step: shared3.rt_text_width(wrapping(data_value + at))
-        cp: shared3.rt_text_decode(wrapping(data_value + at))
-        if shared3.unicode_is_white_space(cp) {
-            shared3.rt_text_append(result, data_value + at, step)
+        step: rt_text_width(wrapping(data_value + at))
+        cp: rt_text_decode(wrapping(data_value + at))
+        if unicode_is_white_space(cp) {
+            rt_text_append(result, data_value + at, step)
             start = true
         } else {
-            unicode.append_mapping(result, if start { shared3.unicode_upper_mapping(cp) } else { shared3.unicode_lower_mapping(cp) })
+            unicode_append_mapping(result, if start { unicode_upper_mapping(cp) } else { unicode_lower_mapping(cp) })
             start = false
         }
         at += step
@@ -233,33 +221,33 @@ byte_buffer_title: fn(result: I64, data_value: I64, length: I64) {
 byte_buffer_test: fn(buffer: I64, needle: I64, kind: I64) -> Bool {
     text: byte_buffer_text(buffer)
     found: if {
-        (kind == I64{0}) -> text_mod.jet_string_contains(text, needle)
-        (kind == I64{1}) -> text_mod.jet_string_starts_with(text, needle)
-        else -> text_mod.jet_string_ends_with(text, needle)
+        (kind == I64{0}) -> jet_string_contains(text, needle)
+        (kind == I64{1}) -> jet_string_starts_with(text, needle)
+        else -> jet_string_ends_with(text, needle)
     }
-    text_mod.jet_rt_string_drop(text)
+    jet_rt_string_drop(text)
     found
 }
 
 // The byte offset of `needle` in the lossy reading (first or last match).
 byte_buffer_find: fn(buffer: I64, needle: I64, some: I64, last: Bool) -> I64 {
     text: byte_buffer_text(buffer)
-    at: shared3.rt_text_find(text, needle, I64{0}, last)
-    text_mod.jet_rt_string_drop(text)
+    at: rt_text_find(text, needle, I64{0}, last)
+    jet_rt_string_drop(text)
     if (at < I64{0}) { return I64{0} }
-    shared3.store3(some, int.jet_int_owned_from_i64(at))
+    dyn_store(some, jet_int_owned_from_i64(at))
     I64{1}
 }
 
 // A column of `count` String values built by the caller: storage at
 // `output`.
 byte_buffer_text_words: fn(count: I64, output: I64) -> I64 {
-    if (count > I64{9223372036854775807} /% shared3.RT_TEXT_VALUE_BYTES) {
-        shared3.rt_seq_capacity_overflow_stop()
+    if (count > I64{9223372036854775807} /% RT_TEXT_VALUE_BYTES) {
+        rt_seq_capacity_overflow_stop()
         return I64{0}
     }
-    words: if (count == I64{0}) { I64{0} } else { alloc.jet_rt_alloc(count * shared3.RT_TEXT_VALUE_BYTES, I64{8}) }
-    shared3.store3(output, words)
+    words: if (count == I64{0}) { I64{0} } else { jet_rt_alloc(count * RT_TEXT_VALUE_BYTES, I64{8}) }
+    dyn_store(output, words)
     words
 }
 
@@ -272,8 +260,8 @@ byte_buffer_order: fn(left: I64, right: I64) -> I64 {
     right_data: byte_buffer_data(right)
     ^at: I64{0}
     loop at < common {
-        a: shared3.host_u8_get(left_data, at)
-        z: shared3.host_u8_get(right_data, at)
+        a: host_u8_get(left_data, at)
+        z: host_u8_get(right_data, at)
         if (a != z) { return if a < z { I64{-1} } else { I64{1} } }
         at += I64{1}
     }
@@ -283,7 +271,7 @@ byte_buffer_order: fn(left: I64, right: I64) -> I64 {
 // Replaces the bytes of `target` with a copy of `source`'s, cursor at 0.
 byte_buffer_assign: fn(target: I64, source: I64) {
     sequence: byte_buffer_sequence(target)
-    shared3.store3(wrapping(sequence + shared3.DATA_SEQUENCE_LENGTH), I64{0})
+    dyn_store(wrapping(sequence + DATA_SEQUENCE_LENGTH), I64{0})
     byte_buffer_put_bytes(target, byte_buffer_data(source), byte_buffer_len(source))
     byte_buffer_set_position(target, I64{0})
 }
@@ -300,7 +288,7 @@ byte_buffer_assign: fn(target: I64, source: I64) {
 }
 
 #Export(c) jet_byte_buffer_clone: fn(buffer: I64) -> I64 {
-    byte_handles.jet_rt_handle_clone_jet_byte_buffer(buffer)
+    jet_rt_handle_clone_jet_byte_buffer(buffer)
 }
 
 #Export(c) jet_byte_buffer_to_bytes: fn(buffer: I64, output: I64) -> I64 {
@@ -316,15 +304,15 @@ byte_buffer_assign: fn(target: I64, source: I64) {
 }
 
 #Export(c) jet_byte_buffer_capacity: fn(buffer: I64) -> I64 {
-    int.jet_int_owned_from_i64(shared3.word4(wrapping(byte_buffer_sequence(buffer) + shared3.DATA_SEQUENCE_CAPACITY)))
+    jet_int_owned_from_i64(dyn_word(wrapping(byte_buffer_sequence(buffer) + DATA_SEQUENCE_CAPACITY)))
 }
 
 #Export(c) jet_byte_buffer_len: fn(buffer: I64) -> I64 {
-    int.jet_int_owned_from_i64(byte_buffer_len(buffer))
+    jet_int_owned_from_i64(byte_buffer_len(buffer))
 }
 
 #Export(c) jet_byte_buffer_position: fn(buffer: I64) -> I64 {
-    int.jet_int_owned_from_i64(byte_buffer_position(buffer))
+    jet_int_owned_from_i64(byte_buffer_position(buffer))
 }
 
 #Export(c) jet_byte_buffer_is_empty: fn(buffer: I64) -> Bool { byte_buffer_len(buffer) == I64{0} }
@@ -338,14 +326,14 @@ byte_buffer_assign: fn(target: I64, source: I64) {
     length: byte_buffer_len(buffer)
     ^at: I64{0}
     loop at < length {
-        if (shared3.host_u8_get(data_value, at) >= I64{128}) { return false }
+        if (host_u8_get(data_value, at) >= I64{128}) { return false }
         at += I64{1}
     }
     true
 }
 
 #Export(c) jet_byte_buffer_clear: fn(buffer: I64) {
-    shared3.store3(wrapping(byte_buffer_sequence(buffer) + shared3.DATA_SEQUENCE_LENGTH), I64{0})
+    dyn_store(wrapping(byte_buffer_sequence(buffer) + DATA_SEQUENCE_LENGTH), I64{0})
     byte_buffer_set_position(buffer, I64{0})
 }
 
@@ -396,14 +384,14 @@ byte_buffer_assign: fn(target: I64, source: I64) {
     wanted: byte_buffer_index(count)
     position: byte_buffer_position(buffer)
     if (wanted < I64{0} || wanted > byte_buffer_len(buffer) - position) { return I64{0} }
-    text_mod.jet_rt_string_builder_finish_into(some, text_bytes.rt_string_from_bytes_lossy(wrapping(byte_buffer_data(buffer) + position * shared3.RT_HOST_U8_STRIDE), wanted))
+    jet_rt_string_builder_finish_into(some, rt_string_from_bytes_lossy(wrapping(byte_buffer_data(buffer) + position * RT_HOST_U8_STRIDE), wanted))
     byte_buffer_set_position(buffer, position + wanted)
     I64{1}
 }
 
-#Export(c) jet_byte_buffer_to_string_into: fn(out: I64, buffer: I64) { text_mod.jet_rt_string_builder_finish_into(out, byte_buffer_text(buffer)) }
+#Export(c) jet_byte_buffer_to_string_into: fn(out: I64, buffer: I64) { jet_rt_string_builder_finish_into(out, byte_buffer_text(buffer)) }
 
-#Export(c) jet_byte_buffer_string_into: fn(out: I64, buffer: I64) { text_mod.jet_rt_string_builder_finish_into(out, byte_buffer_text(buffer)) }
+#Export(c) jet_byte_buffer_string_into: fn(out: I64, buffer: I64) { jet_rt_string_builder_finish_into(out, byte_buffer_text(buffer)) }
 
 #Export(c) jet_byte_buffer_trim: fn(buffer: I64) -> I64 { byte_buffer_mapped(buffer, I64{0}) }
 
@@ -441,18 +429,18 @@ byte_buffer_assign: fn(target: I64, source: I64) {
 
 #Export(c) jet_byte_buffer_replace: fn(buffer: I64, from: I64, to: I64) -> I64 {
     text: byte_buffer_text(buffer)
-    matches: shared3.text_replace_count(text, from)
+    matches: text_replace_count(text, from)
     if (matches == I64{0}) { return byte_buffer_from_text(text) }
-    replaced: shared3.text_replace_build(text, from, to, matches)
-    text_mod.jet_rt_string_drop(text)
+    replaced: text_replace_build(text, from, to, matches)
+    jet_rt_string_drop(text)
     byte_buffer_from_text(replaced)
 }
 
 // The lines as a column of String values (jet_string_lines).
 #Export(c) jet_byte_buffer_lines: fn(buffer: I64, output: I64) -> I64 {
     text: byte_buffer_text(buffer)
-    count: text_routes.jet_string_lines(text, output)
-    text_mod.jet_rt_string_drop(text)
+    count: jet_string_lines(text, output)
+    jet_rt_string_drop(text)
     count
 }
 
@@ -460,53 +448,53 @@ byte_buffer_assign: fn(target: I64, source: I64) {
 // are a column of String values.
 #Export(c) jet_byte_buffer_split: fn(buffer: I64, separator: I64, output: I64) -> I64 {
     text: byte_buffer_text(buffer)
-    data_value: shared3.rt_text_data(text)
-    length: shared3.rt_text_len(text)
-    width: shared3.rt_text_len(separator)
+    data_value: rt_text_data(text)
+    length: rt_text_len(text)
+    width: rt_text_len(separator)
     ^count: I64{0}
     if (width == I64{0}) {
-        count = text_mod.jet_char_len(text) + I64{2}
+        count = jet_char_len(text) + I64{2}
         words: byte_buffer_text_words(count, output)
         if (words == I64{0}) {
-            text_mod.jet_rt_string_drop(text)
+            jet_rt_string_drop(text)
             return I64{0}
         }
-        shared3.rt_text_slice_into(words, text, I64{0}, I64{0})
+        rt_text_slice_into(words, text, I64{0}, I64{0})
         ^index: I64{1}
         ^at: I64{0}
         loop at < length {
-            step: shared3.rt_text_width(wrapping(data_value + at))
-            shared3.rt_text_slice_into(wrapping(words + index * shared3.RT_TEXT_VALUE_BYTES), text, at, at + step)
+            step: rt_text_width(wrapping(data_value + at))
+            rt_text_slice_into(wrapping(words + index * RT_TEXT_VALUE_BYTES), text, at, at + step)
             index += I64{1}
             at += step
         }
-        shared3.rt_text_slice_into(wrapping(words + index * shared3.RT_TEXT_VALUE_BYTES), text, length, length)
-        text_mod.jet_rt_string_drop(text)
+        rt_text_slice_into(wrapping(words + index * RT_TEXT_VALUE_BYTES), text, length, length)
+        jet_rt_string_drop(text)
         return count
     }
     count = I64{1}
     ^at: I64{0}
     loop at <= length {
-        found: shared3.rt_text_find(text, separator, at, false)
+        found: rt_text_find(text, separator, at, false)
         if (found < I64{0}) { break }
         count += I64{1}
         at = found + width
     }
     words: byte_buffer_text_words(count, output)
     if (words == I64{0}) {
-        text_mod.jet_rt_string_drop(text)
+        jet_rt_string_drop(text)
         return I64{0}
     }
     ^index: I64{0}
     at = I64{0}
     loop index + (I64{1}) < count {
-        found: shared3.rt_text_find(text, separator, at, false)
-        shared3.rt_text_slice_into(wrapping(words + index * shared3.RT_TEXT_VALUE_BYTES), text, at, found)
+        found: rt_text_find(text, separator, at, false)
+        rt_text_slice_into(wrapping(words + index * RT_TEXT_VALUE_BYTES), text, at, found)
         index += I64{1}
         at = found + width
     }
-    shared3.rt_text_slice_into(wrapping(words + index * shared3.RT_TEXT_VALUE_BYTES), text, at, length)
-    text_mod.jet_rt_string_drop(text)
+    rt_text_slice_into(wrapping(words + index * RT_TEXT_VALUE_BYTES), text, at, length)
+    jet_rt_string_drop(text)
     count
 }
 
@@ -514,17 +502,17 @@ byte_buffer_assign: fn(target: I64, source: I64) {
 // reading between them.
 #Export(c) jet_byte_buffer_join: fn(buffer: I64, parts: I64, count: I64) -> I64 {
     separator: byte_buffer_text(buffer)
-    result: text_mod.jet_rt_string_builder_new()
+    result: jet_rt_string_builder_new()
     ^at: I64{0}
     loop at < count {
         if (at != I64{0}) {
-            shared3.rt_text_append(result, shared3.rt_text_data(separator), shared3.rt_text_len(separator))
+            rt_text_append(result, rt_text_data(separator), rt_text_len(separator))
         }
-        part: wrapping(parts + at * shared3.RT_TEXT_VALUE_BYTES)
-        shared3.rt_text_append(result, shared3.rt_text_data(part), shared3.rt_text_len(part))
+        part: wrapping(parts + at * RT_TEXT_VALUE_BYTES)
+        rt_text_append(result, rt_text_data(part), rt_text_len(part))
         at += I64{1}
     }
-    text_mod.jet_rt_string_drop(separator)
+    jet_rt_string_drop(separator)
     byte_buffer_from_text(result)
 }
 
@@ -533,7 +521,7 @@ byte_buffer_assign: fn(target: I64, source: I64) {
 #Export(c) jet_byte_buffer_partition: fn(buffer: I64, separator: I64, data_out: I64, len_out: I64, failure: I64) -> I64 {
     width: byte_buffer_len(separator)
     if (width == I64{0}) {
-        text_mod.jet_rt_string_clone_into(failure, shared3.rt_static_text("byte partition separator must not be empty"))
+        jet_rt_string_clone_into(failure, rt_static_text("byte partition separator must not be empty"))
         return I64{0}
     }
     data_value: byte_buffer_data(buffer)
@@ -545,24 +533,24 @@ byte_buffer_assign: fn(target: I64, source: I64) {
         ^matched: true
         ^offset: I64{0}
         loop matched && offset < width {
-            if (shared3.host_u8_get(data_value, at + offset) != shared3.host_u8_get(needle, offset)) { matched = false }
+            if (host_u8_get(data_value, at + offset) != host_u8_get(needle, offset)) { matched = false }
             offset += I64{1}
         }
         if matched { found = at }
         at += I64{1}
     }
-    parts: alloc.jet_rt_alloc(I64{24}, I64{8})
+    parts: jet_rt_alloc(I64{24}, I64{8})
     if (found < I64{0}) {
-        shared3.store3(parts, byte_handles.jet_rt_handle_clone_jet_byte_buffer(buffer))
-        shared3.store3(wrapping(parts + I64{8}), jet_byte_buffer_new())
-        shared3.store3(wrapping(parts + I64{16}), jet_byte_buffer_new())
+        dyn_store(parts, jet_rt_handle_clone_jet_byte_buffer(buffer))
+        dyn_store(wrapping(parts + I64{8}), jet_byte_buffer_new())
+        dyn_store(wrapping(parts + I64{16}), jet_byte_buffer_new())
     } else {
-        shared3.store3(parts, byte_buffer_of(data_value, found, I64{0}))
-        shared3.store3(wrapping(parts + I64{8}), byte_handles.jet_rt_handle_clone_jet_byte_buffer(separator))
-        shared3.store3(wrapping(parts + I64{16}), byte_buffer_of(wrapping(data_value + (found + width) * shared3.RT_HOST_U8_STRIDE), length - found - width, I64{0}))
+        dyn_store(parts, byte_buffer_of(data_value, found, I64{0}))
+        dyn_store(wrapping(parts + I64{8}), jet_rt_handle_clone_jet_byte_buffer(separator))
+        dyn_store(wrapping(parts + I64{16}), byte_buffer_of(wrapping(data_value + (found + width) * RT_HOST_U8_STRIDE), length - found - width, I64{0}))
     }
-    shared3.store3(data_out, parts)
-    shared3.store3(len_out, I64{3})
+    dyn_store(data_out, parts)
+    dyn_store(len_out, I64{3})
     I64{1}
 }
 
@@ -571,7 +559,7 @@ byte_buffer_assign: fn(target: I64, source: I64) {
 }
 
 #Export(c) jet_byte_buffer_compare: fn(buffer: I64, other: I64) -> I64 {
-    int.jet_int_owned_from_i64(byte_buffer_order(buffer, other))
+    jet_int_owned_from_i64(byte_buffer_order(buffer, other))
 }
 
 #Export(c) jet_byte_buffer_copy_to: fn(buffer: I64, other: I64) {
@@ -585,30 +573,30 @@ byte_buffer_assign: fn(target: I64, source: I64) {
 // i64 parsing over the trimmed lossy reading, with its fixed error texts.
 #Export(c) jet_byte_buffer_parse: fn(buffer: I64, ok: I64, failure: I64) -> I64 {
     text: byte_buffer_text(buffer)
-    start: shared3.rt_text_trim_start(text)
-    length: shared3.rt_text_trim_end(text, start) - start
-    data_value: wrapping(shared3.rt_text_data(text) + start)
+    start: rt_text_trim_start(text)
+    length: rt_text_trim_end(text, start) - start
+    data_value: wrapping(rt_text_data(text) + start)
     if (length == I64{0}) {
-        text_mod.jet_rt_string_drop(text)
-        text_mod.jet_rt_string_clone_into(failure, shared3.rt_static_text("cannot parse integer from empty string"))
+        jet_rt_string_drop(text)
+        jet_rt_string_clone_into(failure, rt_static_text("cannot parse integer from empty string"))
         return I64{0}
     }
-    first: shared3.rt_text_byte(data_value)
+    first: rt_text_byte(data_value)
     negative: first == I64{45}
     ^at: if (first == I64{43} || negative) { I64{1} } else { I64{0} }
     if (at == length) {
-        text_mod.jet_rt_string_drop(text)
-        text_mod.jet_rt_string_clone_into(failure, shared3.rt_static_text("invalid digit found in string"))
+        jet_rt_string_drop(text)
+        jet_rt_string_clone_into(failure, rt_static_text("invalid digit found in string"))
         return I64{0}
     }
     // Accumulate toward the negative side so I64.MIN parses.
     ^value: I64{0}
     ^overflow: false
     loop at < length {
-        digit: shared3.rt_text_byte(wrapping(data_value + at)) - I64{48}
+        digit: rt_text_byte(wrapping(data_value + at)) - I64{48}
         if (digit < I64{0} || digit > I64{9}) {
-            text_mod.jet_rt_string_drop(text)
-            text_mod.jet_rt_string_clone_into(failure, shared3.rt_static_text("invalid digit found in string"))
+            jet_rt_string_drop(text)
+            jet_rt_string_clone_into(failure, rt_static_text("invalid digit found in string"))
             return I64{0}
         }
         if !overflow {
@@ -618,13 +606,13 @@ byte_buffer_assign: fn(target: I64, source: I64) {
         }
         at += I64{1}
     }
-    text_mod.jet_rt_string_drop(text)
+    jet_rt_string_drop(text)
     if (!negative && !overflow && value == I64{-9223372036854775807} - I64{1}) { overflow = true }
     if overflow {
-        text_mod.jet_rt_string_clone_into(failure, if negative { shared3.rt_static_text("number too small to fit in target type") } else { shared3.rt_static_text("number too large to fit in target type") })
+        jet_rt_string_clone_into(failure, if negative { rt_static_text("number too small to fit in target type") } else { rt_static_text("number too large to fit in target type") })
         return I64{0}
     }
-    shared3.store3(ok, int.jet_int_owned_from_i64(if negative { value } else { I64{0} - value }))
+    dyn_store(ok, jet_int_owned_from_i64(if negative { value } else { I64{0} - value }))
     I64{1}
 }
 
@@ -705,11 +693,9 @@ byte_buffer_assign: fn(target: I64, source: I64) {
 }
 
 #Export(c) jet_byte_buffer_write_f64_le: fn(buffer: I64, value: Float) {
-    byte_buffer_put_word(buffer, float_bits.rt_f64_bits(value), I64{8}, true)
+    byte_buffer_put_word(buffer, rt_f64_bits(value), I64{8}, true)
 }
 
 #Export(c) jet_byte_buffer_write_f64_be: fn(buffer: I64, value: Float) {
-    byte_buffer_put_word(buffer, float_bits.rt_f64_bits(value), I64{8}, false)
+    byte_buffer_put_word(buffer, rt_f64_bits(value), I64{8}, false)
 }
-
-shared3: module {}

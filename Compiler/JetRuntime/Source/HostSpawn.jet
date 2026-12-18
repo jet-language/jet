@@ -1,12 +1,3 @@
-use {
-    alloc
-    host_files
-    scheduler
-    sentry
-    text_mod: text
-    trap
-}
-
 // Private mechanical ProcessSpec264, align8; NOT a public ProcessSpec alias.
 // cmd0; has_cwd8/cwd16; env_clear24; env_names32/env_values40/env_remove48;
 // has_stdin56/stdin64; stdout72/stderr80; has_timeout88/timeout96;
@@ -55,55 +46,85 @@ use {
 // resources; Linux and macOS receive osFacts=0.
 // The text columns are process text lists (ProcessSpec.jet), or 0.
 spawn_text_list_clone: fn(list: I64) -> I64 {
-    if (list == I64{0}) { I64{0} } else { shared3.process_text_list_clone(list, false) }
+    if (list == I64{0}) { I64{0} } else { process_text_list_clone(list, false) }
+}
+
+spawn_list_free: fn(list: I64, stride: I64) {
+    data_value: fd_word(list, I64{16})
+    if (data_value != I64{0}) { jet_rt_free(data_value, wrapping(fd_word(list, I64{8}) * stride), I64{8}) }
+    jet_rt_free(list, I64{24}, I64{8})
 }
 
 spawn_text_list_drop: fn(list: I64) {
-    if (list != I64{0}) { shared3.process_text_list_drop(list, false) }
+    if (list != I64{0}) { process_text_list_drop(list, false) }
+}
+
+spawn_dirs_clone: fn(list: I64) -> I64 {
+    if (list == I64{0}) { return I64{0} }
+    length: fd_word(list, I64{0})
+    out: jet_rt_alloc(I64{24}, I64{8})
+    data_value: if (length == I64{0}) { I64{0} } else { jet_rt_alloc(wrapping(length * I64{24}), I64{8}) }
+    fd_put(out, I64{0}, length)
+    fd_put(out, I64{8}, length)
+    fd_put(out, I64{16}, data_value)
+    ^at: I64{0}
+    loop at < length {
+        source: wrapping(fd_word(list, I64{16}) + at * I64{24})
+        target: wrapping(data_value + at * I64{24})
+        fd_put(target, I64{0}, jet_fd_retain_raw(fd_word(source, I64{0})))
+        fd_put(target, I64{8}, fd_word(source, I64{8}))
+        fd_put(target, I64{16}, fd_word(source, I64{16}))
+        at = wrapping(at + I64{1})
+    }
+    out
 }
 
 // An owned 24-byte box holding a String value cloned from the text at `text`
 // (a value or handle), or 0 for 0: the raw row's cwd16 and policy200.
 spawn_text_box_clone: fn(text: I64) -> I64 {
     if (text == I64{0}) { return I64{0} }
-    box: alloc.jet_rt_alloc(I64{24}, I64{8})
-    text_mod.jet_rt_string_clone_into(box, text)
+    box: jet_rt_alloc(I64{24}, I64{8})
+    jet_rt_string_clone_into(box, text)
     box
 }
 
 spawn_text_box_drop: fn(box: I64) {
     if (box == I64{0}) { return }
-    text_mod.jet_rt_string_drop(box)
-    alloc.jet_rt_free(box, I64{24}, I64{8})
+    jet_rt_string_drop(box)
+    jet_rt_free(box, I64{24}, I64{8})
 }
 
+// Consumes only the owned child pointers in the source-built mechanical row;
+// the caller retains its SPAWN_SPEC_BYTES packing storage. This is not jet.runtime.process.spec_fields.
+SPAWN_SPEC_BYTES: I64{264}
+
 #Export(c) jet_process_spec_take_raw: fn(words: I64) -> I64 {
-    spec: alloc.jet_rt_alloc(shared3.SPAWN_SPEC_BYTES, I64{8})
-    shared3.rt_text_bytes_copy(spec, words, shared3.SPAWN_SPEC_BYTES)
+    spec: jet_rt_alloc(SPAWN_SPEC_BYTES, I64{8})
+    rt_text_bytes_copy(spec, words, SPAWN_SPEC_BYTES)
     spec
 }
 
 #Export(c) jet_process_spec_clone_raw: fn(spec: I64) -> I64 {
-    out: alloc.jet_rt_alloc(shared3.SPAWN_SPEC_BYTES, I64{8})
-    shared3.rt_text_bytes_copy(out, spec, shared3.SPAWN_SPEC_BYTES)
-    shared3.fd_put(out, I64{0}, spawn_text_list_clone(shared3.fd_word(spec, I64{0})))
-    shared3.fd_put(out, I64{16}, spawn_text_box_clone(shared3.fd_word(spec, I64{16})))
-    shared3.fd_put(out, I64{32}, spawn_text_list_clone(shared3.fd_word(spec, I64{32})))
-    shared3.fd_put(out, I64{40}, spawn_text_list_clone(shared3.fd_word(spec, I64{40})))
-    shared3.fd_put(out, I64{48}, spawn_text_list_clone(shared3.fd_word(spec, I64{48})))
-    terminal: shared3.fd_word(spec, I64{184})
+    out: jet_rt_alloc(SPAWN_SPEC_BYTES, I64{8})
+    rt_text_bytes_copy(out, spec, SPAWN_SPEC_BYTES)
+    fd_put(out, I64{0}, spawn_text_list_clone(fd_word(spec, I64{0})))
+    fd_put(out, I64{16}, spawn_text_box_clone(fd_word(spec, I64{16})))
+    fd_put(out, I64{32}, spawn_text_list_clone(fd_word(spec, I64{32})))
+    fd_put(out, I64{40}, spawn_text_list_clone(fd_word(spec, I64{40})))
+    fd_put(out, I64{48}, spawn_text_list_clone(fd_word(spec, I64{48})))
+    terminal: fd_word(spec, I64{184})
     if (terminal != I64{0}) {
-        copied: alloc.jet_rt_alloc(I64{24}, I64{8})
-        shared3.rt_text_bytes_copy(copied, terminal, I64{24})
-        shared3.fd_put(out, I64{184}, copied)
+        copied: jet_rt_alloc(I64{24}, I64{8})
+        rt_text_bytes_copy(copied, terminal, I64{24})
+        fd_put(out, I64{184}, copied)
     }
-    shared3.fd_put(out, I64{200}, spawn_text_box_clone(shared3.fd_word(spec, I64{200})))
-    shared3.fd_put(out, I64{208}, shared3.spawn_dirs_clone(shared3.fd_word(spec, I64{208})))
-    affinity: shared3.fd_word(spec, I64{224})
+    fd_put(out, I64{200}, spawn_text_box_clone(fd_word(spec, I64{200})))
+    fd_put(out, I64{208}, spawn_dirs_clone(fd_word(spec, I64{208})))
+    affinity: fd_word(spec, I64{224})
     if (affinity != I64{0}) {
-        copied: alloc.jet_rt_alloc(shared3.PROCESS_CPU_SET_BYTES, I64{8})
-        shared3.rt_text_bytes_copy(copied, affinity, shared3.PROCESS_CPU_SET_BYTES)
-        shared3.fd_put(out, I64{224}, copied)
+        copied: jet_rt_alloc(PROCESS_CPU_SET_BYTES, I64{8})
+        rt_text_bytes_copy(copied, affinity, PROCESS_CPU_SET_BYTES)
+        fd_put(out, I64{224}, copied)
     }
     out
 }
@@ -112,86 +133,90 @@ spawn_text_box_drop: fn(box: I64) {
     if (spec == I64{0}) {
         return
     }
-    spawn_text_list_drop(shared3.fd_word(spec, I64{0}))
-    spawn_text_box_drop(shared3.fd_word(spec, I64{16}))
-    spawn_text_list_drop(shared3.fd_word(spec, I64{32}))
-    spawn_text_list_drop(shared3.fd_word(spec, I64{40}))
-    spawn_text_list_drop(shared3.fd_word(spec, I64{48}))
-    terminal: shared3.fd_word(spec, I64{184})
-    if (terminal != I64{0}) { alloc.jet_rt_free(terminal, I64{24}, I64{8}) }
-    spawn_text_box_drop(shared3.fd_word(spec, I64{200}))
-    dirs: shared3.fd_word(spec, I64{208})
+    spawn_text_list_drop(fd_word(spec, I64{0}))
+    spawn_text_box_drop(fd_word(spec, I64{16}))
+    spawn_text_list_drop(fd_word(spec, I64{32}))
+    spawn_text_list_drop(fd_word(spec, I64{40}))
+    spawn_text_list_drop(fd_word(spec, I64{48}))
+    terminal: fd_word(spec, I64{184})
+    if (terminal != I64{0}) { jet_rt_free(terminal, I64{24}, I64{8}) }
+    spawn_text_box_drop(fd_word(spec, I64{200}))
+    dirs: fd_word(spec, I64{208})
     if (dirs != I64{0}) {
         ^at: I64{0}
-        loop at < shared3.fd_word(dirs, I64{0}) {
-            host_files.jet_fd_drop_raw(shared3.fd_word(shared3.fd_word(dirs, I64{16}), wrapping(at * I64{24})))
+        loop at < fd_word(dirs, I64{0}) {
+            jet_fd_drop_raw(fd_word(fd_word(dirs, I64{16}), wrapping(at * I64{24})))
             at = wrapping(at + I64{1})
         }
-        shared3.spawn_list_free(dirs, I64{24})
+        spawn_list_free(dirs, I64{24})
     }
-    affinity: shared3.fd_word(spec, I64{224})
-    if (affinity != I64{0}) { alloc.jet_rt_free(affinity, shared3.PROCESS_CPU_SET_BYTES, I64{8}) }
-    alloc.jet_rt_free(spec, shared3.SPAWN_SPEC_BYTES, I64{8})
+    affinity: fd_word(spec, I64{224})
+    if (affinity != I64{0}) { jet_rt_free(affinity, PROCESS_CPU_SET_BYTES, I64{8}) }
+    jet_rt_free(spec, SPAWN_SPEC_BYTES, I64{8})
 }
 
 // Prepare a CLOEXEC pipe; each half is immediately moved above every child
 // target before any fork or dup2. scratch borrows one eight-byte pipe2 output.
 spawn_pipe: fn(scratch: I64, minimum: I64, read_out: I64, write_out: I64) -> I64 {
-    shared3.fd_put(scratch, I64{0}, I64{0})
-    result: shared3.host_sys_pipe2(scratch, I64{524288})
+    fd_put(scratch, I64{0}, I64{0})
+    result: host_sys_pipe2(scratch, I64{524288})
     if (result < I64{0}) { return result }
-    packed: shared3.fd_word(scratch, I64{0})
+    packed: fd_word(scratch, I64{0})
     a: packed & I64{4294967295}
     b: (packed >> I64{32}) & I64{4294967295}
-    x: shared3.host_sys_fcntl(a, I64{1030}, minimum)
-    y: if (x < I64{0}) { x } else { shared3.host_sys_fcntl(b, I64{1030}, minimum) }
-    ^_: shared3.host_sys_close(a)
-    ^_: shared3.host_sys_close(b)
+    x: host_sys_fcntl(a, I64{1030}, minimum)
+    y: if (x < I64{0}) { x } else { host_sys_fcntl(b, I64{1030}, minimum) }
+    ^_: host_sys_close(a)
+    ^_: host_sys_close(b)
     if (y < I64{0}) {
-        if (x >= I64{0}) { ^_: shared3.host_sys_close(x) }
+        if (x >= I64{0}) { ^_: host_sys_close(x) }
         return y
     }
-    shared3.fd_put(read_out, I64{0}, x)
-    shared3.fd_put(write_out, I64{0}, y)
+    fd_put(read_out, I64{0}, x)
+    fd_put(write_out, I64{0}, y)
     I64{0}
 }
 
 spawn_dup_above: fn(state: I64, minimum: I64) -> I64 {
-    shared3.fd_lock(state)
-    result: if (shared3.fd_word(state, I64{16}) != I64{0}) { I64{-9} } else { shared3.host_sys_fcntl(shared3.fd_word(state, I64{8}), I64{1030}, minimum) }
-    shared3.fd_unlock(state)
+    fd_lock(state)
+    result: if (fd_word(state, I64{16}) != I64{0}) { I64{-9} } else { host_sys_fcntl(fd_word(state, I64{8}), I64{1030}, minimum) }
+    fd_unlock(state)
     result
+}
+
+spawn_close: fn(number: I64) {
+    if (number >= I64{0}) { ^_: host_sys_close(number) }
 }
 
 SPAWN_CHILD_BYTES: I64{104}
 
 spawn_child_new: fn() -> I64 {
-    child: alloc.jet_rt_alloc(SPAWN_CHILD_BYTES, I64{8})
-    shared3.fd_put(child, I64{0}, I64{0})
-    shared3.fd_put(child, I64{8}, I64{0})
-    shared3.fd_put(child, I64{16}, I64{0})
-    shared3.fd_put(child, I64{24}, I64{0})
-    shared3.fd_put(child, I64{32}, I64{-1})
-    shared3.fd_put(child, I64{40}, I64{-1})
-    shared3.fd_put(child, I64{48}, I64{-1})
-    shared3.fd_put(child, I64{56}, I64{-1})
-    shared3.fd_put(child, I64{64}, I64{1})
-    shared3.fd_put(child, I64{72}, I64{-1})
-    shared3.fd_put(child, I64{80}, I64{-1})
-    shared3.fd_put(child, I64{88}, I64{-1})
-    shared3.fd_put(child, I64{96}, I64{0})
+    child: jet_rt_alloc(SPAWN_CHILD_BYTES, I64{8})
+    fd_put(child, I64{0}, I64{0})
+    fd_put(child, I64{8}, I64{0})
+    fd_put(child, I64{16}, I64{0})
+    fd_put(child, I64{24}, I64{0})
+    fd_put(child, I64{32}, I64{-1})
+    fd_put(child, I64{40}, I64{-1})
+    fd_put(child, I64{48}, I64{-1})
+    fd_put(child, I64{56}, I64{-1})
+    fd_put(child, I64{64}, I64{1})
+    fd_put(child, I64{72}, I64{-1})
+    fd_put(child, I64{80}, I64{-1})
+    fd_put(child, I64{88}, I64{-1})
+    fd_put(child, I64{96}, I64{0})
     child
 }
 
 // One struct timeval (seconds, microseconds) of a struct rusage, in ns.
 spawn_timeval_ns: fn(at: I64) -> I64 {
-    shared3.fd_word(at, I64{0}) * I64{1000000000} + shared3.fd_word(at, I64{8}) * I64{1000}
+    fd_word(at, I64{0}) * I64{1000000000} + fd_word(at, I64{8}) * I64{1000}
 }
 
 spawn_plan_close: fn(plan: I64, count: I64) {
     ^at: I64{0}
     loop at < count {
-        shared3.spawn_close(shared3.fd_word(plan, wrapping(at * I64{16})))
+        spawn_close(fd_word(plan, wrapping(at * I64{16})))
         at = wrapping(at + I64{1})
     }
 }
@@ -200,53 +225,53 @@ spawn_plan_close: fn(plan: I64, count: I64) {
 // configure_fd(cfmakeraw). Linux TIOCGPTPEER avoids libc's process-global
 // ptsname buffer without changing the opened slave.
 spawn_pty: fn(terminal: I64, scratch: I64, minimum: I64, child: I64) -> I64 {
-    shared3.fd_put(scratch, I64{64}, I64{9})
-    shared3.fd_put(scratch, I64{96}, I64{7887052196584711215})
-    shared3.fd_put(scratch, I64{104}, I64{120})
-    master: shared3.host_sys_open(wrapping(scratch + I64{96}), I64{524546}, I64{0})
+    fd_put(scratch, I64{64}, I64{9})
+    fd_put(scratch, I64{96}, I64{7887052196584711215})
+    fd_put(scratch, I64{104}, I64{120})
+    master: host_sys_open(wrapping(scratch + I64{96}), I64{524546}, I64{0})
     if (master < I64{0}) { return master }
-    shared3.fd_put(scratch, I64{0}, I64{0})
-    shared3.fd_put(scratch, I64{64}, I64{10})
-    ^result: shared3.host_sys_ioctl(master, I64{1074025521}, scratch)
+    fd_put(scratch, I64{0}, I64{0})
+    fd_put(scratch, I64{64}, I64{10})
+    ^result: host_sys_ioctl(master, I64{1074025521}, scratch)
     ^slave: I64{-1}
     if (result == I64{0}) {
-        shared3.fd_put(scratch, I64{64}, I64{11})
-        slave = shared3.host_sys_ioctl(master, I64{21569}, I64{524546})
+        fd_put(scratch, I64{64}, I64{11})
+        slave = host_sys_ioctl(master, I64{21569}, I64{524546})
         if (slave < I64{0}) { result = slave }
     }
     if (result == I64{0}) {
-        shared3.fd_put(scratch, I64{64}, I64{12})
-        shared3.fd_put(scratch, I64{0}, (shared3.fd_word(terminal, I64{8}) & I64{65535}) | ((shared3.fd_word(terminal, I64{0}) & I64{65535}) << I64{16}))
-        result = shared3.host_sys_ioctl(slave, I64{21524}, scratch)
+        fd_put(scratch, I64{64}, I64{12})
+        fd_put(scratch, I64{0}, (fd_word(terminal, I64{8}) & I64{65535}) | ((fd_word(terminal, I64{0}) & I64{65535}) << I64{16}))
+        result = host_sys_ioctl(slave, I64{21524}, scratch)
     }
     if (result == I64{0}) {
-        shared3.fd_put(scratch, I64{64}, I64{13})
-        result = shared3.host_sys_ioctl(slave, I64{21505}, scratch)
+        fd_put(scratch, I64{64}, I64{13})
+        result = host_sys_ioctl(slave, I64{21505}, scratch)
         if (result == I64{0}) {
-            if (shared3.fd_word(terminal, I64{16}) == shared3.HOST_TERMINAL_MODE_RAW) {
-                input_output: shared3.fd_word(scratch, I64{0})
-                control_local: shared3.fd_word(scratch, I64{8})
-                shared3.fd_put(scratch, I64{0}, (input_output & I64{4294965780}) | (((input_output >> I64{32}) & I64{4294967294}) << I64{32}))
-                shared3.fd_put(scratch, I64{8}, ((control_local & I64{4294966991}) | I64{48}) | (((control_local >> I64{32}) & I64{4294934452}) << I64{32}))
+            if (fd_word(terminal, I64{16}) == HOST_TERMINAL_MODE_RAW) {
+                input_output: fd_word(scratch, I64{0})
+                control_local: fd_word(scratch, I64{8})
+                fd_put(scratch, I64{0}, (input_output & I64{4294965780}) | (((input_output >> I64{32}) & I64{4294967294}) << I64{32}))
+                fd_put(scratch, I64{8}, ((control_local & I64{4294966991}) | I64{48}) | (((control_local >> I64{32}) & I64{4294934452}) << I64{32}))
                 // Linux TCGETS initialized the 36-byte termios buffer; cfmakeraw
                 // sets VMIN=1, VTIME=0 in its control-character array.
-                shared3.rt_text_put(wrapping(scratch + I64{23}), I64{1})
-                shared3.rt_text_put(wrapping(scratch + I64{22}), I64{0})
+                rt_text_put(wrapping(scratch + I64{23}), I64{1})
+                rt_text_put(wrapping(scratch + I64{22}), I64{0})
             }
-            shared3.fd_put(scratch, I64{64}, I64{14})
-            result = shared3.host_sys_ioctl(slave, I64{21506}, scratch)
+            fd_put(scratch, I64{64}, I64{14})
+            result = host_sys_ioctl(slave, I64{21506}, scratch)
         }
     }
-    if (result == I64{0}) { shared3.fd_put(scratch, I64{64}, I64{1}) }
-    copied_master: if (result < I64{0}) { result } else { shared3.host_sys_fcntl(master, I64{1030}, minimum) }
-    copied_slave: if (copied_master < I64{0}) { copied_master } else { shared3.host_sys_fcntl(slave, I64{1030}, minimum) }
-    shared3.spawn_close(master)
-    shared3.spawn_close(slave)
+    if (result == I64{0}) { fd_put(scratch, I64{64}, I64{1}) }
+    copied_master: if (result < I64{0}) { result } else { host_sys_fcntl(master, I64{1030}, minimum) }
+    copied_slave: if (copied_master < I64{0}) { copied_master } else { host_sys_fcntl(slave, I64{1030}, minimum) }
+    spawn_close(master)
+    spawn_close(slave)
     if (copied_slave < I64{0}) {
-        if (copied_master >= I64{0}) { shared3.spawn_close(copied_master) }
+        if (copied_master >= I64{0}) { spawn_close(copied_master) }
         return copied_slave
     }
-    shared3.fd_put(child, I64{56}, copied_master)
+    fd_put(child, I64{56}, copied_master)
     copied_slave
 }
 
@@ -254,6 +279,15 @@ spawn_cpu_seconds: fn(milliseconds: I64) -> I64 {
     // max(0).saturating_add(999)/1000, after source normalization.
     rounded: if (milliseconds > I64{9223372036854774808}) { I64{9223372036854775807} } else { wrapping(milliseconds + I64{999}) }
     rounded /% I64{1000}
+}
+
+// PID namespace init can ignore SIGXCPU until the hard kill. Classify
+// SIGKILL only with wait4 evidence of exhaustion; preserve the raw status.
+spawn_cpu_exhausted: fn(status: I64, milliseconds: I64, user_ns: I64, system_ns: I64) -> Bool {
+    signal: status & I64{127}
+    if (signal == I64{24}) { return true }
+    if (signal != I64{9} || milliseconds <= I64{0}) { return false }
+    wrapping(user_ns + system_ns) /% I64{1000000000} >= spawn_cpu_seconds(milliseconds)
 }
 
 // glibc posix/execvpe.c on the pinned Linux floor: 0 stops, 1 continues,
@@ -266,14 +300,25 @@ spawn_exec_errno_class: fn(result: I64) -> I64 {
     I64{0}
 }
 
+// Isolation block (process.isolate; launch builds and frees it, the vfork
+// child borrows it): unshare flags0; uid_map length8/text16..48; gid_map
+// length48/text56..88; bind count88/pairs96 (count source/target NUL path
+// pairs); loopback104 (1: bring up "lo"); ifreq112..152 (name "lo",
+// flags16); NUL paths uid_map152, gid_map160, setgroups168, root176; the
+// child's stage184 when it stops; sandbox flags192, parent pidfd200 and
+// private child workspace from 208. No allocator or locks after clone.
+SPAWN_ISOLATION_BYTES: I64{8192}
+
+SPAWN_STAGE_BIND: I64{32}
+
 // One write of `length` bytes at `data_value` to the file at NUL `path`;
 // 0 or a negative errno. Child-safe: raw syscalls only.
 spawn_isolation_write: fn(path: I64, data_value: I64, length: I64) -> I64 {
     // O_WRONLY | O_CLOEXEC
-    fd: shared3.host_sys_open(path, I64{524289}, I64{0})
+    fd: host_sys_open(path, I64{524289}, I64{0})
     if (fd < I64{0}) { return fd }
-    written: shared3.host_sys_write(fd, data_value, length)
-    shared3.spawn_close(fd)
+    written: host_sys_write(fd, data_value, length)
+    spawn_close(fd)
     if (written < I64{0}) { return written }
     if (written != length) { return I64{-5} }
     I64{0}
@@ -284,32 +329,32 @@ spawn_isolation_write: fn(path: I64, data_value: I64, length: I64) -> I64 {
 // loopback up. 0, or a negative errno with the failed stage at block184.
 // Child-safe: raw word loads/stores and syscalls on this spawn's block only.
 spawn_isolate: fn(block: I64) -> I64 {
-    shared3.fd_put(block, I64{184}, I64{15})
-    ^result: if shared3.sandbox_enabled(block) { I64{0} } else { shared3.host_sys_unshare(shared3.fd_word(block, I64{0})) }
+    fd_put(block, I64{184}, I64{15})
+    ^result: if sandbox_enabled(block) { I64{0} } else { host_sys_unshare(fd_word(block, I64{0})) }
     if (result < I64{0}) { return result }
-    shared3.fd_put(block, I64{184}, I64{16})
+    fd_put(block, I64{184}, I64{16})
     // setgroups "deny" comes before an unprivileged gid_map; a kernel without
     // the file has no such rule.
-    result = spawn_isolation_write(shared3.fd_word(block, I64{168}), shared3.rt_text_data(shared3.rt_static_text("deny")), I64{4})
+    result = spawn_isolation_write(fd_word(block, I64{168}), rt_text_data(rt_static_text("deny")), I64{4})
     if (result == I64{-2}) { result = I64{0} }
-    if (result >= I64{0}) { result = spawn_isolation_write(shared3.fd_word(block, I64{152}), wrapping(block + I64{16}), shared3.fd_word(block, I64{8})) }
-    if (result >= I64{0}) { result = spawn_isolation_write(shared3.fd_word(block, I64{160}), wrapping(block + I64{56}), shared3.fd_word(block, I64{48})) }
+    if (result >= I64{0}) { result = spawn_isolation_write(fd_word(block, I64{152}), wrapping(block + I64{16}), fd_word(block, I64{8})) }
+    if (result >= I64{0}) { result = spawn_isolation_write(fd_word(block, I64{160}), wrapping(block + I64{56}), fd_word(block, I64{48})) }
     if (result < I64{0}) { return result }
-    shared3.fd_put(block, I64{184}, I64{17})
+    fd_put(block, I64{184}, I64{17})
     // MS_REC | MS_PRIVATE: no mount made below propagates back to the host.
-    result = shared3.host_sys_mount(I64{0}, shared3.fd_word(block, I64{176}), I64{0}, I64{278528}, I64{0})
+    result = host_sys_mount(I64{0}, fd_word(block, I64{176}), I64{0}, I64{278528}, I64{0})
     if (result < I64{0}) { return result }
-    if shared3.sandbox_enabled(block) {
+    if sandbox_enabled(block) {
         result = spawn_loopback(block)
         if (result < I64{0}) { return result }
-        return shared3.sandbox_enter(block)
+        return sandbox_enter(block)
     }
-    pairs: shared3.fd_word(block, I64{96})
+    pairs: fd_word(block, I64{96})
     ^at: I64{0}
-    loop at < shared3.fd_word(block, I64{88}) {
-        shared3.fd_put(block, I64{184}, wrapping(shared3.SPAWN_STAGE_BIND + at))
+    loop at < fd_word(block, I64{88}) {
+        fd_put(block, I64{184}, wrapping(SPAWN_STAGE_BIND + at))
         // MS_BIND | MS_REC
-        result = shared3.host_sys_mount(shared3.fd_word(pairs, wrapping(at * I64{16})), shared3.fd_word(pairs, wrapping(at * I64{16} + I64{8})), I64{0}, I64{20480}, I64{0})
+        result = host_sys_mount(fd_word(pairs, wrapping(at * I64{16})), fd_word(pairs, wrapping(at * I64{16} + I64{8})), I64{0}, I64{20480}, I64{0})
         if (result < I64{0}) { return result }
         at = wrapping(at + I64{1})
     }
@@ -318,19 +363,19 @@ spawn_isolate: fn(block: I64) -> I64 {
 
 spawn_loopback: fn(block: I64) -> I64 {
     ^result: I64{0}
-    if (shared3.fd_word(block, I64{104}) == I64{0}) { return I64{0} }
-    shared3.fd_put(block, I64{184}, I64{18})
+    if (fd_word(block, I64{104}) == I64{0}) { return I64{0} }
+    fd_put(block, I64{184}, I64{18})
     // AF_INET, SOCK_DGRAM | SOCK_CLOEXEC: a socket to name the interface by.
-    probe: shared3.host_sys_socket(I64{2}, I64{524290}, I64{0})
+    probe: host_sys_socket(I64{2}, I64{524290}, I64{0})
     if (probe < I64{0}) { return probe }
     ifreq: wrapping(block + I64{112})
     // SIOCGIFFLAGS, then SIOCSIFFLAGS with IFF_UP set in the flags short.
-    result = shared3.host_sys_ioctl(probe, I64{35091}, ifreq)
+    result = host_sys_ioctl(probe, I64{35091}, ifreq)
     if (result >= I64{0}) {
-        shared3.fd_put(ifreq, I64{16}, shared3.fd_word(ifreq, I64{16}) | I64{1})
-        result = shared3.host_sys_ioctl(probe, I64{35092}, ifreq)
+        fd_put(ifreq, I64{16}, fd_word(ifreq, I64{16}) | I64{1})
+        result = host_sys_ioctl(probe, I64{35092}, ifreq)
     }
-    shared3.spawn_close(probe)
+    spawn_close(probe)
     if (result < I64{0}) { return result }
     I64{0}
 }
@@ -341,19 +386,19 @@ spawn_loopback: fn(block: I64) -> I64 {
 // memory (spawn_vfork), so its only stores are the scratch error words, the
 // fallback argv slot and the isolation block this spawn owns.
 spawn_exec_child: fn(plan: I64, count: I64, child: I64, scratch: I64, err_read: I64, err_write: I64, candidates: I64, argv: I64, envp: I64, fallback_argv: I64, cwd: I64, dirs: I64, session: Bool, terminal: Bool, cpu: Bool, memory: Bool, files_value: Bool, parent: I64, affinity: I64, ioprio: I64, scope: I64, isolation: I64) {
-    shared3.spawn_close(err_read)
-    shared3.spawn_close(shared3.fd_word(child, I64{32}))
-    shared3.spawn_close(shared3.fd_word(child, I64{40}))
-    shared3.spawn_close(shared3.fd_word(child, I64{48}))
-    shared3.spawn_close(shared3.fd_word(child, I64{56}))
+    spawn_close(err_read)
+    spawn_close(fd_word(child, I64{32}))
+    spawn_close(fd_word(child, I64{40}))
+    spawn_close(fd_word(child, I64{48}))
+    spawn_close(fd_word(child, I64{56}))
     ^result: I64{0}
     ^stage: I64{4}
     ^at: I64{0}
     loop at < (I64{3}) {
-        source: shared3.fd_word(plan, wrapping(at * I64{16}))
-        target: shared3.fd_word(plan, wrapping(at * I64{16} + I64{8}))
+        source: fd_word(plan, wrapping(at * I64{16}))
+        target: fd_word(plan, wrapping(at * I64{16} + I64{8}))
         if (source >= I64{0} && target >= I64{0}) {
-            result = shared3.host_sys_dup2(source, target)
+            result = host_sys_dup2(source, target)
         }
         if (result < I64{0}) { break }
         at = wrapping(at + I64{1})
@@ -361,25 +406,25 @@ spawn_exec_child: fn(plan: I64, count: I64, child: I64, scratch: I64, err_read: 
     // Isolation comes before cwd, so the cwd names a path inside the binds.
     if (result >= I64{0} && isolation != I64{0}) {
         result = spawn_isolate(isolation)
-        stage = shared3.fd_word(isolation, I64{184})
+        stage = fd_word(isolation, I64{184})
     }
     if (result >= I64{0} && cwd != I64{0}) {
         stage = I64{3}
-        result = shared3.host_sys_chdir(cwd)
+        result = host_sys_chdir(cwd)
     }
     // Parent death (process.run_all): PR_SET_PDEATHSIG(SIGKILL), then a parent
     // that already exited between clone and prctl left this child orphaned,
     // so it stops itself rather than run unowned.
     if (result >= I64{0} && parent != I64{0}) {
         stage = I64{5}
-        result = shared3.host_sys_prctl(I64{1}, I64{9}, I64{0}, I64{0}, I64{0})
-        if (result >= I64{0} && !shared3.sandbox_parent_alive(isolation, parent)) {
-            ^_: shared3.host_sys_exit_group(I64{127})
+        result = host_sys_prctl(I64{1}, I64{9}, I64{0}, I64{0}, I64{0})
+        if (result >= I64{0} && !sandbox_parent_alive(isolation, parent)) {
+            ^_: host_sys_exit_group(I64{127})
         }
     }
     if (result >= I64{0}) {
         stage = I64{5}
-        if !session { result = shared3.host_sys_setpgid(I64{0}, I64{0}) }
+        if !session { result = host_sys_setpgid(I64{0}, I64{0}) }
         if (result >= I64{0}) {
             // std do_exec resets SIGPIPE after fd/cwd/process-group actions.
             result = os_rt_sigaction_i64(I64{13}, I64{0}, I64{0}, I64{0}, I64{0}, I64{0})
@@ -391,14 +436,14 @@ spawn_exec_child: fn(plan: I64, count: I64, child: I64, scratch: I64, err_read: 
         at = I64{3}
         loop at < count {
             stage = I64{4}
-            source: shared3.fd_word(plan, wrapping(at * I64{16}))
-            target: shared3.fd_word(plan, wrapping(at * I64{16} + I64{8}))
-            result = shared3.host_sys_dup2(source, target)
+            source: fd_word(plan, wrapping(at * I64{16}))
+            target: fd_word(plan, wrapping(at * I64{16} + I64{8}))
+            result = host_sys_dup2(source, target)
             if (result < I64{0}) { break }
-            row: wrapping(shared3.fd_word(dirs, I64{16}) + (at - I64{3}) * I64{24})
-            if (shared3.fd_word(row, I64{16}) != I64{0}) {
+            row: wrapping(fd_word(dirs, I64{16}) + (at - I64{3}) * I64{24})
+            if (fd_word(row, I64{16}) != I64{0}) {
                 stage = I64{3}
-                result = shared3.host_sys_fchdir(source)
+                result = host_sys_fchdir(source)
                 if (result < I64{0}) { break }
             }
             at = wrapping(at + I64{1})
@@ -406,30 +451,30 @@ spawn_exec_child: fn(plan: I64, count: I64, child: I64, scratch: I64, err_read: 
     }
     if (result >= I64{0}) {
         stage = I64{6}
-        if cpu { result = shared3.host_sys_setrlimit(I64{0}, wrapping(scratch + I64{16})) }
+        if cpu { result = host_sys_setrlimit(I64{0}, wrapping(scratch + I64{16})) }
         if (result >= I64{0} && memory) {
-            result = shared3.host_sys_setrlimit(I64{9}, wrapping(scratch + I64{32}))
+            result = host_sys_setrlimit(I64{9}, wrapping(scratch + I64{32}))
         }
         if (result >= I64{0} && files_value) {
-            result = shared3.host_sys_setrlimit(I64{7}, wrapping(scratch + I64{48}))
+            result = host_sys_setrlimit(I64{7}, wrapping(scratch + I64{48}))
         }
         if (result >= I64{0} && affinity != I64{0}) {
-            result = shared3.host_sys_sched_setaffinity(I64{0}, shared3.PROCESS_CPU_SET_BYTES, affinity)
+            result = host_sys_sched_setaffinity(I64{0}, PROCESS_CPU_SET_BYTES, affinity)
         }
         // ioprio_set(IOPRIO_WHO_PROCESS, this process, ioprio).
         if (result >= I64{0} && ioprio != I64{0}) {
-            result = shared3.host_sys_ioprio_set(I64{1}, I64{0}, ioprio)
+            result = host_sys_ioprio_set(I64{1}, I64{0}, ioprio)
         }
         // Joins the memory_scope's main leaf: "0" names the writer.
         if (result >= I64{0} && scope >= I64{0}) {
-            result = shared3.host_sys_write(scope, shared3.rt_text_data(shared3.rt_static_text("0")), I64{1})
+            result = host_sys_write(scope, rt_text_data(rt_static_text("0")), I64{1})
         }
     }
     if (result >= I64{0}) {
         stage = I64{5}
-        if session { result = shared3.host_sys_setsid() }
+        if session { result = host_sys_setsid() }
         if (result >= I64{0} && terminal) {
-            result = shared3.host_sys_ioctl(I64{0}, I64{21518}, I64{0})
+            result = host_sys_ioctl(I64{0}, I64{21518}, I64{0})
         }
     }
     spawn_plan_close(plan, count)
@@ -438,30 +483,30 @@ spawn_exec_child: fn(plan: I64, count: I64, child: I64, scratch: I64, err_read: 
         result = I64{-2}
         ^denied: false
         at = I64{0}
-        loop at < shared3.fd_word(candidates, I64{0}) {
-            name: shared3.fd_word(shared3.fd_word(candidates, I64{8}), wrapping(at * I64{8}))
-            result = shared3.host_sys_execve(name, argv, envp)
-            if (result == I64{-8} && fallback_argv != I64{0} && !shared3.sandbox_enabled(isolation)) {
-                shared3.fd_put(fallback_argv, I64{8}, name)
-                result = shared3.host_sys_execve(wrapping(scratch + I64{96}), fallback_argv, envp)
+        loop at < fd_word(candidates, I64{0}) {
+            name: fd_word(fd_word(candidates, I64{8}), wrapping(at * I64{8}))
+            result = host_sys_execve(name, argv, envp)
+            if (result == I64{-8} && fallback_argv != I64{0} && !sandbox_enabled(isolation)) {
+                fd_put(fallback_argv, I64{8}, name)
+                result = host_sys_execve(wrapping(scratch + I64{96}), fallback_argv, envp)
             }
             class: spawn_exec_errno_class(result)
             if (class == I64{0}) { break }
             if (class == I64{2}) { denied = true }
             at = wrapping(at + I64{1})
         }
-        if (at == shared3.fd_word(candidates, I64{0}) && denied) { result = I64{-13} }
+        if (at == fd_word(candidates, I64{0}) && denied) { result = I64{-13} }
     }
-    shared3.fd_put(scratch, I64{64}, stage)
-    shared3.fd_put(scratch, I64{72}, wrapping(I64{0} - result))
+    fd_put(scratch, I64{64}, stage)
+    fd_put(scratch, I64{72}, wrapping(I64{0} - result))
     at = I64{0}
     loop at < (I64{16}) {
-        sent: shared3.host_sys_write(err_write, wrapping(scratch + I64{64} + at), wrapping(I64{16} - at))
+        sent: host_sys_write(err_write, wrapping(scratch + I64{64} + at), wrapping(I64{16} - at))
         if (sent == I64{-4}) { skip }
         if (sent <= I64{0}) { break }
         at = wrapping(at + sent)
     }
-    ^_: shared3.host_sys_exit_group(I64{127})
+    ^_: host_sys_exit_group(I64{127})
 }
 
 // The vfork child's own stack; its lowest page is the guard.
@@ -469,7 +514,7 @@ SPAWN_CHILD_STACK: I64{131072}
 
 // Checked FunctionAddress intrinsic in the canonical RuntimeLibrary table.
 rt_process_spawn_child_address: fn() -> I64 {
-    loop { trap.jet_rt_unreachable(I64{0}, I64{0}) }
+    loop { jet_rt_unreachable(I64{0}, I64{0}) }
 }
 
 // The child entry of spawn_vfork, on its own stack. Block: the parent's
@@ -488,17 +533,17 @@ SPAWN_BLOCK_BYTES: I64{216}
         if (signal != I64{9} && signal != I64{19}) {
             // SIG_DFL in, the old action out to the block; an ignored or
             // default one goes back as it was. Every signal is blocked here.
-            swapped: shared3.host_sys_rt_sigaction(signal, I64{0}, I64{0}, I64{0}, I64{0}, action)
-            handler: shared3.fd_word(action, I64{0})
+            swapped: host_sys_rt_sigaction(signal, I64{0}, I64{0}, I64{0}, I64{0}, action)
+            handler: fd_word(action, I64{0})
             if (swapped == I64{0} && (handler == I64{0} || handler == I64{1})) {
-                ^_: os_rt_sigaction_i64(signal, handler, shared3.fd_word(action, I64{8}), shared3.fd_word(action, I64{16}), shared3.fd_word(action, I64{24}), I64{0})
+                ^_: os_rt_sigaction_i64(signal, handler, fd_word(action, I64{8}), fd_word(action, I64{16}), fd_word(action, I64{24}), I64{0})
             }
         }
         signal = wrapping(signal + I64{1})
     }
-    ^_: shared3.host_sys_rt_sigprocmask(I64{2}, shared3.fd_word(block, I64{0}))
+    ^_: host_sys_rt_sigprocmask(I64{2}, fd_word(block, I64{0}))
     args: wrapping(block + SPAWN_BLOCK_ARGS)
-    spawn_exec_child(shared3.fd_word(args, I64{0}), shared3.fd_word(args, I64{8}), shared3.fd_word(args, I64{16}), shared3.fd_word(args, I64{24}), shared3.fd_word(args, I64{32}), shared3.fd_word(args, I64{40}), shared3.fd_word(args, I64{48}), shared3.fd_word(args, I64{56}), shared3.fd_word(args, I64{64}), shared3.fd_word(args, I64{72}), shared3.fd_word(args, I64{80}), shared3.fd_word(args, I64{88}), shared3.fd_word(args, I64{96}) != I64{0}, shared3.fd_word(args, I64{104}) != I64{0}, shared3.fd_word(args, I64{112}) != I64{0}, shared3.fd_word(args, I64{120}) != I64{0}, shared3.fd_word(args, I64{128}) != I64{0}, shared3.fd_word(args, I64{136}), shared3.fd_word(args, I64{144}), shared3.fd_word(args, I64{152}), shared3.fd_word(args, I64{160}), shared3.fd_word(args, I64{168}))
+    spawn_exec_child(fd_word(args, I64{0}), fd_word(args, I64{8}), fd_word(args, I64{16}), fd_word(args, I64{24}), fd_word(args, I64{32}), fd_word(args, I64{40}), fd_word(args, I64{48}), fd_word(args, I64{56}), fd_word(args, I64{64}), fd_word(args, I64{72}), fd_word(args, I64{80}), fd_word(args, I64{88}), fd_word(args, I64{96}) != I64{0}, fd_word(args, I64{104}) != I64{0}, fd_word(args, I64{112}) != I64{0}, fd_word(args, I64{120}) != I64{0}, fd_word(args, I64{128}) != I64{0}, fd_word(args, I64{136}), fd_word(args, I64{144}), fd_word(args, I64{152}), fd_word(args, I64{160}), fd_word(args, I64{168}))
     I64{0}
 }
 
@@ -515,86 +560,86 @@ spawn_flag_word: fn(flag: Bool) -> I64 { if flag { I64{1} } else { I64{0} } }
 // cgroup.procs it joins, and a nonzero `isolation` its Isolation block. The
 // pid, or a negative errno.
 spawn_vfork: fn(plan: I64, count: I64, child: I64, scratch: I64, err_read: I64, err_write: I64, candidates: I64, argv: I64, envp: I64, fallback_argv: I64, cwd: I64, dirs: I64, session: Bool, terminal: Bool, cpu: Bool, memory: Bool, files_value: Bool, parent_death: Bool, affinity: I64, ioprio: I64, scope: I64, isolation: I64) -> I64 {
-    stack: shared3.map3(I64{0}, SPAWN_CHILD_STACK, I64{34})
+    stack: trap_map(I64{0}, SPAWN_CHILD_STACK, I64{34})
     if (stack < I64{0}) { return stack }
-    block: alloc.jet_rt_alloc(SPAWN_BLOCK_BYTES, I64{8})
-    shared3.fd_put(block, I64{0}, I64{0})
+    block: jet_rt_alloc(SPAWN_BLOCK_BYTES, I64{8})
+    fd_put(block, I64{0}, I64{0})
     args: wrapping(block + SPAWN_BLOCK_ARGS)
-    shared3.fd_put(args, I64{0}, plan)
-    shared3.fd_put(args, I64{8}, count)
-    shared3.fd_put(args, I64{16}, child)
-    shared3.fd_put(args, I64{24}, scratch)
-    shared3.fd_put(args, I64{32}, err_read)
-    shared3.fd_put(args, I64{40}, err_write)
-    shared3.fd_put(args, I64{48}, candidates)
-    shared3.fd_put(args, I64{56}, argv)
-    shared3.fd_put(args, I64{64}, envp)
-    shared3.fd_put(args, I64{72}, fallback_argv)
-    shared3.fd_put(args, I64{80}, cwd)
-    shared3.fd_put(args, I64{88}, dirs)
-    shared3.fd_put(args, I64{96}, spawn_flag_word(session || shared3.sandbox_enabled(isolation)))
-    shared3.fd_put(args, I64{104}, spawn_flag_word(terminal))
-    shared3.fd_put(args, I64{112}, spawn_flag_word(cpu))
-    shared3.fd_put(args, I64{120}, spawn_flag_word(memory))
-    shared3.fd_put(args, I64{128}, spawn_flag_word(files_value))
-    shared3.fd_put(args, I64{136}, if (parent_death || shared3.sandbox_enabled(isolation)) { shared3.host_sys_getpid() } else { I64{0} })
-    shared3.fd_put(args, I64{144}, affinity)
-    shared3.fd_put(args, I64{152}, ioprio)
-    shared3.fd_put(args, I64{160}, scope)
-    shared3.fd_put(args, I64{168}, isolation)
+    fd_put(args, I64{0}, plan)
+    fd_put(args, I64{8}, count)
+    fd_put(args, I64{16}, child)
+    fd_put(args, I64{24}, scratch)
+    fd_put(args, I64{32}, err_read)
+    fd_put(args, I64{40}, err_write)
+    fd_put(args, I64{48}, candidates)
+    fd_put(args, I64{56}, argv)
+    fd_put(args, I64{64}, envp)
+    fd_put(args, I64{72}, fallback_argv)
+    fd_put(args, I64{80}, cwd)
+    fd_put(args, I64{88}, dirs)
+    fd_put(args, I64{96}, spawn_flag_word(session || sandbox_enabled(isolation)))
+    fd_put(args, I64{104}, spawn_flag_word(terminal))
+    fd_put(args, I64{112}, spawn_flag_word(cpu))
+    fd_put(args, I64{120}, spawn_flag_word(memory))
+    fd_put(args, I64{128}, spawn_flag_word(files_value))
+    fd_put(args, I64{136}, if (parent_death || sandbox_enabled(isolation)) { host_sys_getpid() } else { I64{0} })
+    fd_put(args, I64{144}, affinity)
+    fd_put(args, I64{152}, ioprio)
+    fd_put(args, I64{160}, scope)
+    fd_put(args, I64{168}, isolation)
     entry: wrapping(stack + SPAWN_CHILD_STACK - I64{16})
-    shared3.fd_put(entry, I64{0}, rt_process_spawn_child_address())
-    shared3.fd_put(entry, I64{8}, block)
+    fd_put(entry, I64{0}, rt_process_spawn_child_address())
+    fd_put(entry, I64{8}, block)
     ^pid: I64{-1}
     // The lowest page of this spawn's fresh stack mapping is the guard, which
     // is no storage to the memory sentry either.
-    shared3.guard2(stack, I64{4096})
-    sentry.jet_rt_sentry_unmap(stack, I64{4096})
+    alloc_guard(stack, I64{4096})
+    jet_rt_sentry_unmap(stack, I64{4096})
     // The child starts with every signal blocked and restores the parent's
     // mask from the block.
-    mask: shared3.host_sys_rt_sigprocmask(I64{2}, I64{-1})
-    shared3.fd_put(block, I64{0}, mask)
-    if shared3.sandbox_enabled(isolation) {
+    mask: host_sys_rt_sigprocmask(I64{2}, I64{-1})
+    fd_put(block, I64{0}, mask)
+    if sandbox_enabled(isolation) {
         // NEWPID takes effect at clone, not unshare. Use a private address
         // space: setup rewrites the child copy of the mount table in place.
-        owner: shared3.host_sys_pidfd_open(shared3.host_sys_getpid(), I64{0})
+        owner: host_sys_pidfd_open(host_sys_getpid(), I64{0})
         if (owner < I64{0}) {
             pid = owner
         } else {
-            shared3.fd_put(isolation, I64{200}, owner)
+            fd_put(isolation, I64{200}, owner)
             // CLONE_NEWPID | CLONE_NEWIPC | CLONE_NEWUTS | SIGCHLD
-            pid = os_clone_entry_i64(shared3.fd_word(isolation, I64{0}) | I64{738197521}, entry, I64{0}, I64{0})
-            shared3.spawn_close(owner)
+            pid = os_clone_entry_i64(fd_word(isolation, I64{0}) | I64{738197521}, entry, I64{0}, I64{0})
+            spawn_close(owner)
         }
     } else {
         pid = os_clone_entry_i64(I64{16657}, entry, I64{0}, I64{0})
     }
-    ^_: shared3.host_sys_rt_sigprocmask(I64{2}, mask)
-    alloc.jet_rt_free(block, SPAWN_BLOCK_BYTES, I64{8})
-    shared3.unmap2(stack, SPAWN_CHILD_STACK)
+    ^_: host_sys_rt_sigprocmask(I64{2}, mask)
+    jet_rt_free(block, SPAWN_BLOCK_BYTES, I64{8})
+    trap_unmap(stack, SPAWN_CHILD_STACK)
     pid
 }
 
 #Export(c) jet_process_spawn_raw: fn(spec: I64, candidates: I64, argv: I64, envp: I64, os_facts: I64, error: I64) -> I64 {
-    dirs: shared3.fd_word(spec, I64{208})
-    dir_count: if (dirs == I64{0}) { I64{0} } else { shared3.fd_word(dirs, I64{0}) }
+    dirs: fd_word(spec, I64{208})
+    dir_count: if (dirs == I64{0}) { I64{0} } else { fd_word(dirs, I64{0}) }
     count: wrapping(dir_count + I64{3})
     plan_size: wrapping(count * I64{16})
-    plan: alloc.jet_rt_alloc(plan_size, I64{8})
-    scratch: alloc.jet_rt_alloc(I64{128}, I64{8})
+    plan: jet_rt_alloc(plan_size, I64{8})
+    scratch: jet_rt_alloc(I64{128}, I64{8})
     child: spawn_child_new()
     // This target's source supplies osFacts=0, never a fake platform fallback.
-    shared3.fd_put(scratch, I64{64}, I64{1})
+    fd_put(scratch, I64{64}, I64{1})
     ^minimum: I64{3}
     ^at: I64{0}
     loop at < count {
-        shared3.fd_put(plan, wrapping(at * I64{16}), I64{-1})
-        shared3.fd_put(plan, wrapping(at * I64{16} + I64{8}), I64{-1})
+        fd_put(plan, wrapping(at * I64{16}), I64{-1})
+        fd_put(plan, wrapping(at * I64{16} + I64{8}), I64{-1})
         at = wrapping(at + I64{1})
     }
     at = I64{0}
     loop at < dir_count {
-        target: shared3.fd_word(shared3.fd_word(dirs, I64{16}), wrapping(at * I64{24} + I64{8}))
+        target: fd_word(fd_word(dirs, I64{16}), wrapping(at * I64{24} + I64{8}))
         if (target >= minimum) { minimum = wrapping(target + I64{1}) }
         at = wrapping(at + I64{1})
     }
@@ -603,71 +648,71 @@ spawn_vfork: fn(plan: I64, count: I64, child: I64, scratch: I64, err_read: I64, 
     result: spawn_pipe(scratch, minimum, wrapping(scratch + I64{8}), wrapping(scratch + I64{112}))
     ^failure: result
     if (result == I64{0}) {
-        err_read = shared3.fd_word(scratch, I64{8})
-        err_write = shared3.fd_word(scratch, I64{112})
+        err_read = fd_word(scratch, I64{8})
+        err_write = fd_word(scratch, I64{112})
     }
-    terminal: shared3.fd_word(spec, I64{176}) != I64{0}
-    session: shared3.fd_word(spec, I64{168}) != I64{0}
+    terminal: fd_word(spec, I64{176}) != I64{0}
+    session: fd_word(spec, I64{168}) != I64{0}
     if (failure == I64{0} && terminal) {
-        slave: spawn_pty(shared3.fd_word(spec, I64{184}), scratch, minimum, child)
+        slave: spawn_pty(fd_word(spec, I64{184}), scratch, minimum, child)
         if (slave < I64{0}) { failure = slave } else {
-            shared3.fd_put(plan, I64{0}, slave)
-            shared3.fd_put(plan, I64{8}, I64{0})
-            second: shared3.host_sys_fcntl(slave, I64{1030}, minimum)
-            third: if (second < I64{0}) { second } else { shared3.host_sys_fcntl(slave, I64{1030}, minimum) }
+            fd_put(plan, I64{0}, slave)
+            fd_put(plan, I64{8}, I64{0})
+            second: host_sys_fcntl(slave, I64{1030}, minimum)
+            third: if (second < I64{0}) { second } else { host_sys_fcntl(slave, I64{1030}, minimum) }
             if (third < I64{0}) {
                 failure = third
-                if (second >= I64{0}) { shared3.spawn_close(second) }
+                if (second >= I64{0}) { spawn_close(second) }
             } else {
-                shared3.fd_put(plan, I64{16}, second)
-                shared3.fd_put(plan, I64{24}, I64{1})
-                shared3.fd_put(plan, I64{32}, third)
-                shared3.fd_put(plan, I64{40}, I64{2})
+                fd_put(plan, I64{16}, second)
+                fd_put(plan, I64{24}, I64{1})
+                fd_put(plan, I64{32}, third)
+                fd_put(plan, I64{40}, I64{2})
             }
         }
     }
     if (failure == I64{0} && !terminal) {
         ^index: I64{0}
         loop index < (I64{3}) {
-            mode: shared3.fd_word(spec, wrapping(I64{64} + index * I64{8}))
+            mode: fd_word(spec, wrapping(I64{64} + index * I64{8}))
             target: wrapping(plan + index * I64{16})
             // PROCESS_STREAM_NULL is private prepared transport data, not a public enum arm.
-            if ((index == I64{0} && shared3.fd_word(spec, I64{56}) == I64{0}) || mode == shared3.PROCESS_STREAM_NULL) {
-                shared3.fd_put(scratch, I64{96}, I64{7815273878500238383})
-                shared3.fd_put(scratch, I64{104}, I64{108})
-                null_fd: shared3.host_sys_open(wrapping(scratch + I64{96}), I64{524288} | (if (index == I64{0}) { I64{0} } else { I64{1} }), I64{0})
-                copied: if (null_fd < I64{0}) { null_fd } else { shared3.host_sys_fcntl(null_fd, I64{1030}, minimum) }
-                shared3.spawn_close(null_fd)
+            if ((index == I64{0} && fd_word(spec, I64{56}) == I64{0}) || mode == PROCESS_STREAM_NULL) {
+                fd_put(scratch, I64{96}, I64{7815273878500238383})
+                fd_put(scratch, I64{104}, I64{108})
+                null_fd: host_sys_open(wrapping(scratch + I64{96}), I64{524288} | (if (index == I64{0}) { I64{0} } else { I64{1} }), I64{0})
+                copied: if (null_fd < I64{0}) { null_fd } else { host_sys_fcntl(null_fd, I64{1030}, minimum) }
+                spawn_close(null_fd)
                 if (copied < I64{0}) {
                     failure = copied
                     break
                 }
-                shared3.fd_put(target, I64{0}, copied)
-                shared3.fd_put(target, I64{8}, index)
+                fd_put(target, I64{0}, copied)
+                fd_put(target, I64{8}, index)
             } else if (mode == PROCESS_STREAM_STDOUT) {
                 // Merged output (stderr only; launch refuses it elsewhere): the
                 // child's stderr is a copy of what its stdout became, the
                 // stdout plan entry's descriptor, else the inherited fd 1, so
                 // both streams share one file description in write order.
-                stdout_source: shared3.fd_word(plan, I64{16})
-                copied: shared3.host_sys_fcntl(if (stdout_source >= I64{0}) { stdout_source } else { I64{1} }, I64{1030}, minimum)
+                stdout_source: fd_word(plan, I64{16})
+                copied: host_sys_fcntl(if (stdout_source >= I64{0}) { stdout_source } else { I64{1} }, I64{1030}, minimum)
                 if (copied < I64{0}) {
                     failure = copied
                     break
                 }
-                shared3.fd_put(target, I64{0}, copied)
-                shared3.fd_put(target, I64{8}, index)
-            } else if (mode != shared3.HOST_PROCESS_STREAM_INHERIT) {
+                fd_put(target, I64{0}, copied)
+                fd_put(target, I64{8}, index)
+            } else if (mode != HOST_PROCESS_STREAM_INHERIT) {
                 pipe_result: spawn_pipe(scratch, minimum, wrapping(scratch + I64{8}), wrapping(scratch + I64{112}))
                 if (pipe_result < I64{0}) {
                     failure = pipe_result
                     break
                 }
-                a: shared3.fd_word(scratch, I64{8})
-                b: shared3.fd_word(scratch, I64{112})
-                shared3.fd_put(target, I64{0}, if (index == I64{0}) { a } else { b })
-                shared3.fd_put(target, I64{8}, index)
-                shared3.fd_put(child, wrapping(I64{32} + index * I64{8}), if (index == I64{0}) { b } else { a })
+                a: fd_word(scratch, I64{8})
+                b: fd_word(scratch, I64{112})
+                fd_put(target, I64{0}, if (index == I64{0}) { a } else { b })
+                fd_put(target, I64{8}, index)
+                fd_put(child, wrapping(I64{32} + index * I64{8}), if (index == I64{0}) { b } else { a })
             }
             index = wrapping(index + I64{1})
         }
@@ -675,70 +720,70 @@ spawn_vfork: fn(plan: I64, count: I64, child: I64, scratch: I64, err_read: I64, 
     if (failure == I64{0}) {
         at = I64{0}
         loop at < dir_count {
-            row: wrapping(shared3.fd_word(dirs, I64{16}) + at * I64{24})
-            copied: spawn_dup_above(shared3.fd_word(row, I64{0}), minimum)
+            row: wrapping(fd_word(dirs, I64{16}) + at * I64{24})
+            copied: spawn_dup_above(fd_word(row, I64{0}), minimum)
             if (copied < I64{0}) {
                 failure = copied
                 break
             }
             target: wrapping(plan + (at + I64{3}) * I64{16})
-            shared3.fd_put(target, I64{0}, copied)
-            shared3.fd_put(target, I64{8}, shared3.fd_word(row, I64{8}))
+            fd_put(target, I64{0}, copied)
+            fd_put(target, I64{8}, fd_word(row, I64{8}))
             at = wrapping(at + I64{1})
         }
     }
     ^fallback_argv: I64{0}
     ^fallback_size: I64{0}
-    if (failure == I64{0} && shared3.fd_word(candidates, I64{0}) != I64{0} && shared3.fd_word(candidates, I64{16}) != I64{0}) {
+    if (failure == I64{0} && fd_word(candidates, I64{0}) != I64{0} && fd_word(candidates, I64{16}) != I64{0}) {
         // Parent-prepared /bin/sh NUL bytes and argv; child changes only argv[1].
-        shared3.fd_put(scratch, I64{96}, I64{29400045130965551})
+        fd_put(scratch, I64{96}, I64{29400045130965551})
         ^argc: I64{0}
-        loop shared3.fd_word(argv, wrapping(argc * I64{8})) != (I64{0}) { argc = wrapping(argc + I64{1}) }
+        loop fd_word(argv, wrapping(argc * I64{8})) != (I64{0}) { argc = wrapping(argc + I64{1}) }
         slots: if (argc <= I64{1}) { I64{3} } else { wrapping(argc + I64{2}) }
         fallback_size = wrapping(slots * I64{8})
-        fallback_argv = alloc.jet_rt_alloc(fallback_size, I64{8})
-        shared3.fd_put(fallback_argv, I64{0}, wrapping(scratch + I64{96}))
-        shared3.fd_put(fallback_argv, I64{8}, I64{0})
+        fallback_argv = jet_rt_alloc(fallback_size, I64{8})
+        fd_put(fallback_argv, I64{0}, wrapping(scratch + I64{96}))
+        fd_put(fallback_argv, I64{8}, I64{0})
         at = I64{1}
         loop at < argc {
-            shared3.fd_put(fallback_argv, wrapping((at + I64{1}) * I64{8}), shared3.fd_word(argv, wrapping(at * I64{8})))
+            fd_put(fallback_argv, wrapping((at + I64{1}) * I64{8}), fd_word(argv, wrapping(at * I64{8})))
             at = wrapping(at + I64{1})
         }
-        shared3.fd_put(fallback_argv, wrapping((slots - I64{1}) * I64{8}), I64{0})
+        fd_put(fallback_argv, wrapping((slots - I64{1}) * I64{8}), I64{0})
     }
-    cwd: if (failure != I64{0} || shared3.fd_word(spec, I64{8}) == I64{0}) { I64{0} } else { shared3.fd_c_path(shared3.fd_word(spec, I64{16})) }
-    cpu: shared3.fd_word(spec, I64{120}) != I64{0}
-    memory: shared3.fd_word(spec, I64{136}) != I64{0}
-    files_value: shared3.fd_word(spec, I64{152}) != I64{0}
+    cwd: if (failure != I64{0} || fd_word(spec, I64{8}) == I64{0}) { I64{0} } else { fd_c_path(fd_word(spec, I64{16})) }
+    cpu: fd_word(spec, I64{120}) != I64{0}
+    memory: fd_word(spec, I64{136}) != I64{0}
+    files_value: fd_word(spec, I64{152}) != I64{0}
     // Source-normalized fixed i64 limits; prepare only the requested syscalls.
     if cpu {
-        seconds: spawn_cpu_seconds(shared3.fd_word(spec, I64{128}))
-        shared3.fd_put(scratch, I64{16}, seconds)
-        shared3.fd_put(scratch, I64{24}, wrapping(seconds + I64{1}))
+        seconds: spawn_cpu_seconds(fd_word(spec, I64{128}))
+        fd_put(scratch, I64{16}, seconds)
+        fd_put(scratch, I64{24}, wrapping(seconds + I64{1}))
     }
     if memory {
-        shared3.fd_put(scratch, I64{32}, shared3.fd_word(spec, I64{144}))
-        shared3.fd_put(scratch, I64{40}, shared3.fd_word(spec, I64{144}))
+        fd_put(scratch, I64{32}, fd_word(spec, I64{144}))
+        fd_put(scratch, I64{40}, fd_word(spec, I64{144}))
     }
     if files_value {
-        shared3.fd_put(scratch, I64{48}, shared3.fd_word(spec, I64{160}))
-        shared3.fd_put(scratch, I64{56}, shared3.fd_word(spec, I64{160}))
+        fd_put(scratch, I64{48}, fd_word(spec, I64{160}))
+        fd_put(scratch, I64{56}, fd_word(spec, I64{160}))
     }
     ^pid: I64{-1}
-    ^stage: shared3.fd_word(scratch, I64{64})
+    ^stage: fd_word(scratch, I64{64})
     if (failure == I64{0}) {
-        shared3.stdout_drain()
-        pid = spawn_vfork(plan, count, child, scratch, err_read, err_write, candidates, argv, envp, fallback_argv, cwd, dirs, session, terminal, cpu, memory, files_value, shared3.fd_word(spec, I64{216}) != I64{0}, shared3.fd_word(spec, I64{224}), shared3.fd_word(spec, I64{232}), if (shared3.fd_word(spec, I64{240}) != I64{0}) { shared3.fd_word(spec, I64{248}) } else { I64{-1} }, shared3.fd_word(spec, I64{256}))
+        host_stdout_drain()
+        pid = spawn_vfork(plan, count, child, scratch, err_read, err_write, candidates, argv, envp, fallback_argv, cwd, dirs, session, terminal, cpu, memory, files_value, fd_word(spec, I64{216}) != I64{0}, fd_word(spec, I64{224}), fd_word(spec, I64{232}), if (fd_word(spec, I64{240}) != I64{0}) { fd_word(spec, I64{248}) } else { I64{-1} }, fd_word(spec, I64{256}))
         if (pid < I64{0}) {
             failure = pid
             stage = I64{2}
         } else {
-            shared3.spawn_close(err_write)
+            spawn_close(err_write)
             err_write = I64{-1}
-            shared3.fd_put(child, I64{8}, pid)
+            fd_put(child, I64{8}, pid)
             ^got: I64{0}
             loop got < (I64{16}) {
-                read_count: shared3.host_sys_read(err_read, wrapping(scratch + I64{64} + got), wrapping(I64{16} - got))
+                read_count: host_sys_read(err_read, wrapping(scratch + I64{64} + got), wrapping(I64{16} - got))
                 if (read_count == I64{-4}) { skip }
                 if (read_count < I64{0}) {
                     failure = read_count
@@ -750,8 +795,8 @@ spawn_vfork: fn(plan: I64, count: I64, child: I64, scratch: I64, err_read: I64, 
             }
             if (failure == I64{0} && got != I64{0}) {
                 if (got == I64{16}) {
-                    stage = shared3.fd_word(scratch, I64{64})
-                    failure = wrapping(I64{0} - shared3.fd_word(scratch, I64{72}))
+                    stage = fd_word(scratch, I64{64})
+                    failure = wrapping(I64{0} - fd_word(scratch, I64{72}))
                 } else {
                     stage = I64{8}
                     failure = I64{-5}
@@ -760,34 +805,34 @@ spawn_vfork: fn(plan: I64, count: I64, child: I64, scratch: I64, err_read: I64, 
         }
     }
     spawn_plan_close(plan, count)
-    shared3.spawn_close(err_read)
-    shared3.spawn_close(err_write)
-    if (cwd != I64{0}) { shared3.fd_c_path_drop(cwd, shared3.fd_word(spec, I64{16})) }
-    if (fallback_argv != I64{0}) { alloc.jet_rt_free(fallback_argv, fallback_size, I64{8}) }
-    alloc.jet_rt_free(plan, plan_size, I64{8})
+    spawn_close(err_read)
+    spawn_close(err_write)
+    if (cwd != I64{0}) { fd_c_path_drop(cwd, fd_word(spec, I64{16})) }
+    if (fallback_argv != I64{0}) { jet_rt_free(fallback_argv, fallback_size, I64{8}) }
+    jet_rt_free(plan, plan_size, I64{8})
     if (failure != I64{0}) {
         if (pid > I64{0}) {
-            if (stage == I64{8}) { ^_: shared3.host_sys_kill(pid, I64{9}) }
+            if (stage == I64{8}) { ^_: host_sys_kill(pid, I64{9}) }
             loop {
-                reaped: shared3.host_sys_wait4(pid, wrapping(scratch + I64{80}), I64{0}, I64{0})
+                reaped: host_sys_wait4(pid, wrapping(scratch + I64{80}), I64{0}, I64{0})
                 if (reaped != I64{-4}) { break }
             }
         }
-        shared3.spawn_close(shared3.fd_word(child, I64{32}))
-        shared3.spawn_close(shared3.fd_word(child, I64{40}))
-        shared3.spawn_close(shared3.fd_word(child, I64{48}))
-        shared3.spawn_close(shared3.fd_word(child, I64{56}))
-        alloc.jet_rt_free(child, SPAWN_CHILD_BYTES, I64{8})
+        spawn_close(fd_word(child, I64{32}))
+        spawn_close(fd_word(child, I64{40}))
+        spawn_close(fd_word(child, I64{48}))
+        spawn_close(fd_word(child, I64{56}))
+        jet_rt_free(child, SPAWN_CHILD_BYTES, I64{8})
     }
-    alloc.jet_rt_free(scratch, I64{128}, I64{8})
-    shared3.host_error_out(failure, stage, error)
+    jet_rt_free(scratch, I64{128}, I64{8})
+    host_error_out(failure, stage, error)
     if (failure == I64{0}) { child } else { I64{0} }
 }
 
 #Export(c) jet_process_retain_raw: fn(child: I64) -> I64 {
-    shared3.mutex_lock(child)
-    shared3.fd_put(child, I64{64}, wrapping(shared3.fd_word(child, I64{64}) + I64{1}))
-    shared3.mutex_unlock(child)
+    sync_mutex_lock(child)
+    fd_put(child, I64{64}, wrapping(fd_word(child, I64{64}) + I64{1}))
+    sync_mutex_unlock(child)
     child
 }
 
@@ -795,55 +840,55 @@ spawn_vfork: fn(plan: I64, count: I64, child: I64, scratch: I64, err_read: I64, 
     if (child == I64{0}) {
         return
     }
-    shared3.mutex_lock(child)
-    refs: wrapping(shared3.fd_word(child, I64{64}) - I64{1})
-    shared3.fd_put(child, I64{64}, refs)
+    sync_mutex_lock(child)
+    refs: wrapping(fd_word(child, I64{64}) - I64{1})
+    fd_put(child, I64{64}, refs)
     if (refs != I64{0}) {
-        shared3.mutex_unlock(child)
+        sync_mutex_unlock(child)
         return
     }
     // A memory_scope never reaped ends with its last handle.
-    scope: shared3.fd_word(child, I64{96})
+    scope: fd_word(child, I64{96})
     if (scope != I64{0}) {
-        shared3.scope_remove(scope)
-        text_mod.jet_rt_string_drop(scope)
+        process_scope_remove(scope)
+        jet_rt_string_drop(scope)
     }
-    shared3.spawn_close(shared3.fd_word(child, I64{32}))
-    shared3.spawn_close(shared3.fd_word(child, I64{40}))
-    shared3.spawn_close(shared3.fd_word(child, I64{48}))
-    shared3.spawn_close(shared3.fd_word(child, I64{56}))
-    alloc.jet_rt_free(child, SPAWN_CHILD_BYTES, I64{8})
+    spawn_close(fd_word(child, I64{32}))
+    spawn_close(fd_word(child, I64{40}))
+    spawn_close(fd_word(child, I64{48}))
+    spawn_close(fd_word(child, I64{56}))
+    jet_rt_free(child, SPAWN_CHILD_BYTES, I64{8})
 }
 
-#Export(c) jet_process_id_raw: fn(child: I64) -> I64 { shared3.fd_word(child, I64{8}) }
+#Export(c) jet_process_id_raw: fn(child: I64) -> I64 { fd_word(child, I64{8}) }
 
 #Export(c) jet_process_wait_raw: fn(child: I64, nohang: Bool, status: I64, error: I64) -> I64 {
-    pid: shared3.fd_word(child, I64{8})
+    pid: fd_word(child, I64{8})
     loop {
-        shared3.mutex_lock(child)
-        reaped: shared3.fd_word(child, I64{16})
+        sync_mutex_lock(child)
+        reaped: fd_word(child, I64{16})
         if (reaped == I64{1}) {
-            shared3.fd_put(status, I64{0}, shared3.fd_word(child, I64{24}))
-            shared3.mutex_unlock(child)
-            shared3.host_error_out(I64{0}, I64{0}, error)
+            fd_put(status, I64{0}, fd_word(child, I64{24}))
+            sync_mutex_unlock(child)
+            host_error_out(I64{0}, I64{0}, error)
             return pid
         }
         if (reaped == I64{-1}) {
-            shared3.mutex_unlock(child)
+            sync_mutex_unlock(child)
             if nohang {
-                shared3.host_error_out(I64{0}, I64{0}, error)
+                host_error_out(I64{0}, I64{0}, error)
                 return I64{0}
             }
-            ^_: shared3.wait2(wrapping(child + I64{16}), I64{4294967295}, I64{-1})
+            ^_: sync_wait(wrapping(child + I64{16}), I64{4294967295}, I64{-1})
             skip
         }
-        shared3.fd_put(child, I64{16}, I64{-1})
-        shared3.mutex_unlock(child)
-        shared3.fd_put(status, I64{0}, I64{0})
-        usage: alloc.jet_rt_alloc(I64{144}, I64{8})
+        fd_put(child, I64{16}, I64{-1})
+        sync_mutex_unlock(child)
+        fd_put(status, I64{0}, I64{0})
+        usage: jet_rt_alloc(I64{144}, I64{8})
         ^result: I64{0}
         loop {
-            result = shared3.host_sys_wait4(pid, status, if nohang { I64{1} } else { I64{0} }, usage)
+            result = host_sys_wait4(pid, status, if nohang { I64{1} } else { I64{0} }, usage)
             if (result != I64{-4}) { break }
         }
         // The reaping thread alone holds the scope (reaped is -1): the
@@ -857,73 +902,88 @@ spawn_vfork: fn(plan: I64, count: I64, child: I64, scratch: I64, err_read: I64, 
         // process's own, read now and never lower than at the spawn, is the
         // child's; any other is -2.
         ^peak_kib: I64{-1}
-        scope: shared3.fd_word(child, I64{96})
+        scope: fd_word(child, I64{96})
         if (result > I64{0} && scope != I64{0}) {
-            shared3.fd_put(child, I64{96}, I64{0})
-            scope_peak: shared3.peak2(scope)
+            fd_put(child, I64{96}, I64{0})
+            scope_peak: process_scope_peak(scope)
             if (scope_peak >= I64{0}) {
                 peak_kib = scope_peak /% I64{1024}
                 if (scope_peak & I64{1023} != I64{0}) { peak_kib += I64{1} }
             }
-            shared3.scope_remove(scope)
-            text_mod.jet_rt_string_drop(scope)
+            process_scope_remove(scope)
+            jet_rt_string_drop(scope)
         }
         if (result > I64{0} && peak_kib < I64{0}) {
-            own: alloc.jet_rt_alloc(I64{144}, I64{8})
-            shared3.zero3(own, I64{144})
-            peak_kib = if (shared3.host_sys_getrusage(I64{0}, own) == I64{0} && shared3.fd_word(usage, I64{32}) > shared3.fd_word(own, I64{32})) { shared3.fd_word(usage, I64{32}) } else { I64{-2} }
-            alloc.jet_rt_free(own, I64{144}, I64{8})
+            own: jet_rt_alloc(I64{144}, I64{8})
+            thread_zero(own, I64{144})
+            peak_kib = if (host_sys_getrusage(I64{0}, own) == I64{0} && fd_word(usage, I64{32}) > fd_word(own, I64{32})) { fd_word(usage, I64{32}) } else { I64{-2} }
+            jet_rt_free(own, I64{144}, I64{8})
         }
-        shared3.mutex_lock(child)
+        sync_mutex_lock(child)
         if (result > I64{0}) {
-            shared3.fd_put(child, I64{24}, shared3.fd_word(status, I64{0}) & I64{4294967295})
-            shared3.compiler_process_record_exit_status(pid, shared3.fd_word(child, I64{24}))
-            shared3.fd_put(child, I64{72}, peak_kib)
-            shared3.fd_put(child, I64{80}, spawn_timeval_ns(usage))
-            shared3.fd_put(child, I64{88}, spawn_timeval_ns(wrapping(usage + I64{16})))
-            shared3.fd_put(child, I64{16}, I64{1})
-        } else { shared3.fd_put(child, I64{16}, I64{0}) }
-        shared3.mutex_unlock(child)
-        alloc.jet_rt_free(usage, I64{144}, I64{8})
-        shared3.wake2(wrapping(child + I64{16}), I64{2147483647})
-        return shared3.fd_error(result, error)
+            fd_put(child, I64{24}, fd_word(status, I64{0}) & I64{4294967295})
+            compiler_process_record_exit_status(pid, fd_word(child, I64{24}))
+            fd_put(child, I64{72}, peak_kib)
+            fd_put(child, I64{80}, spawn_timeval_ns(usage))
+            fd_put(child, I64{88}, spawn_timeval_ns(wrapping(usage + I64{16})))
+            fd_put(child, I64{16}, I64{1})
+        } else { fd_put(child, I64{16}, I64{0}) }
+        sync_mutex_unlock(child)
+        jet_rt_free(usage, I64{144}, I64{8})
+        sync_wake(wrapping(child + I64{16}), I64{2147483647})
+        return fd_error(result, error)
     }
 }
 
 #Export(c) jet_process_kill_raw: fn(child: I64, signal: I64, group: Bool, error: I64) {
-    native_signal: shared3.host_i32(signal)
-    if (scheduler.jet_scheduler_native_propagate() != I64{0}) {
+    native_signal: host_i32(signal)
+    if (jet_scheduler_native_propagate() != I64{0}) {
         return
     }
-    shared3.mutex_lock(child)
-    pid: shared3.fd_word(child, I64{8})
+    sync_mutex_lock(child)
+    pid: fd_word(child, I64{8})
     // std.process.Child.kill succeeds after its cached reap. Explicit
     // group signaling can still clean descendants after their leader exits.
-    result: if (!group && shared3.fd_word(child, I64{16}) == I64{1}) { I64{0} } else { shared3.host_sys_kill(if group { wrapping(I64{0} - pid) } else { pid }, native_signal) }
-    shared3.mutex_unlock(child)
-    ^_: shared3.fd_error(result, error)
+    result: if (!group && fd_word(child, I64{16}) == I64{1}) { I64{0} } else { host_sys_kill(if group { wrapping(I64{0} - pid) } else { pid }, native_signal) }
+    sync_mutex_unlock(child)
+    ^_: fd_error(result, error)
+}
+
+spawn_stream_offset: fn(child: I64, stream: I64) -> I64 {
+    // Terminal stdin/stdout share the master, stderr stays absent.
+    if (fd_word(child, I64{56}) >= I64{0} && stream != I64{2}) { return I64{56} }
+    wrapping(I64{32} + stream * I64{8})
+}
+
+spawn_stream_dup: fn(child: I64, stream: I64) -> I64 {
+    sync_mutex_lock(child)
+    offset: spawn_stream_offset(child, stream)
+    original: fd_word(child, offset)
+    result: if (original < I64{0}) { I64{-9} } else { host_sys_fcntl(original, I64{1030}, I64{3}) }
+    sync_mutex_unlock(child)
+    if (result >= I64{0} && offset == I64{56}) { result | I64{4294967296} } else { result }
 }
 
 spawn_stream_io: fn(child: I64, stream: I64, bytes: I64, length: I64, reading: Bool, error: I64) -> I64 {
-    index: shared3.host_native_int(stream)
-    if (scheduler.jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
-    requested: shared3.host_native_int(length)
-    if (scheduler.jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
-    packed: shared3.spawn_stream_dup(child, index)
-    if (packed < I64{0}) { return shared3.fd_error(packed, error) }
+    index: host_native_int(stream)
+    if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
+    requested: host_native_int(length)
+    if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
+    packed: spawn_stream_dup(child, index)
+    if (packed < I64{0}) { return fd_error(packed, error) }
     native: packed & I64{4294967295}
     ^result: I64{0}
     loop {
-        result = if reading { shared3.host_sys_read(native, bytes, requested) } else { shared3.host_sys_write(native, bytes, requested) }
+        result = if reading { host_sys_read(native, bytes, requested) } else { host_sys_write(native, bytes, requested) }
         if (result != I64{-4}) { break }
     }
-    shared3.spawn_close(native)
+    spawn_close(native)
     // Capture PTY-ness before blocking so an alias's concurrent close does
     // not turn the Linux hung-up PTY EIO fact into a different source error.
     if (reading && result == I64{-5} && (packed & I64{4294967296}) != I64{0}) {
         result = I64{0}
     }
-    shared3.fd_error(result, error)
+    fd_error(result, error)
 }
 
 #Export(c) jet_process_read_raw: fn(child: I64, stream: I64, bytes: I64, length: I64, error: I64) -> I64 {
@@ -935,35 +995,54 @@ spawn_stream_io: fn(child: I64, stream: I64, bytes: I64, length: I64, reading: B
 }
 
 #Export(c) jet_process_close_stream_raw: fn(child: I64, stream: I64, error: I64) {
-    index: shared3.host_native_int(stream)
-    if (scheduler.jet_scheduler_native_propagate() != I64{0}) {
+    index: host_native_int(stream)
+    if (jet_scheduler_native_propagate() != I64{0}) {
         return
     }
-    shared3.mutex_lock(child)
-    offset: shared3.spawn_stream_offset(child, index)
-    native: shared3.fd_word(child, offset)
-    shared3.fd_put(child, offset, I64{-1})
-    result: if (native < I64{0}) { I64{0} } else { shared3.host_sys_close(native) }
-    shared3.mutex_unlock(child)
-    ^_: shared3.fd_error(result, error)
+    sync_mutex_lock(child)
+    offset: spawn_stream_offset(child, index)
+    native: fd_word(child, offset)
+    fd_put(child, offset, I64{-1})
+    result: if (native < I64{0}) { I64{0} } else { host_sys_close(native) }
+    sync_mutex_unlock(child)
+    ^_: fd_error(result, error)
 }
 
 #Export(c) jet_process_resize_raw: fn(child: I64, cols: I64, rows: I64, error: I64) {
-    native_rows: shared3.host_native_int(rows)
-    if (scheduler.jet_scheduler_native_propagate() != I64{0}) {
+    native_rows: host_native_int(rows)
+    if (jet_scheduler_native_propagate() != I64{0}) {
         return
     }
-    native_cols: shared3.host_native_int(cols)
-    if (scheduler.jet_scheduler_native_propagate() != I64{0}) {
+    native_cols: host_native_int(cols)
+    if (jet_scheduler_native_propagate() != I64{0}) {
         return
     }
     size: (native_rows & I64{65535}) | ((native_cols & I64{65535}) << I64{16})
-    shared3.mutex_lock(child)
-    master: shared3.fd_word(child, I64{56})
+    sync_mutex_lock(child)
+    master: fd_word(child, I64{56})
     // The child's lock keeps the master open and unrecycled through the ioctl.
-    result: if (master >= I64{0}) { shared3.fd_set_window_size(master, size) } else { I64{-9} }
-    shared3.mutex_unlock(child)
-    ^_: shared3.fd_error(result, error)
+    result: if (master >= I64{0}) { fd_set_window_size(master, size) } else { I64{-9} }
+    sync_mutex_unlock(child)
+    ^_: fd_error(result, error)
+}
+
+// musl's realpath(path, resolved): each component is moved from a stack of
+// remaining path text to the output, and a symlink's contents are pushed
+// back onto that stack (at most 40 links), all without libc. `output` is
+// PATH_MAX (4096) bytes; the result is NUL-terminated there. 0 on success,
+// else the errno, through plain readlink and getcwd system calls.
+process_realpath: fn(path: I64, output: I64) -> I64 {
+    ^length: I64{0}
+    loop length < (I64{4097}) && rt_text_byte(wrapping(path + length)) != (I64{0}) {
+        length += I64{1}
+    }
+    if (length == I64{0}) { return I64{2} }
+    if (length >= I64{4096}) { return I64{36} }
+    // stack: 4097 bytes, then one dummy byte for a zero-capacity readlink.
+    stack: jet_rt_alloc(I64{4098}, I64{1})
+    result: process_realpath_resolve(path, length, stack, output)
+    jet_rt_free(stack, I64{4098}, I64{1})
+    result
 }
 
 process_realpath_resolve: fn(path: I64, length: I64, stack: I64, output: I64) -> I64 {
@@ -972,7 +1051,7 @@ process_realpath_resolve: fn(path: I64, length: I64, stack: I64, output: I64) ->
     ^links: I64{0}
     ^up_count: I64{0}
     ^check_dir: I64{0}
-    shared3.rt_text_bytes_copy(wrapping(stack + p), path, length + I64{1})
+    rt_text_bytes_copy(wrapping(stack + p), path, length + I64{1})
     loop {
         if (process_byte(stack, p) == I64{47}) {
             // The whole component is / or //: the output restarts there.
@@ -1008,7 +1087,7 @@ process_realpath_resolve: fn(path: I64, length: I64, stack: I64, output: I64) ->
                     l += I64{1}
                 }
                 if (q + l >= I64{4096}) { return I64{36} }
-                shared3.rt_text_bytes_copy(wrapping(output + q), wrapping(stack + p), l)
+                rt_text_bytes_copy(wrapping(output + q), wrapping(stack + p), l)
                 process_byte_put(output, q + l, I64{0})
                 p += l
                 up: l0 == I64{2} && process_byte(stack, p - I64{2}) == I64{46} && process_byte(stack, p - I64{1}) == I64{46}
@@ -1024,7 +1103,7 @@ process_realpath_resolve: fn(path: I64, length: I64, stack: I64, output: I64) ->
                     // readlink borrows the NUL-terminated output path and
                     // writes at most p (or the one dummy) bytes of the owned
                     // stack.
-                    linked = shared3.host_sys_readlink(output, target, if (p == I64{0}) { I64{1} } else { p })
+                    linked = host_sys_readlink(output, target, if (p == I64{0}) { I64{1} } else { p })
                     if (p == I64{0} && linked > I64{0}) { linked = I64{0} }
                     if (linked == p) { return I64{36} }
                     if (linked == I64{0}) { return I64{2} }
@@ -1063,7 +1142,7 @@ process_realpath_resolve: fn(path: I64, length: I64, stack: I64, output: I64) ->
     if (process_byte(output, I64{0}) == I64{47}) { return I64{0} }
     // A relative result joins the working directory, less its leading `..`s.
     // getcwd writes at most 4097 bytes of the owned stack.
-    cwd: shared3.host_sys_getcwd(stack, I64{4097})
+    cwd: host_sys_getcwd(stack, I64{4097})
     if (cwd < I64{0}) { return -cwd }
     if (cwd == I64{0} || process_byte(stack, I64{0}) != I64{47}) { return I64{2} }
     ^l: I64{0}
@@ -1082,7 +1161,7 @@ process_realpath_resolve: fn(path: I64, length: I64, stack: I64, output: I64) ->
     }
     if (l + (q - p) + I64{1} >= I64{4096}) { return I64{36} }
     process_move_up(wrapping(output + l), wrapping(output + p), q - p + I64{1})
-    shared3.rt_text_bytes_copy(output, stack, l)
+    rt_text_bytes_copy(output, stack, l)
     I64{0}
 }
 
@@ -1093,10 +1172,10 @@ process_realpath_slashes: fn(stack: I64, p: I64) -> I64 {
     at
 }
 
-process_byte: fn(base: I64, at: I64) -> I64 { shared3.rt_text_byte(wrapping(base + at)) }
+process_byte: fn(base: I64, at: I64) -> I64 { rt_text_byte(wrapping(base + at)) }
 
 process_byte_put: fn(base: I64, at: I64, value: I64) {
-    shared3.net_store_uint(wrapping(base + at), I64{1}, value)
+    net_store_uint(wrapping(base + at), I64{1}, value)
 }
 
 // memmove of `count` bytes: from the last byte down when the target is above
@@ -1119,34 +1198,34 @@ process_move_up: fn(target: I64, source: I64, count: I64) {
 
 #Export(c) jet_process_path_stat_raw: fn(path: I64, facts: I64, error: I64) {
     // `path` is a NUL-terminated raw path, non-Unicode bytes included.
-    cell: shared3.stat_cell()
-    ^_: shared3.fd_error(shared3.stat_facts(cell, shared3.host_sys_stat(path, cell), facts), error)
+    cell: stat_cell()
+    ^_: fd_error(stat_facts(cell, host_sys_stat(path, cell), facts), error)
 }
 
 // Returns a compact byte buffer owned by the caller: length excludes NUL,
 // capacity is exactly 4096. Unpack once and free(buffer, capacity, 1), NOT len.
 #Export(c) jet_process_path_canonicalize_raw: fn(path: I64, length: I64, capacity: I64, error: I64) -> I64 {
-    buffer: alloc.jet_rt_alloc(I64{4096}, I64{1})
-    errno: shared3.process_realpath(path, buffer)
+    buffer: jet_rt_alloc(I64{4096}, I64{1})
+    errno: process_realpath(path, buffer)
     if (errno != I64{0}) {
-        alloc.jet_rt_free(buffer, I64{4096}, I64{1})
-        shared3.fd_put(length, I64{0}, I64{0})
-        shared3.fd_put(capacity, I64{0}, I64{0})
-        shared3.host_error_out(wrapping(I64{0} - errno), I64{0}, error)
+        jet_rt_free(buffer, I64{4096}, I64{1})
+        fd_put(length, I64{0}, I64{0})
+        fd_put(capacity, I64{0}, I64{0})
+        host_error_out(wrapping(I64{0} - errno), I64{0}, error)
         return I64{0}
     }
     ^count: I64{0}
     // A successful realpath NUL-terminates its result within the PATH_MAX byte
     // buffer.
-    loop shared3.rt_text_byte(wrapping(buffer + count)) != (I64{0}) { count = wrapping(count + I64{1}) }
-    shared3.fd_put(length, I64{0}, count)
-    shared3.fd_put(capacity, I64{0}, I64{4096})
-    shared3.host_error_out(I64{0}, I64{0}, error)
+    loop rt_text_byte(wrapping(buffer + count)) != (I64{0}) { count = wrapping(count + I64{1}) }
+    fd_put(length, I64{0}, count)
+    fd_put(capacity, I64{0}, I64{4096})
+    host_error_out(I64{0}, I64{0}, error)
     buffer
 }
 
 #Export(c) jet_host_os_error_text_raw: fn(_domain: I64, code: I64) -> I64 {
-    shared3.rt_sys_errno_text(code)
+    rt_sys_errno_text(code)
 }
 
 // Transfers a pipe fd into an independently owned FD72. Terminal stdin and
@@ -1154,116 +1233,26 @@ process_move_up: fn(target: I64, source: I64, count: I64) {
 // while the terminal session keeps the original. -2 marks an already-taken
 // terminal view; it is never passed to a syscall.
 #Export(c) jet_process_take_stream_raw: fn(child: I64, stream: I64, error: I64) -> I64 {
-    index: shared3.host_native_int(stream)
-    if (scheduler.jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
-    shared3.mutex_lock(child)
+    index: host_native_int(stream)
+    if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
+    sync_mutex_lock(child)
     offset: wrapping(I64{32} + index * I64{8})
-    master: shared3.fd_word(child, I64{56})
+    master: fd_word(child, I64{56})
     ^number: I64{-1}
     ^failure: I64{0}
     if (master >= I64{0} && index < I64{2}) {
-        if (shared3.fd_word(child, offset) != I64{-2}) {
-            number = shared3.host_sys_fcntl(master, I64{1030}, I64{3})
-            if (number < I64{0}) { failure = number } else { shared3.fd_put(child, offset, I64{-2}) }
+        if (fd_word(child, offset) != I64{-2}) {
+            number = host_sys_fcntl(master, I64{1030}, I64{3})
+            if (number < I64{0}) { failure = number } else { fd_put(child, offset, I64{-2}) }
         }
     } else {
-        number = shared3.fd_word(child, offset)
-        shared3.fd_put(child, offset, I64{-1})
+        number = fd_word(child, offset)
+        fd_put(child, offset, I64{-1})
     }
-    shared3.mutex_unlock(child)
-    shared3.host_error_out(failure, I64{0}, error)
+    sync_mutex_unlock(child)
+    host_error_out(failure, I64{0}, error)
     if (failure < I64{0} || number < I64{0}) { return I64{0} }
-    state: shared3.fd_new(number, I64{0}, false)
-    shared3.fd_put(state, I64{40}, I64{0})
+    state: fd_new(number, I64{0}, false)
+    fd_put(state, I64{40}, I64{0})
     state
-}
-
-shared3: module {
-spawn_list_free: fn(list: I64, stride: I64) {
-    data_value: fd_word(list, I64{16})
-    if (data_value != I64{0}) { alloc.jet_rt_free(data_value, wrapping(fd_word(list, I64{8}) * stride), I64{8}) }
-    alloc.jet_rt_free(list, I64{24}, I64{8})
-}
-
-spawn_dirs_clone: fn(list: I64) -> I64 {
-    if (list == I64{0}) { return I64{0} }
-    length: fd_word(list, I64{0})
-    out: alloc.jet_rt_alloc(I64{24}, I64{8})
-    data_value: if (length == I64{0}) { I64{0} } else { alloc.jet_rt_alloc(wrapping(length * I64{24}), I64{8}) }
-    fd_put(out, I64{0}, length)
-    fd_put(out, I64{8}, length)
-    fd_put(out, I64{16}, data_value)
-    ^at: I64{0}
-    loop at < length {
-        source: wrapping(fd_word(list, I64{16}) + at * I64{24})
-        target: wrapping(data_value + at * I64{24})
-        fd_put(target, I64{0}, host_files.jet_fd_retain_raw(fd_word(source, I64{0})))
-        fd_put(target, I64{8}, fd_word(source, I64{8}))
-        fd_put(target, I64{16}, fd_word(source, I64{16}))
-        at = wrapping(at + I64{1})
-    }
-    out
-}
-
-// Consumes only the owned child pointers in the source-built mechanical row;
-// the caller retains its SPAWN_SPEC_BYTES packing storage. This is not jet.runtime.process.spec_fields.
-SPAWN_SPEC_BYTES: I64{264}
-
-spawn_close: fn(number: I64) {
-    if (number >= I64{0}) { ^_: host_sys_close(number) }
-}
-
-// PID namespace init can ignore SIGXCPU until the hard kill. Classify
-// SIGKILL only with wait4 evidence of exhaustion; preserve the raw status.
-spawn_cpu_exhausted: fn(status: I64, milliseconds: I64, user_ns: I64, system_ns: I64) -> Bool {
-    signal: status & I64{127}
-    if (signal == I64{24}) { return true }
-    if (signal != I64{9} || milliseconds <= I64{0}) { return false }
-    wrapping(user_ns + system_ns) /% I64{1000000000} >= spawn_cpu_seconds(milliseconds)
-}
-
-// Isolation block (process.isolate; launch builds and frees it, the vfork
-// child borrows it): unshare flags0; uid_map length8/text16..48; gid_map
-// length48/text56..88; bind count88/pairs96 (count source/target NUL path
-// pairs); loopback104 (1: bring up "lo"); ifreq112..152 (name "lo",
-// flags16); NUL paths uid_map152, gid_map160, setgroups168, root176; the
-// child's stage184 when it stops; sandbox flags192, parent pidfd200 and
-// private child workspace from 208. No allocator or locks after clone.
-SPAWN_ISOLATION_BYTES: I64{8192}
-
-SPAWN_STAGE_BIND: I64{32}
-
-spawn_stream_offset: fn(child: I64, stream: I64) -> I64 {
-    // Terminal stdin/stdout share the master, stderr stays absent.
-    if (fd_word(child, I64{56}) >= I64{0} && stream != I64{2}) { return I64{56} }
-    wrapping(I64{32} + stream * I64{8})
-}
-
-spawn_stream_dup: fn(child: I64, stream: I64) -> I64 {
-    mutex_lock(child)
-    offset: spawn_stream_offset(child, stream)
-    original: fd_word(child, offset)
-    result: if (original < I64{0}) { I64{-9} } else { host_sys_fcntl(original, I64{1030}, I64{3}) }
-    mutex_unlock(child)
-    if (result >= I64{0} && offset == I64{56}) { result | I64{4294967296} } else { result }
-}
-
-// musl's realpath(path, resolved): each component is moved from a stack of
-// remaining path text to the output, and a symlink's contents are pushed
-// back onto that stack (at most 40 links), all without libc. `output` is
-// PATH_MAX (4096) bytes; the result is NUL-terminated there. 0 on success,
-// else the errno, through plain readlink and getcwd system calls.
-process_realpath: fn(path: I64, output: I64) -> I64 {
-    ^length: I64{0}
-    loop length < (I64{4097}) && rt_text_byte(wrapping(path + length)) != (I64{0}) {
-        length += I64{1}
-    }
-    if (length == I64{0}) { return I64{2} }
-    if (length >= I64{4096}) { return I64{36} }
-    // stack: 4097 bytes, then one dummy byte for a zero-capacity readlink.
-    stack: alloc.jet_rt_alloc(I64{4098}, I64{1})
-    result: process_realpath_resolve(path, length, stack, output)
-    alloc.jet_rt_free(stack, I64{4098}, I64{1})
-    result
-}
 }

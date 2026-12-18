@@ -1,802 +1,3 @@
-use {
-    alloc
-    closure_refs
-    mem_storage
-    scheduler
-    text_mod: text
-    trap
-}
-
-TCB_ROOT: I64{456}
-
-SCRATCH: I64{40}
-
-NODE_RELEASE: I64{16}
-
-// The scratch arena of `record`, the `mem.Arena` handle at its scratch
-// word, made at the first use.
-scratch_arena: fn(record: I64) -> I64 {
-    slot: wrapping(record + SCRATCH)
-    kept: shared3.sync_load(slot)
-    if (kept != I64{0}) { return kept }
-    arena: mem_storage.jet_arena_with_capacity(shared3.scratch_initial_bytes())
-    shared3.sync_store(slot, arena)
-    arena
-}
-
-// Drops the scratch arena of `record` (none: nothing), with every value
-// stored in it and its reservation. No block over it is open.
-scratch_drop: fn(record: I64) {
-    slot: wrapping(record + SCRATCH)
-    arena: shared3.sync_load(slot)
-    if (arena == I64{0}) {
-        return
-    }
-    shared3.sync_store(slot, I64{0})
-    mem_storage.jet_rt_handle_drop_jet_arena(arena)
-}
-
-// `context.scratch` (IR BuildScopes.jet ir_context_read): the address of
-// the current record's scratch word, holding the task's scratch arena. The
-// read is a view of that arena, which the task owns.
-#Export(c) jet_ctx_scratch: fn() -> I64 {
-    current: shared3.current2()
-    ^_: scratch_arena(current)
-    wrapping(current + SCRATCH)
-}
-
-// The blocks of `context.allocator`, core.mem's allocator that is always
-// the current one (Core/Mem/Mem.jet `__ContextAllocator`, whose calls JetIR
-// BuildRoutes.jet ir_core_context_block builds): jet_ctx_allocator_take
-// answers the address of `size` bytes at a multiple of `align`, a power of
-// two, or 0 when the current allocator refuses or the request is invalid.
-// A user allocator's `#Context(allocator:)` block hands the request to that
-// allocator as it is (context_user_take). Any other current allocator (an
-// arena's block, else the program heap) serves one value of align 8
-// (jet_rt_alloc_value_try) with room to round the address up to `align` and
-// two header words below it: the value's size at address - 16 and its
-// address at address - 8. jet_ctx_allocator_give hands a block of `size`
-// bytes back to the allocator that served it, and jet_ctx_allocator_room
-// answers the bytes from the address to the value's end, the most a block
-// there can grow to; a user allocator's block cannot grow or shrink, since
-// only that allocator knows its extent.
-BLOCK_HEADER: I64{16}
-
-#Export(c) jet_ctx_allocator_take: fn(size: I64, align: I64) -> I64 {
-    if (size < I64{0} || align <= I64{0} || align & wrapping(align - I64{1}) != I64{0}) {
-        return I64{0}
-    }
-    carrier: user_carrier()
-    if (carrier != I64{0}) { return user_take2(carrier, size, align) }
-    alignment: if (align < I64{8}) { I64{8} } else { align }
-    slack: wrapping(BLOCK_HEADER + wrapping(alignment - I64{8}))
-    if (size > wrapping(I64{9223372036854775807} - slack)) { return I64{0} }
-    total: wrapping(size + slack)
-    value: alloc.jet_rt_alloc_value_try(total, I64{8})
-    if (value == I64{0}) { return I64{0} }
-    address: wrapping(wrapping(value + BLOCK_HEADER) + wrapping(alignment - I64{1})) & wrapping(I64{0} - alignment)
-    shared3.sync_store(wrapping(address - I64{16}), total)
-    shared3.sync_store(wrapping(address - I64{8}), value)
-    address
-}
-
-#Export(c) jet_ctx_allocator_give: fn(address: I64, size: I64) {
-    if (address == I64{0}) {
-        return
-    }
-    carrier: user_owner2(address)
-    if (carrier != I64{0}) {
-        _: shared3.user_call(carrier, shared3.USER_GIVE, size, address)
-        return
-    }
-    alloc.jet_rt_free(shared3.sync_load(wrapping(address - I64{8})), shared3.sync_load(wrapping(address - I64{16})), I64{8})
-}
-
-#Export(c) jet_ctx_allocator_room: fn(address: I64) -> I64 {
-    if (address == I64{0} || user_owner2(address) != I64{0}) { return I64{0} }
-    wrapping(wrapping(shared3.sync_load(wrapping(address - I64{8})) + shared3.sync_load(wrapping(address - I64{16}))) - address)
-}
-
-// The current record's carrier when a user allocator's handler serves it,
-// else 0 (an arena's carrier has no handler; Alloc.jet alloc_user_carrier_new).
-user_carrier: fn() -> I64 {
-    if (shared3.class_limit == I64{0}) { return I64{0} }
-    slot: shared3.user_slot()
-    if (slot == I64{0}) { return I64{0} }
-    carrier: shared3.sync_load(slot)
-    if (carrier == I64{0} || shared3.sync_load(wrapping(carrier + I64{8})) == I64{0}) { I64{0} } else { carrier }
-}
-
-// `size` bytes at `align` from `carrier`'s allocator, the very request its
-// `allocate` sees, or 0 when it refuses or a stop is pending. As
-// alloc_user_take, a block that is not inside one registered region goes
-// back and counts as a refusal, and the region's record then names
-// `carrier`, so context_user_owner finds the allocator again at the give.
-user_take2: fn(carrier: I64, size: I64, align: I64) -> I64 {
-    if (shared3.stop_pending() != I64{0}) { return I64{0} }
-    block: shared3.user_call(carrier, shared3.USER_TAKE, size, align)
-    if (block == I64{0}) { return I64{0} }
-    last: wrapping(block + (if (size == I64{0}) { I64{0} } else { wrapping(size - I64{1}) }))
-    record: if (block & wrapping(align - I64{1}) != I64{0}) { I64{0} } else { shared3.alloc_page_region(block) }
-    if (record == I64{0} || shared3.alloc_page_region(last) != record) {
-        _: shared3.user_call(carrier, shared3.USER_GIVE, size, block)
-        return I64{0}
-    }
-    shared3.user_bind(record, carrier)
-    block
-}
-
-// The user allocator's carrier that served the block at `address`, else 0:
-// the block came from an arena or the program heap.
-user_owner2: fn(address: I64) -> I64 {
-    carrier: shared3.user_owner(address)
-    if (carrier == I64{0} || shared3.sync_load(wrapping(carrier + I64{8})) == I64{0}) { I64{0} } else { carrier }
-}
-
-// Fixed context key words (IR BuildScopes.jet ir_context_key_word):
-// 1 = on_stop, 2 = dir (resolved absolute String value at 40), 3 = env
-// (24-byte Map header at 40 whose entries are CONTEXT_ENV_ROW-byte
-// (key, value) String value pairs; a 1-byte "\0" value = unset tombstone).
-// Bit 62 marks a task-local imperative node (sys.set/unset/set_current_dir),
-// which jet_ctx_value_pop skips so exiting a `#Context` block always pops its
-// own block nodes.
-DIR_KEY: I64{2}
-
-ENV_KEY: I64{3}
-
-// An imperative dir node: the node words, then its String value.
-DIR_NODE_BYTES: I64{64}
-
-FRAME_BYTES: I64{128}
-
-FRAME_FLAGS: I64{8}
-
-FRAME_FLAG_BORROWED_TEXT: I64{1}
-
-FRAME_POOL_LIMIT: I64{32}
-
-FRAME_LINE: I64{48}
-
-FRAME_ID: I64{56}
-
-FRAME_START: I64{64}
-
-FRAME_TEXT_VALUE: I64{80}
-
-FRAME_FILE: I64{104}
-
-IMPERATIVE_FLAG: I64{4611686018427387904}
-
-// Fills frame `node`'s owned text from `text` (a String, or 0: none) and its
-// file value from `file` (a String, or 0: empty).
-frame_put_texts: fn(node: I64, text: I64, file: I64) {
-    if (text == I64{0}) { shared3.sync_store(wrapping(node + shared3.FRAME_TEXT), I64{0}) } else {
-        owned: wrapping(node + FRAME_TEXT_VALUE)
-        text_mod.jet_rt_string_clone_into(owned, text)
-        shared3.sync_store(wrapping(node + shared3.FRAME_TEXT), owned)
-    }
-    shared3.text_put(wrapping(node + FRAME_FILE), file)
-}
-
-// Drops frame `node`'s owned text (none while it is borrowed) and its file.
-frame_drop_texts: fn(node: I64) {
-    if ((shared3.sync_load(wrapping(node + FRAME_FLAGS)) & FRAME_FLAG_BORROWED_TEXT) == I64{0} && shared3.sync_load(wrapping(node + shared3.FRAME_TEXT)) != I64{0}) {
-        text_mod.jet_rt_string_drop(wrapping(node + FRAME_TEXT_VALUE))
-    }
-    text_mod.jet_rt_string_drop(wrapping(node + FRAME_FILE))
-}
-
-// Promotes any borrowed-text frame nodes on `head` to owned String values
-// before a spawned child task retains and shares the chain.
-frame_materialize_borrowed: fn(head: I64) {
-    ^at: head
-    loop at != (I64{0}) {
-        if ((shared3.sync_load(wrapping(at + shared3.NODE_KEY)) & shared3.KEY_MASK) == shared3.FRAME_KEY) {
-            flags: shared3.sync_load(wrapping(at + FRAME_FLAGS))
-            if ((flags & FRAME_FLAG_BORROWED_TEXT) != I64{0}) {
-                text: shared3.sync_load(wrapping(at + shared3.FRAME_TEXT))
-                if (text != I64{0}) {
-                    owned: wrapping(at + FRAME_TEXT_VALUE)
-                    text_mod.jet_rt_string_clone_into(owned, text)
-                    shared3.sync_store(wrapping(at + shared3.FRAME_TEXT), owned)
-                }
-                shared3.sync_store(wrapping(at + FRAME_FLAGS), flags & wrapping(I64{0} - I64{1} - FRAME_FLAG_BORROWED_TEXT))
-            }
-        }
-        at = shared3.sync_load(wrapping(at + shared3.NODE_NEXT))
-    }
-}
-
-// Drops a runtime-allocated imperative context node (release helper == 0).
-imperative_node_free: fn(node: I64) {
-    key: shared3.sync_load(wrapping(node + shared3.NODE_KEY)) & shared3.KEY_MASK
-    if (key == DIR_KEY) {
-        text_mod.jet_rt_string_drop(wrapping(node + I64{40}))
-        alloc.jet_rt_free(node, DIR_NODE_BYTES, I64{8})
-        return
-    }
-    if (key == shared3.FRAME_KEY) {
-        frame_drop_texts(node)
-        alloc.jet_rt_free(node, FRAME_BYTES, I64{8})
-        return
-    }
-    if (key == ENV_KEY) {
-        len: shared3.sync_load(wrapping(node + I64{40}))
-        cap: shared3.sync_load(wrapping(node + I64{48}))
-        buf_data: shared3.sync_load(wrapping(node + I64{56}))
-        ^at: I64{0}
-        loop at < len {
-            row: wrapping(buf_data + at * shared3.ENV_ROW)
-            text_mod.jet_rt_string_drop(row)
-            text_mod.jet_rt_string_drop(wrapping(row + shared3.ENV_ROW_VALUE))
-            at += I64{1}
-        }
-        if (cap > I64{0} && buf_data != I64{0}) { alloc.jet_rt_free(buf_data, wrapping(cap * shared3.ENV_ROW), I64{8}) }
-        alloc.jet_rt_free(node, I64{64}, I64{8})
-    }
-}
-
-// Clones an imperative node (with refcount 1 and next == 0) for copy-on-write
-// when a spawned task shares the parent's chain via context_inherit.
-imperative_node_clone: fn(node: I64) -> I64 {
-    raw_key: shared3.sync_load(wrapping(node + shared3.NODE_KEY))
-    key: raw_key & shared3.KEY_MASK
-    if (key == DIR_KEY) {
-        fresh: alloc.jet_rt_alloc(DIR_NODE_BYTES, I64{8})
-        shared3.sync_store(fresh, I64{1})
-        shared3.sync_store(wrapping(fresh + I64{8}), I64{0})
-        shared3.sync_store(wrapping(fresh + NODE_RELEASE), I64{0})
-        shared3.sync_store(wrapping(fresh + shared3.NODE_KEY), raw_key)
-        shared3.sync_store(wrapping(fresh + shared3.NODE_NEXT), I64{0})
-        text_mod.jet_rt_string_clone_into(wrapping(fresh + I64{40}), wrapping(node + I64{40}))
-        return fresh
-    }
-    if (key == shared3.FRAME_KEY) {
-        fresh: alloc.jet_rt_alloc(FRAME_BYTES, I64{8})
-        shared3.sync_store(fresh, I64{1})
-        shared3.sync_store(wrapping(fresh + FRAME_FLAGS), I64{0})
-        shared3.sync_store(wrapping(fresh + NODE_RELEASE), I64{0})
-        shared3.sync_store(wrapping(fresh + shared3.NODE_KEY), raw_key)
-        shared3.sync_store(wrapping(fresh + shared3.NODE_NEXT), I64{0})
-        frame_put_texts(fresh, shared3.sync_load(wrapping(node + shared3.FRAME_TEXT)), wrapping(node + FRAME_FILE))
-        shared3.sync_store(wrapping(fresh + FRAME_LINE), shared3.sync_load(wrapping(node + FRAME_LINE)))
-        shared3.sync_store(wrapping(fresh + FRAME_ID), shared3.sync_load(wrapping(node + FRAME_ID)))
-        shared3.sync_store(wrapping(fresh + FRAME_START), shared3.sync_load(wrapping(node + FRAME_START)))
-        shared3.sync_store(wrapping(fresh + shared3.FRAME_KIND), shared3.sync_load(wrapping(node + shared3.FRAME_KIND)))
-        return fresh
-    }
-    len: shared3.sync_load(wrapping(node + I64{40}))
-    cap: if (len < I64{4}) { I64{4} } else { len }
-    data_value: alloc.jet_rt_alloc(wrapping(cap * shared3.ENV_ROW), I64{8})
-    src: shared3.sync_load(wrapping(node + I64{56}))
-    ^at: I64{0}
-    loop at < len {
-        srow: wrapping(src + at * shared3.ENV_ROW)
-        drow: wrapping(data_value + at * shared3.ENV_ROW)
-        text_mod.jet_rt_string_clone_into(drow, srow)
-        text_mod.jet_rt_string_clone_into(wrapping(drow + shared3.ENV_ROW_VALUE), wrapping(srow + shared3.ENV_ROW_VALUE))
-        at += I64{1}
-    }
-    fresh: alloc.jet_rt_alloc(I64{64}, I64{8})
-    shared3.sync_store(fresh, I64{1})
-    shared3.sync_store(wrapping(fresh + I64{8}), I64{0})
-    shared3.sync_store(wrapping(fresh + NODE_RELEASE), I64{0})
-    shared3.sync_store(wrapping(fresh + shared3.NODE_KEY), raw_key)
-    shared3.sync_store(wrapping(fresh + shared3.NODE_NEXT), I64{0})
-    shared3.sync_store(wrapping(fresh + I64{40}), len)
-    shared3.sync_store(wrapping(fresh + I64{48}), cap)
-    shared3.sync_store(wrapping(fresh + I64{56}), data_value)
-    fresh
-}
-
-// OS getcwd(2) as an owned String, or 0 on failure. Used only as the base when
-// no `#Context(dir:)` is active on the current task.
-os_getcwd: fn() -> I64 {
-    ^capacity: I64{512}
-    loop {
-        bytes: alloc.jet_rt_alloc(capacity, I64{8})
-        result: shared3.host_sys_getcwd(bytes, capacity)
-        if (result > I64{0}) {
-            if (shared3.rt_text_byte(bytes) == I64{47}) {
-                text: shared3.rt_text_lossy(bytes, result - I64{1})
-                alloc.jet_rt_free(bytes, capacity, I64{8})
-                return text
-            }
-            alloc.jet_rt_free(bytes, capacity, I64{8})
-            return I64{0}
-        }
-        alloc.jet_rt_free(bytes, capacity, I64{8})
-        if (result != I64{-34}) { return I64{0} }
-        capacity *= I64{2}
-    }
-}
-
-// Lexically normalize an absolute POSIX path (`bytes[0..<length]`, starting
-// with '/'): collapses duplicate '/', '/./', and '/../', stripping a trailing
-// '/' except for "/". Returns an owned String.
-dir_normalize: fn(bytes: I64, length: I64) -> I64 {
-    // Store (start, len) of each kept path segment in a scratch array.
-    ^seg_cap: I64{16}
-    ^segs: alloc.jet_rt_alloc(wrapping(seg_cap * I64{16}), I64{8})
-    ^seg_len: I64{0}
-    ^at: I64{0}
-    loop at < length {
-        loop at < length && shared3.rt_text_byte(wrapping(bytes + at)) == (I64{47}) { at += I64{1} }
-        start: at
-        loop at < length && shared3.rt_text_byte(wrapping(bytes + at)) != (I64{47}) { at += I64{1} }
-        part_len: at - start
-        if (part_len == I64{0}) { skip }
-        if (part_len == I64{1} && shared3.rt_text_byte(wrapping(bytes + start)) == I64{46}) { skip }
-        if (part_len == I64{2} && shared3.rt_text_byte(wrapping(bytes + start)) == I64{46} && shared3.rt_text_byte(wrapping(wrapping(bytes + start) + I64{1})) == I64{46}) {
-            if (seg_len > I64{0}) { seg_len -= I64{1} }
-            skip
-        }
-        if (seg_len == seg_cap) {
-            grown: seg_cap * I64{2}
-            next_segs: alloc.jet_rt_alloc(wrapping(grown * I64{16}), I64{8})
-            shared3.coll_copy(segs, next_segs, wrapping(seg_cap * I64{16}))
-            alloc.jet_rt_free(segs, wrapping(seg_cap * I64{16}), I64{8})
-            segs = next_segs
-            seg_cap = grown
-        }
-        row: wrapping(segs + seg_len * I64{16})
-        shared3.rt_text_store(row, start)
-        shared3.rt_text_store(wrapping(row + I64{8}), part_len)
-        seg_len += I64{1}
-    }
-    builder: text_mod.jet_rt_string_builder_new()
-    if (seg_len == I64{0}) { text_mod.jet_rt_string_builder_push(builder, shared3.rt_static_text("/")) } else {
-        ^i: I64{0}
-        loop i < seg_len {
-            row: wrapping(segs + i * I64{16})
-            text_mod.jet_rt_string_builder_push(builder, shared3.rt_static_text("/"))
-            shared3.rt_text_append(builder, wrapping(bytes + shared3.rt_text_word(row)), shared3.rt_text_word(wrapping(row + I64{8})))
-            i += I64{1}
-        }
-    }
-    alloc.jet_rt_free(segs, wrapping(seg_cap * I64{16}), I64{8})
-    builder
-}
-
-// Move the String value at `resolved` into this task's imperative working
-// directory without calling OS chdir(2); `resolved` is left moved-from.
-dir_set_imperative: fn(resolved: I64) {
-    head_slot: wrapping(shared3.current2() + shared3.VALUES)
-    head: shared3.sync_load(head_slot)
-    if (head != I64{0} && shared3.sync_load(wrapping(head + shared3.NODE_KEY)) == (DIR_KEY | IMPERATIVE_FLAG) && shared3.sync_load(head) == I64{1}) {
-        text_mod.jet_rt_string_drop(wrapping(head + I64{40}))
-        shared3.rt_text_move_words(wrapping(head + I64{40}), resolved)
-        return
-    }
-    node: alloc.jet_rt_alloc(DIR_NODE_BYTES, I64{8})
-    shared3.sync_store(node, I64{1})
-    shared3.sync_store(wrapping(node + I64{8}), I64{0})
-    shared3.sync_store(wrapping(node + NODE_RELEASE), I64{0})
-    shared3.sync_store(wrapping(node + shared3.NODE_KEY), DIR_KEY | IMPERATIVE_FLAG)
-    shared3.sync_store(wrapping(node + shared3.NODE_NEXT), head)
-    shared3.rt_text_move_words(wrapping(node + I64{40}), resolved)
-    shared3.sync_store(head_slot, node)
-}
-
-// The 1-byte "\0" unset tombstone, as an inline String value at `out`.
-env_tombstone_into: fn(out: I64) {
-    shared3.rt_text_store(out, I64{0})
-    shared3.rt_text_store(wrapping(out + I64{8}), I64{0})
-    shared3.rt_text_store(wrapping(out + I64{16}), shared3.RT_TEXT_VALUE_INLINE | (I64{1} << I64{56}))
-}
-
-// An overlay row's value at `out`: a clone of the borrowed `value`, or the
-// unset tombstone for 0.
-env_value_into: fn(out: I64, value: I64) {
-    if (value == I64{0}) { env_tombstone_into(out) } else { text_mod.jet_rt_string_clone_into(out, value) }
-}
-
-// Validate every entry of a `#Context(env: ...)` node before linking it.
-env_validate_node: fn(node: I64) {
-    len: shared3.sync_load(wrapping(node + I64{40}))
-    data_value: shared3.sync_load(wrapping(node + I64{56}))
-    ^at: I64{0}
-    loop at < len {
-        row: wrapping(data_value + at * shared3.ENV_ROW)
-        k: row
-        v: wrapping(row + shared3.ENV_ROW_VALUE)
-        if !shared3.valid_name(k) {
-            shared3.walk_panic(shared3.rt_static_text("#Context(env:): invalid environment variable name"))
-            return
-        }
-        if shared3.walk_has_nul(shared3.rt_text_data(v), shared3.rt_text_len(v)) {
-            shared3.walk_panic(shared3.rt_static_text("#Context(env:): invalid environment variable value"))
-            return
-        }
-        at += I64{1}
-    }
-}
-
-// Pop a cached 128-byte frame node from this thread's zone ring freelist,
-// allocating from the heap only when the pool is empty (at most once per
-// nesting depth per thread).
-#Inline(Always) frame_node_take: fn(ring: I64) -> I64 {
-    if (ring != I64{0}) {
-        slot: wrapping(ring + shared3.PERF_ZONE_FRAME_POOL)
-        cached: shared3.rt_text_word(slot)
-        if (cached != I64{0}) {
-            shared3.rt_text_store(slot, shared3.rt_text_word(wrapping(cached + shared3.NODE_NEXT)))
-            count_slot: wrapping(ring + shared3.PERF_ZONE_FRAME_POOL_COUNT)
-            shared3.rt_text_store(count_slot, wrapping(shared3.rt_text_word(count_slot) - I64{1}))
-            return cached
-        }
-    }
-    alloc.jet_rt_alloc(FRAME_BYTES, I64{8})
-}
-
-// Recycle an unshared 128-byte frame node onto this thread's zone ring freelist
-// up to CONTEXT_FRAME_POOL_LIMIT, freeing to the heap when full or when no
-// ring is installed on this thread.
-#Inline(Always) frame_node_give: fn(ring: I64, node: I64) {
-    if (ring != I64{0}) {
-        count_slot: wrapping(ring + shared3.PERF_ZONE_FRAME_POOL_COUNT)
-        count: shared3.rt_text_word(count_slot)
-        if (count < FRAME_POOL_LIMIT) {
-            slot: wrapping(ring + shared3.PERF_ZONE_FRAME_POOL)
-            shared3.rt_text_store(wrapping(node + shared3.NODE_NEXT), shared3.rt_text_word(slot))
-            shared3.rt_text_store(slot, node)
-            shared3.rt_text_store(count_slot, wrapping(count + I64{1}))
-            return
-        }
-    }
-    alloc.jet_rt_free(node, FRAME_BYTES, I64{8})
-}
-
-// Collect active CONTEXT_FRAME_KEY text strings from `start_node` down to the
-// chain tail in outermost-to-innermost order. Caller frees `count * 8` bytes.
-frame_texts_outer_to_inner: fn(start_node: I64, out_count: I64) -> I64 {
-    shared3.rt_text_store(out_count, I64{0})
-    ^count: I64{0}
-    ^at: start_node
-    loop at != (I64{0}) {
-        if ((shared3.sync_load(wrapping(at + shared3.NODE_KEY)) & shared3.KEY_MASK) == shared3.FRAME_KEY && shared3.sync_load(wrapping(at + shared3.FRAME_KIND)) >= I64{0}) {
-            count += I64{1}
-        }
-        at = shared3.sync_load(wrapping(at + shared3.NODE_NEXT))
-    }
-    if (count == I64{0}) { return I64{0} }
-    buf: alloc.jet_rt_alloc(wrapping(count * I64{8}), I64{8})
-    ^pos: count - I64{1}
-    at = start_node
-    loop at != (I64{0}) {
-        if ((shared3.sync_load(wrapping(at + shared3.NODE_KEY)) & shared3.KEY_MASK) == shared3.FRAME_KEY && shared3.sync_load(wrapping(at + shared3.FRAME_KIND)) >= I64{0}) {
-            shared3.rt_text_store(wrapping(buf + pos * I64{8}), shared3.sync_load(wrapping(at + shared3.FRAME_TEXT)))
-            pos -= I64{1}
-        }
-        at = shared3.sync_load(wrapping(at + shared3.NODE_NEXT))
-    }
-    shared3.rt_text_store(out_count, count)
-    buf
-}
-
-// Build an owned canonical breadcrumb path `outer > inner` from `start_node`
-// down the chain, or 0 when no active frames exist.
-frame_build_path_from: fn(start_node: I64) -> I64 {
-    count_slot: alloc.jet_rt_alloc(I64{8}, I64{8})
-    texts: frame_texts_outer_to_inner(start_node, count_slot)
-    count: shared3.rt_text_word(count_slot)
-    alloc.jet_rt_free(count_slot, I64{8}, I64{8})
-    if (count == I64{0}) { return I64{0} }
-    builder: text_mod.jet_rt_string_builder_new()
-    ^i: I64{0}
-    loop i < count {
-        if (i != I64{0}) { text_mod.jet_rt_string_builder_push(builder, shared3.rt_static_text(" > ")) }
-        text: shared3.rt_text_word(wrapping(texts + i * I64{8}))
-        if (text != I64{0}) { text_mod.jet_rt_string_builder_push(builder, text) }
-        i += I64{1}
-    }
-    alloc.jet_rt_free(texts, wrapping(count * I64{8}), I64{8})
-    builder
-}
-
-// `#Frame(text) { ... }` entry: push a task-inherited breadcrumb frame.
-#Export(c) jet_ctx_push_frame: fn(text: I64, file: I64, line: I64) -> I64 {
-    ^start_ns: I64{0}
-    if (shared3.perf_spans_fd >= I64{0} || shared3.perf_zones_on != I64{0}) { start_ns = shared3.perf_zone_now() }
-    id: shared3.frame_push(text, file, line, I64{0}, start_ns, shared3.FRAME_KIND_BLOCK)
-    shared3.task_count(shared3.TASK_SPANS, I64{1})
-    id
-}
-
-// `#Frame(text) { ... }` exit: record its perf zone row when profiling and pop
-// the frame from the current task's context chain.
-#Export(c) jet_ctx_pop_frame: fn(id: I64) {
-    profiling: shared3.perf_spans_fd >= I64{0} || shared3.perf_zones_on != I64{0}
-    if !profiling {
-        if shared3.frame_pop_match(shared3.FRAME_KIND_BLOCK, id, I64{0}, I64{0}, I64{0}) {
-            shared3.task_count(shared3.TASK_SPANS, I64{-1})
-        }
-        return
-    }
-    out: alloc.jet_rt_alloc(I64{16}, I64{8})
-    shared3.rt_text_store(out, I64{0})
-    shared3.rt_text_store(wrapping(out + I64{8}), I64{0})
-    popped: shared3.frame_pop_match(shared3.FRAME_KIND_BLOCK, id, I64{0}, out, wrapping(out + I64{8}))
-    if popped {
-        start_ns: shared3.rt_text_word(out)
-        path: shared3.rt_text_word(wrapping(out + I64{8}))
-        if (start_ns != I64{0} && path != I64{0}) {
-            shared3.perf_zone_row(shared3.PERF_ZONE_ZONE, start_ns, shared3.perf_zone_now(), path)
-        }
-        if (path != I64{0}) { text_mod.jet_rt_string_drop(path) }
-        shared3.task_count(shared3.TASK_SPANS, I64{-1})
-    }
-    alloc.jet_rt_free(out, I64{16}, I64{8})
-}
-
-// `#Context(key: value)` entry: `node`, a new node with one owner, goes in
-// front of the current record's chain, taking over the head's reference.
-// For CONTEXT_DIR_KEY, resolves relative paths against the enclosing context
-// dir before linking; for CONTEXT_ENV_KEY, validates every key and value.
-#Export(c) jet_ctx_value_push: fn(node: I64) {
-    key: shared3.sync_load(wrapping(node + shared3.NODE_KEY))
-    if (key == DIR_KEY) {
-        raw: wrapping(node + I64{40})
-        resolved: alloc.jet_rt_alloc(I64{24}, I64{8})
-        shared3.dir_resolve_into(resolved, raw)
-        text_mod.jet_rt_string_drop(raw)
-        shared3.rt_text_move_words(raw, resolved)
-        alloc.jet_rt_free(resolved, I64{24}, I64{8})
-    } else if (key == ENV_KEY) { env_validate_node(node) }
-    head: wrapping(shared3.current2() + shared3.VALUES)
-    shared3.sync_store(wrapping(node + shared3.NODE_NEXT), shared3.sync_load(head))
-    shared3.sync_store(head, node)
-}
-
-// Unlinks the innermost non-imperative node from the current record's chain,
-// copy-on-writing any shared imperative prefix sitting above it so spawned
-// tasks keep their inherited chain untouched.
-pop_one_block: fn(head_slot: I64) {
-    head: shared3.sync_load(head_slot)
-    if (head == I64{0}) {
-        return
-    }
-    if ((shared3.sync_load(wrapping(head + shared3.NODE_KEY)) & IMPERATIVE_FLAG) == I64{0}) {
-        next: shared3.sync_load(wrapping(head + shared3.NODE_NEXT))
-        if next != (I64{0}) { closure_refs.jet_rt_native_closure_retain(next) }
-        shared3.sync_store(head_slot, next)
-        shared3.values_release(head)
-        return
-    }
-    // Count imperative nodes above the first block node.
-    ^imp_count: I64{0}
-    ^target: head
-    loop target != (I64{0}) && (shared3.sync_load(wrapping(target + shared3.NODE_KEY)) & IMPERATIVE_FLAG) != (I64{0}) {
-        imp_count += I64{1}
-        target = shared3.sync_load(wrapping(target + shared3.NODE_NEXT))
-    }
-    if (target == I64{0}) {
-        return
-    }
-    target_key: shared3.sync_load(wrapping(target + shared3.NODE_KEY)) & shared3.KEY_MASK
-    after: shared3.sync_load(wrapping(target + shared3.NODE_NEXT))
-    // Clone only imperative nodes of other keys; imperative mutations of
-    // `target_key` made inside this `#Context` block unwind with the block.
-    ^new_head: I64{0}
-    ^new_tail: I64{0}
-    ^cur: head
-    ^i: I64{0}
-    loop i < imp_count {
-        if ((shared3.sync_load(wrapping(cur + shared3.NODE_KEY)) & shared3.KEY_MASK) != target_key) {
-            cloned: imperative_node_clone(cur)
-            if (new_head == I64{0}) { new_head = cloned } else {
-                shared3.sync_store(wrapping(new_tail + shared3.NODE_NEXT), cloned)
-            }
-            new_tail = cloned
-        }
-        cur = shared3.sync_load(wrapping(cur + shared3.NODE_NEXT))
-        i += I64{1}
-    }
-    if after != (I64{0}) { closure_refs.jet_rt_native_closure_retain(after) }
-    if (new_head == I64{0}) { shared3.sync_store(head_slot, after) } else {
-        shared3.sync_store(wrapping(new_tail + shared3.NODE_NEXT), after)
-        shared3.sync_store(head_slot, new_head)
-    }
-    shared3.values_release(head)
-}
-
-// `#Context(key: value)` exit: the `count` innermost block nodes leave the
-// current record's chain, which keeps the next one.
-#Export(c) jet_ctx_value_pop: fn(count: I64) {
-    head: wrapping(shared3.current2() + shared3.VALUES)
-    ^left: count
-    loop left > (I64{0}) {
-        pop_one_block(head)
-        left -= I64{1}
-    }
-}
-
-// The innermost node of the current record's chain holding key word `key`,
-// else 0.
-#Export(c) jet_ctx_value_find: fn(key: I64) -> I64 {
-    ^at: shared3.sync_load(wrapping(shared3.current2() + shared3.VALUES))
-    loop at != (I64{0}) {
-        if ((shared3.sync_load(wrapping(at + shared3.NODE_KEY)) & shared3.KEY_MASK) == key) { return at }
-        at = shared3.sync_load(wrapping(at + shared3.NODE_NEXT))
-    }
-    I64{0}
-}
-
-// `#Context(Allocator: a)` / `#Context(allocator: a)` entry: `handler` is
-// the block's `#Effect Allocator` context value node (whose code slot at +8
-// holds the IR allocator dispatch trampoline; Alloc.jet ALLOC_USER_TAKE).
-// The carrier retains one reference to `handler` alongside the context value
-// chain so a region that outlives the block keeps the node alive until
-// alloc_user_drop releases it via context_values_release. The enclosing
-// carrier (0: the program heap) goes to word 0 of `save`, two stack words of
-// the block's frame, and the new one to word 8; the new carrier holds one
-// more reference to the enclosing one as its outer: the allocator its
-// handler's own allocations use, and the one a value leaving the block moves
-// to. The thread's cache rows are blocked from here (alloc_cache_sync).
-// Handler 0 keeps the current allocator, and word 8 is then 0.
-#Export(c) jet_ctx_push_allocator: fn(handler: I64, save: I64, mark: I64) {
-    slot: wrapping(shared3.current2() + shared3.ALLOCATOR2)
-    outer: shared3.sync_load(slot)
-    shared3.sync_store(save, outer)
-    if (handler == I64{0}) {
-        shared3.sync_store(wrapping(save + I64{8}), I64{0})
-        return
-    }
-    closure_refs.jet_rt_native_closure_retain(handler)
-    carrier: shared3.user_carrier_new(handler, outer, mark)
-    shared3.sync_store(wrapping(save + I64{8}), carrier)
-    shared3.sync_store(slot, carrier)
-    shared3.alloc_cache_sync(shared3.base2())
-}
-
-// `#Context(allocator: a)` exit: the enclosing carrier saved at entry comes
-// back, an arena block's arena goes back to its entry mark (Alloc.jet
-// alloc_arena_rewind), and the block's carrier loses the record's
-// reference, whatever a move a stop interrupted left in the record
-// (Alloc.jet jet_rt_move_enter). The regions it served from still name it
-// (Alloc.jet's page map), so it ends once the last of them is released or
-// serves another carrier. A block that kept the current allocator has no
-// carrier.
-#Export(c) jet_ctx_pop_allocator: fn(save: I64) {
-    slot: wrapping(shared3.current2() + shared3.ALLOCATOR2)
-    shared3.sync_store(slot, shared3.sync_load(save))
-    shared3.alloc_cache_sync(shared3.base2())
-    carrier: shared3.sync_load(wrapping(save + I64{8}))
-    if (carrier == I64{0}) {
-        return
-    }
-    shared3.arena_rewind(carrier)
-    shared3.user_drop(carrier)
-}
-
-// `#Context(allocator: a)` entry over a `mem.Arena` handle `arena`, or
-// over `context.scratch` when `arena` is 0, as jet_ctx_push_allocator's:
-// the new carrier is an arena block's (Alloc.jet alloc_arena_carrier_new)
-// over the arena's reservation, at the handle's word ARENA_BLOCKS (the
-// task's scratch arena's for `context.scratch`), mapped at its first
-// block. `held` 1 hands the block the arena, a value it made itself, to
-// drop at its end.
-#Export(c) jet_ctx_push_arena: fn(arena: I64, held: I64, save: I64, mark: I64) {
-    current: shared3.current2()
-    served: if (arena == I64{0}) { scratch_arena(current) } else { arena }
-    reservation: wrapping(served + shared3.ARENA_BLOCKS)
-    slot: wrapping(current + shared3.ALLOCATOR2)
-    outer: shared3.sync_load(slot)
-    handle: if (held != I64{0}) { arena } else { I64{0} }
-    carrier: shared3.arena_carrier_new(shared3.arena_record(reservation), handle, outer, mark)
-    shared3.sync_store(save, outer)
-    shared3.sync_store(wrapping(save + I64{8}), carrier)
-    shared3.sync_store(slot, carrier)
-    shared3.alloc_cache_sync(shared3.base2())
-}
-
-// The stop handler's key word (IR BuildScopes.jet ir_context_key_word of
-// CONTEXT_ON_STOP_KEY): `#Context(on_stop: f)` pushes `f`, a function value,
-// under it.
-ON_STOP_KEY: I64{1}
-
-rt_context_on_stop_address: fn() -> I64 {
-    loop { trap.jet_rt_unreachable(I64{0}, I64{0}) }
-}
-
-#Export(c) jet_ctx_on_stop_arm: fn() {
-    if (shared3.on_stop_rail_code != I64{0}) {
-        return
-    }
-    #Raw("an idempotent install: every writer stores the same code address") {
-        shared3.on_stop_rail_code = rt_context_on_stop_address()
-    }
-}
-
-// The rail's entry: trap_stop's five words, answered with 0.
-#Export(c) jet_rt_context_on_stop: fn(kind: I64, a: I64, b: I64, c: I64, d: I64) -> I64 {
-    on_stop_run(kind, a, b, c, d)
-    I64{0}
-}
-
-// The stop door's call of the context's stop handler (Trap.jet trap_stop,
-// for every stop outside served comptime code, through
-// context_on_stop_rail_code): when a `#Context(on_stop:)`
-// block of this task, or of a task it was spawned from, set one, it runs
-// once with a fresh core.debug `Stop` it borrows, laid out as message@0 (a
-// 24-byte String value) and kind@24, the StopKind's declaration index
-// (Panic 0, Assert 1, Contract 2, Bounds 3, Shift 4, Todo 5). While it runs
-// the chain's head is the node
-// after its own, so it is not the current handler and a stop inside it
-// reaches the enclosing one, never itself; the head comes back when it
-// returns. A thread without a TCB or a record runs none.
-on_stop_run: fn(kind: I64, a: I64, b: I64, c: I64, d: I64) {
-    base: shared3.base2()
-    if (base == I64{0} || base == shared3.detached_base()) {
-        return
-    }
-    record: shared3.sync_load(wrapping(base + shared3.TCB_SLOT))
-    if (record == I64{0}) {
-        return
-    }
-    node: jet_ctx_value_find(ON_STOP_KEY)
-    if (node == I64{0}) {
-        return
-    }
-    head: wrapping(record + shared3.VALUES)
-    saved: shared3.sync_load(head)
-    shared3.sync_store(head, shared3.sync_load(wrapping(node + shared3.NODE_NEXT)))
-    handler: shared3.sync_load(wrapping(node + I64{40}))
-    stop: alloc.jet_rt_alloc(I64{32}, I64{8})
-    on_stop_message_into(stop, kind, a, b, c, d)
-    shared3.sync_store(wrapping(stop + I64{24}), on_stop_kind(kind, a))
-    shared3.coll_call2_unit(shared3.sync_load(wrapping(handler + I64{8})), handler, stop)
-    shared3.sync_store(head, saved)
-    text_mod.jet_rt_string_drop(stop)
-    alloc.jet_rt_free(stop, I64{32}, I64{8})
-}
-
-// The StopKind index of trap_stop kind `kind`; a require stop's (4) own kind
-// `a` is 0 assert, 1 assert_eq, 2 panic or 3 a contract clause.
-on_stop_kind: fn(kind: I64, a: I64) -> I64 {
-    if (kind == I64{2}) { return I64{4} }
-    if (kind == I64{3}) { return I64{3} }
-    if (kind == I64{5}) { return I64{5} }
-    if (kind != I64{4} || a == I64{2}) { return I64{0} }
-    if (a == I64{3}) { return I64{2} }
-    I64{1}
-}
-
-// The message the stop reports, as a String value at `out` built from
-// trap_stop's words (Trap.jet): 1 a message's bytes and length; 2 a shift's
-// count, count signedness, width and direction; 3 a list's length and the
-// index; 4 a require stop's kind, message and an assert_eq's two sides; 5 a
-// `#Todo`'s file, line and expected type.
-on_stop_message_into: fn(out: I64, kind: I64, a: I64, b: I64, c: I64, d: I64) {
-    if {
-        (kind == I64{2}) -> { shared3.rt_text_settle(out, shared3.shift_reason(d, a, b, c)) }
-        (kind == I64{3}) -> { shared3.rt_text_settle(out, shared3.list_bounds_reason(a, b)) }
-        (kind == I64{4} && a != I64{1}) -> {
-            if (b == I64{0}) { shared3.rt_text_put_inline(out, I64{0}, I64{0}) } else { text_mod.jet_rt_string_clone_into(out, b) }
-        }
-        (kind == I64{4}) -> {
-            message: text_mod.jet_rt_string_builder_new()
-            shared3.trap_build_msg_expected(message)
-            text_mod.jet_rt_string_builder_push(message, d)
-            shared3.trap_build_msg_got(message)
-            text_mod.jet_rt_string_builder_push(message, c)
-            shared3.rt_text_settle(out, message)
-        }
-        (kind == I64{5}) -> {
-            message: text_mod.jet_rt_string_builder_new()
-            shared3.trap_build_msg_todo(message)
-            text_mod.jet_rt_string_builder_push(message, a)
-            shared3.rt_text_push_word(message, I64{58}, I64{1})
-            shared3.rt_text_push_number(message, shared3.line2(b))
-            shared3.trap_build_msg_todo_expected(message)
-            text_mod.jet_rt_string_builder_push(message, c)
-            shared3.rt_text_settle(out, message)
-        }
-        else -> { shared3.rt_text_copy_into(out, a, b) }
-    }
-}
-
-shared3: module {
 // Task-owned context carrier (#5025). TCB@48 points at the
 // current Context record, so every context read is one load of that pointer.
 // A thread's root record is appended to its TCB at CONTEXT_TCB_ROOT: code
@@ -832,72 +33,212 @@ shared3: module {
 // parent's chain by one retain (context_inherit) and a parent's pop never
 // frees a node a task still sees. `context.get` (ir_context_get) copies the
 // value of the first node with its key (jet_ctx_value_find).
-TCB_SLOT: I64{48}
+CONTEXT_TCB_SLOT: I64{48}
 
-RECORD_BYTES: I64{48}
+CONTEXT_TCB_ROOT: I64{456}
 
-DEADLINE_PRESENT: I64{0}
+CONTEXT_RECORD_BYTES: I64{48}
 
-DEADLINE_MS: I64{8}
+CONTEXT_DEADLINE_PRESENT: I64{0}
 
-EFFECT_SCOPE: I64{16}
+CONTEXT_DEADLINE_MS: I64{8}
 
-ALLOCATOR2: I64{24}
+CONTEXT_EFFECT_SCOPE: I64{16}
 
-VALUES: I64{32}
+CONTEXT_ALLOCATOR: I64{24}
 
-NODE_KEY: I64{24}
+CONTEXT_VALUES: I64{32}
 
-NODE_NEXT: I64{32}
+CONTEXT_SCRATCH: I64{40}
 
-current2: fn() -> I64 { sync_load(wrapping(base2() + TCB_SLOT)) }
+CONTEXT_NODE_RELEASE: I64{16}
+
+CONTEXT_NODE_KEY: I64{24}
+
+CONTEXT_NODE_NEXT: I64{32}
+
+context_current: fn() -> I64 { sync_load(wrapping(thread_base() + CONTEXT_TCB_SLOT)) }
 
 // TCB bytes including the appended root record, Alloc's kept large-mapping
 // rows and window run stacks, and the stack segment words (Thread.jet;
 // Alloc.jet ALLOC_LARGE_ROWS, ALLOC_WINDOW_ROWS; StackSegment.jet).
-tcb_bytes: fn() -> I64 { STACK_TCB_END }
+context_tcb_bytes: fn() -> I64 { STACK_TCB_END }
 
 // A zeroed root record is the empty root context.
-tcb_install_root: fn(tcb: I64) {
-    sync_store(wrapping(tcb + TCB_SLOT), tcb + TCB_ROOT)
+context_tcb_install_root: fn(tcb: I64) {
+    sync_store(wrapping(tcb + CONTEXT_TCB_SLOT), tcb + CONTEXT_TCB_ROOT)
 }
 
 // Drops the scratch arena of a TCB's root record: a thread's detach and a
 // fiber's teardown (Thread.jet, Fiber.jet).
-tcb_release: fn(tcb: I64) { scratch_drop(wrapping(tcb + TCB_ROOT)) }
+context_tcb_release: fn(tcb: I64) { context_scratch_drop(wrapping(tcb + CONTEXT_TCB_ROOT)) }
+
+// The scratch arena of `record`, the `mem.Arena` handle at its scratch
+// word, made at the first use.
+context_scratch_arena: fn(record: I64) -> I64 {
+    slot: wrapping(record + CONTEXT_SCRATCH)
+    kept: sync_load(slot)
+    if (kept != I64{0}) { return kept }
+    arena: jet_arena_with_capacity(alloc_scratch_initial_bytes())
+    sync_store(slot, arena)
+    arena
+}
+
+// Drops the scratch arena of `record` (none: nothing), with every value
+// stored in it and its reservation. No block over it is open.
+context_scratch_drop: fn(record: I64) {
+    slot: wrapping(record + CONTEXT_SCRATCH)
+    arena: sync_load(slot)
+    if (arena == I64{0}) {
+        return
+    }
+    sync_store(slot, I64{0})
+    jet_rt_handle_drop_jet_arena(arena)
+}
+
+// `context.scratch` (IR BuildScopes.jet ir_context_read): the address of
+// the current record's scratch word, holding the task's scratch arena. The
+// read is a view of that arena, which the task owns.
+#Export(c) jet_ctx_scratch: fn() -> I64 {
+    current: context_current()
+    ^_: context_scratch_arena(current)
+    wrapping(current + CONTEXT_SCRATCH)
+}
+
+// The blocks of `context.allocator`, core.mem's allocator that is always
+// the current one (Core/Mem/Mem.jet `__ContextAllocator`, whose calls JetIR
+// BuildRoutes.jet ir_core_context_block builds): jet_ctx_allocator_take
+// answers the address of `size` bytes at a multiple of `align`, a power of
+// two, or 0 when the current allocator refuses or the request is invalid.
+// A user allocator's `#Context(allocator:)` block hands the request to that
+// allocator as it is (context_user_take). Any other current allocator (an
+// arena's block, else the program heap) serves one value of align 8
+// (jet_rt_alloc_value_try) with room to round the address up to `align` and
+// two header words below it: the value's size at address - 16 and its
+// address at address - 8. jet_ctx_allocator_give hands a block of `size`
+// bytes back to the allocator that served it, and jet_ctx_allocator_room
+// answers the bytes from the address to the value's end, the most a block
+// there can grow to; a user allocator's block cannot grow or shrink, since
+// only that allocator knows its extent.
+CONTEXT_BLOCK_HEADER: I64{16}
+
+#Export(c) jet_ctx_allocator_take: fn(size: I64, align: I64) -> I64 {
+    if (size < I64{0} || align <= I64{0} || align & wrapping(align - I64{1}) != I64{0}) {
+        return I64{0}
+    }
+    carrier: context_user_carrier()
+    if (carrier != I64{0}) { return context_user_take(carrier, size, align) }
+    alignment: if (align < I64{8}) { I64{8} } else { align }
+    slack: wrapping(CONTEXT_BLOCK_HEADER + wrapping(alignment - I64{8}))
+    if (size > wrapping(I64{9223372036854775807} - slack)) { return I64{0} }
+    total: wrapping(size + slack)
+    value: jet_rt_alloc_value_try(total, I64{8})
+    if (value == I64{0}) { return I64{0} }
+    address: wrapping(wrapping(value + CONTEXT_BLOCK_HEADER) + wrapping(alignment - I64{1})) & wrapping(I64{0} - alignment)
+    sync_store(wrapping(address - I64{16}), total)
+    sync_store(wrapping(address - I64{8}), value)
+    address
+}
+
+#Export(c) jet_ctx_allocator_give: fn(address: I64, size: I64) {
+    if (address == I64{0}) {
+        return
+    }
+    carrier: context_user_owner(address)
+    if (carrier != I64{0}) {
+        _: alloc_user_call(carrier, ALLOC_USER_GIVE, size, address)
+        return
+    }
+    jet_rt_free(sync_load(wrapping(address - I64{8})), sync_load(wrapping(address - I64{16})), I64{8})
+}
+
+#Export(c) jet_ctx_allocator_room: fn(address: I64) -> I64 {
+    if (address == I64{0} || context_user_owner(address) != I64{0}) { return I64{0} }
+    wrapping(wrapping(sync_load(wrapping(address - I64{8})) + sync_load(wrapping(address - I64{16}))) - address)
+}
+
+// The current record's carrier when a user allocator's handler serves it,
+// else 0 (an arena's carrier has no handler; Alloc.jet alloc_user_carrier_new).
+context_user_carrier: fn() -> I64 {
+    if (alloc_class_limit == I64{0}) { return I64{0} }
+    slot: alloc_user_slot()
+    if (slot == I64{0}) { return I64{0} }
+    carrier: sync_load(slot)
+    if (carrier == I64{0} || sync_load(wrapping(carrier + I64{8})) == I64{0}) { I64{0} } else { carrier }
+}
+
+// `size` bytes at `align` from `carrier`'s allocator, the very request its
+// `allocate` sees, or 0 when it refuses or a stop is pending. As
+// alloc_user_take, a block that is not inside one registered region goes
+// back and counts as a refusal, and the region's record then names
+// `carrier`, so context_user_owner finds the allocator again at the give.
+context_user_take: fn(carrier: I64, size: I64, align: I64) -> I64 {
+    if (scheduler_stop_pending() != I64{0}) { return I64{0} }
+    block: alloc_user_call(carrier, ALLOC_USER_TAKE, size, align)
+    if (block == I64{0}) { return I64{0} }
+    last: wrapping(block + (if (size == I64{0}) { I64{0} } else { wrapping(size - I64{1}) }))
+    record: if (block & wrapping(align - I64{1}) != I64{0}) { I64{0} } else { alloc_page_region(block) }
+    if (record == I64{0} || alloc_page_region(last) != record) {
+        _: alloc_user_call(carrier, ALLOC_USER_GIVE, size, block)
+        return I64{0}
+    }
+    alloc_user_bind(record, carrier)
+    block
+}
+
+// The user allocator's carrier that served the block at `address`, else 0:
+// the block came from an arena or the program heap.
+context_user_owner: fn(address: I64) -> I64 {
+    carrier: alloc_user_owner(address)
+    if (carrier == I64{0} || sync_load(wrapping(carrier + I64{8})) == I64{0}) { I64{0} } else { carrier }
+}
 
 // Copies the current record into `record`, which then shares its value
 // chain (one more owner of the head node). A task starts on the program
 // heap: a `#Context(allocator:)` carrier serves only the block's own thread
 // of control, and its `context.scratch` is its own.
-inherit: fn(record: I64) {
-    current: current2()
+context_inherit: fn(record: I64) {
+    current: context_current()
     ^at: I64{0}
-    loop at < RECORD_BYTES {
+    loop at < CONTEXT_RECORD_BYTES {
         sync_store(wrapping(record + at), sync_load(wrapping(current + at)))
         at += I64{8}
     }
-    sync_store(wrapping(record + ALLOCATOR2), I64{0})
-    sync_store(wrapping(record + SCRATCH), I64{0})
-    head: sync_load(wrapping(record + VALUES))
+    sync_store(wrapping(record + CONTEXT_ALLOCATOR), I64{0})
+    sync_store(wrapping(record + CONTEXT_SCRATCH), I64{0})
+    head: sync_load(wrapping(record + CONTEXT_VALUES))
     if head != (I64{0}) {
-        frame_materialize_borrowed(head)
-        closure_refs.jet_rt_native_closure_retain(head)
+        context_frame_materialize_borrowed(head)
+        jet_rt_native_closure_retain(head)
     }
 }
 
 // Ends a task's record (Task.jet task_drop): its reference to its chain and
 // its scratch arena.
-release4: fn(record: I64) {
-    values_release(sync_load(wrapping(record + VALUES)))
-    scratch_drop(record)
+context_release: fn(record: I64) {
+    context_values_release(sync_load(wrapping(record + CONTEXT_VALUES)))
+    context_scratch_drop(record)
 }
+
+// Fixed context key words (IR BuildScopes.jet ir_context_key_word):
+// 1 = on_stop, 2 = dir (resolved absolute String value at 40), 3 = env
+// (24-byte Map header at 40 whose entries are CONTEXT_ENV_ROW-byte
+// (key, value) String value pairs; a 1-byte "\0" value = unset tombstone).
+// Bit 62 marks a task-local imperative node (sys.set/unset/set_current_dir),
+// which jet_ctx_value_pop skips so exiting a `#Context` block always pops its
+// own block nodes.
+CONTEXT_DIR_KEY: I64{2}
+
+CONTEXT_ENV_KEY: I64{3}
+
+// An imperative dir node: the node words, then its String value.
+CONTEXT_DIR_NODE_BYTES: I64{64}
 
 // One env entry: the key's String value, then the value's at
 // CONTEXT_ENV_ROW_VALUE (a Map{String: String} entry tuple).
-ENV_ROW: I64{48}
+CONTEXT_ENV_ROW: I64{48}
 
-ENV_ROW_VALUE: I64{24}
+CONTEXT_ENV_ROW_VALUE: I64{24}
 
 // Unified breadcrumb frame stack node on CONTEXT_VALUES (128 bytes, release == 0):
 //   0: owners, 8: flags (bit 0 = borrowed text, promoted on task spawn),
@@ -908,120 +249,385 @@ ENV_ROW_VALUE: I64{24}
 //  80: owned text String value, 104: file String value (empty when none).
 // Promoting borrowed text writes the owned value, then publishes its address
 // with one store, so a reader of the text word never sees a torn value.
-FRAME_KEY: I64{4}
+CONTEXT_FRAME_KEY: I64{4}
 
-FRAME_TEXT: I64{40}
+CONTEXT_FRAME_BYTES: I64{128}
 
-FRAME_KIND: I64{72}
+CONTEXT_FRAME_FLAGS: I64{8}
 
-FRAME_KIND_BLOCK: I64{0}
+CONTEXT_FRAME_FLAG_BORROWED_TEXT: I64{1}
 
-FRAME_KIND_LOG_SPAN: I64{1}
+CONTEXT_FRAME_POOL_LIMIT: I64{32}
 
-FRAME_KIND_PERF_ZONE: I64{2}
+CONTEXT_FRAME_TEXT: I64{40}
 
-KEY_MASK: I64{4611686018427387903}
+CONTEXT_FRAME_LINE: I64{48}
 
-ENV_UNSET: I64{-1}
+CONTEXT_FRAME_ID: I64{56}
+
+CONTEXT_FRAME_START: I64{64}
+
+CONTEXT_FRAME_KIND: I64{72}
+
+CONTEXT_FRAME_TEXT_VALUE: I64{80}
+
+CONTEXT_FRAME_FILE: I64{104}
+
+CONTEXT_FRAME_KIND_BLOCK: I64{0}
+
+CONTEXT_FRAME_KIND_LOG_SPAN: I64{1}
+
+CONTEXT_FRAME_KIND_PERF_ZONE: I64{2}
+
+CONTEXT_KEY_MASK: I64{4611686018427387903}
+
+CONTEXT_IMPERATIVE_FLAG: I64{4611686018427387904}
+
+CONTEXT_ENV_UNSET: I64{-1}
+
+// Fills frame `node`'s owned text from `text` (a String, or 0: none) and its
+// file value from `file` (a String, or 0: empty).
+context_frame_put_texts: fn(node: I64, text: I64, file: I64) {
+    if (text == I64{0}) { sync_store(wrapping(node + CONTEXT_FRAME_TEXT), I64{0}) } else {
+        owned: wrapping(node + CONTEXT_FRAME_TEXT_VALUE)
+        jet_rt_string_clone_into(owned, text)
+        sync_store(wrapping(node + CONTEXT_FRAME_TEXT), owned)
+    }
+    err_text_put(wrapping(node + CONTEXT_FRAME_FILE), file)
+}
+
+// Drops frame `node`'s owned text (none while it is borrowed) and its file.
+context_frame_drop_texts: fn(node: I64) {
+    if ((sync_load(wrapping(node + CONTEXT_FRAME_FLAGS)) & CONTEXT_FRAME_FLAG_BORROWED_TEXT) == I64{0} && sync_load(wrapping(node + CONTEXT_FRAME_TEXT)) != I64{0}) {
+        jet_rt_string_drop(wrapping(node + CONTEXT_FRAME_TEXT_VALUE))
+    }
+    jet_rt_string_drop(wrapping(node + CONTEXT_FRAME_FILE))
+}
+
+// Promotes any borrowed-text frame nodes on `head` to owned String values
+// before a spawned child task retains and shares the chain.
+context_frame_materialize_borrowed: fn(head: I64) {
+    ^at: head
+    loop at != (I64{0}) {
+        if ((sync_load(wrapping(at + CONTEXT_NODE_KEY)) & CONTEXT_KEY_MASK) == CONTEXT_FRAME_KEY) {
+            flags: sync_load(wrapping(at + CONTEXT_FRAME_FLAGS))
+            if ((flags & CONTEXT_FRAME_FLAG_BORROWED_TEXT) != I64{0}) {
+                text: sync_load(wrapping(at + CONTEXT_FRAME_TEXT))
+                if (text != I64{0}) {
+                    owned: wrapping(at + CONTEXT_FRAME_TEXT_VALUE)
+                    jet_rt_string_clone_into(owned, text)
+                    sync_store(wrapping(at + CONTEXT_FRAME_TEXT), owned)
+                }
+                sync_store(wrapping(at + CONTEXT_FRAME_FLAGS), flags & wrapping(I64{0} - I64{1} - CONTEXT_FRAME_FLAG_BORROWED_TEXT))
+            }
+        }
+        at = sync_load(wrapping(at + CONTEXT_NODE_NEXT))
+    }
+}
+
+// Drops a runtime-allocated imperative context node (release helper == 0).
+context_imperative_node_free: fn(node: I64) {
+    key: sync_load(wrapping(node + CONTEXT_NODE_KEY)) & CONTEXT_KEY_MASK
+    if (key == CONTEXT_DIR_KEY) {
+        jet_rt_string_drop(wrapping(node + I64{40}))
+        jet_rt_free(node, CONTEXT_DIR_NODE_BYTES, I64{8})
+        return
+    }
+    if (key == CONTEXT_FRAME_KEY) {
+        context_frame_drop_texts(node)
+        jet_rt_free(node, CONTEXT_FRAME_BYTES, I64{8})
+        return
+    }
+    if (key == CONTEXT_ENV_KEY) {
+        len: sync_load(wrapping(node + I64{40}))
+        cap: sync_load(wrapping(node + I64{48}))
+        buf_data: sync_load(wrapping(node + I64{56}))
+        ^at: I64{0}
+        loop at < len {
+            row: wrapping(buf_data + at * CONTEXT_ENV_ROW)
+            jet_rt_string_drop(row)
+            jet_rt_string_drop(wrapping(row + CONTEXT_ENV_ROW_VALUE))
+            at += I64{1}
+        }
+        if (cap > I64{0} && buf_data != I64{0}) { jet_rt_free(buf_data, wrapping(cap * CONTEXT_ENV_ROW), I64{8}) }
+        jet_rt_free(node, I64{64}, I64{8})
+    }
+}
+
+// Clones an imperative node (with refcount 1 and next == 0) for copy-on-write
+// when a spawned task shares the parent's chain via context_inherit.
+context_imperative_node_clone: fn(node: I64) -> I64 {
+    raw_key: sync_load(wrapping(node + CONTEXT_NODE_KEY))
+    key: raw_key & CONTEXT_KEY_MASK
+    if (key == CONTEXT_DIR_KEY) {
+        fresh: jet_rt_alloc(CONTEXT_DIR_NODE_BYTES, I64{8})
+        sync_store(fresh, I64{1})
+        sync_store(wrapping(fresh + I64{8}), I64{0})
+        sync_store(wrapping(fresh + CONTEXT_NODE_RELEASE), I64{0})
+        sync_store(wrapping(fresh + CONTEXT_NODE_KEY), raw_key)
+        sync_store(wrapping(fresh + CONTEXT_NODE_NEXT), I64{0})
+        jet_rt_string_clone_into(wrapping(fresh + I64{40}), wrapping(node + I64{40}))
+        return fresh
+    }
+    if (key == CONTEXT_FRAME_KEY) {
+        fresh: jet_rt_alloc(CONTEXT_FRAME_BYTES, I64{8})
+        sync_store(fresh, I64{1})
+        sync_store(wrapping(fresh + CONTEXT_FRAME_FLAGS), I64{0})
+        sync_store(wrapping(fresh + CONTEXT_NODE_RELEASE), I64{0})
+        sync_store(wrapping(fresh + CONTEXT_NODE_KEY), raw_key)
+        sync_store(wrapping(fresh + CONTEXT_NODE_NEXT), I64{0})
+        context_frame_put_texts(fresh, sync_load(wrapping(node + CONTEXT_FRAME_TEXT)), wrapping(node + CONTEXT_FRAME_FILE))
+        sync_store(wrapping(fresh + CONTEXT_FRAME_LINE), sync_load(wrapping(node + CONTEXT_FRAME_LINE)))
+        sync_store(wrapping(fresh + CONTEXT_FRAME_ID), sync_load(wrapping(node + CONTEXT_FRAME_ID)))
+        sync_store(wrapping(fresh + CONTEXT_FRAME_START), sync_load(wrapping(node + CONTEXT_FRAME_START)))
+        sync_store(wrapping(fresh + CONTEXT_FRAME_KIND), sync_load(wrapping(node + CONTEXT_FRAME_KIND)))
+        return fresh
+    }
+    len: sync_load(wrapping(node + I64{40}))
+    cap: if (len < I64{4}) { I64{4} } else { len }
+    data_value: jet_rt_alloc(wrapping(cap * CONTEXT_ENV_ROW), I64{8})
+    src: sync_load(wrapping(node + I64{56}))
+    ^at: I64{0}
+    loop at < len {
+        srow: wrapping(src + at * CONTEXT_ENV_ROW)
+        drow: wrapping(data_value + at * CONTEXT_ENV_ROW)
+        jet_rt_string_clone_into(drow, srow)
+        jet_rt_string_clone_into(wrapping(drow + CONTEXT_ENV_ROW_VALUE), wrapping(srow + CONTEXT_ENV_ROW_VALUE))
+        at += I64{1}
+    }
+    fresh: jet_rt_alloc(I64{64}, I64{8})
+    sync_store(fresh, I64{1})
+    sync_store(wrapping(fresh + I64{8}), I64{0})
+    sync_store(wrapping(fresh + CONTEXT_NODE_RELEASE), I64{0})
+    sync_store(wrapping(fresh + CONTEXT_NODE_KEY), raw_key)
+    sync_store(wrapping(fresh + CONTEXT_NODE_NEXT), I64{0})
+    sync_store(wrapping(fresh + I64{40}), len)
+    sync_store(wrapping(fresh + I64{48}), cap)
+    sync_store(wrapping(fresh + I64{56}), data_value)
+    fresh
+}
 
 // Drops one reference to `node` (0: none); a last owner's release helper
 // drops its value and frees it, and its reference to the next node goes
 // the same way.
-values_release: fn(node: I64) {
+context_values_release: fn(node: I64) {
     ^at: node
     loop at != (I64{0}) {
-        if !closure_refs.jet_rt_native_closure_unref(at) {
+        if !jet_rt_native_closure_unref(at) {
             return
         }
-        next: sync_load(wrapping(at + NODE_NEXT))
-        release: sync_load(wrapping(at + NODE_RELEASE))
-        if (release == I64{0}) { imperative_node_free(at) } else {
-            before: scheduler.jet_scheduler_native_status()
+        next: sync_load(wrapping(at + CONTEXT_NODE_NEXT))
+        release: sync_load(wrapping(at + CONTEXT_NODE_RELEASE))
+        if (release == I64{0}) { context_imperative_node_free(at) } else {
+            before: jet_scheduler_native_status()
             coll_call1_unit(release, at)
-            hook_checks_arm(before)
+            scheduler_hook_checks_arm(before)
         }
         at = next
     }
 }
 
+// OS getcwd(2) as an owned String, or 0 on failure. Used only as the base when
+// no `#Context(dir:)` is active on the current task.
+context_os_getcwd: fn() -> I64 {
+    ^capacity: I64{512}
+    loop {
+        bytes: jet_rt_alloc(capacity, I64{8})
+        result: host_sys_getcwd(bytes, capacity)
+        if (result > I64{0}) {
+            if (rt_text_byte(bytes) == I64{47}) {
+                text: rt_text_lossy(bytes, result - I64{1})
+                jet_rt_free(bytes, capacity, I64{8})
+                return text
+            }
+            jet_rt_free(bytes, capacity, I64{8})
+            return I64{0}
+        }
+        jet_rt_free(bytes, capacity, I64{8})
+        if (result != I64{-34}) { return I64{0} }
+        capacity *= I64{2}
+    }
+}
+
+// Lexically normalize an absolute POSIX path (`bytes[0..<length]`, starting
+// with '/'): collapses duplicate '/', '/./', and '/../', stripping a trailing
+// '/' except for "/". Returns an owned String.
+context_dir_normalize: fn(bytes: I64, length: I64) -> I64 {
+    // Store (start, len) of each kept path segment in a scratch array.
+    ^seg_cap: I64{16}
+    ^segs: jet_rt_alloc(wrapping(seg_cap * I64{16}), I64{8})
+    ^seg_len: I64{0}
+    ^at: I64{0}
+    loop at < length {
+        loop at < length && rt_text_byte(wrapping(bytes + at)) == (I64{47}) { at += I64{1} }
+        start: at
+        loop at < length && rt_text_byte(wrapping(bytes + at)) != (I64{47}) { at += I64{1} }
+        part_len: at - start
+        if (part_len == I64{0}) { skip }
+        if (part_len == I64{1} && rt_text_byte(wrapping(bytes + start)) == I64{46}) { skip }
+        if (part_len == I64{2} && rt_text_byte(wrapping(bytes + start)) == I64{46} && rt_text_byte(wrapping(wrapping(bytes + start) + I64{1})) == I64{46}) {
+            if (seg_len > I64{0}) { seg_len -= I64{1} }
+            skip
+        }
+        if (seg_len == seg_cap) {
+            grown: seg_cap * I64{2}
+            next_segs: jet_rt_alloc(wrapping(grown * I64{16}), I64{8})
+            coll_copy(segs, next_segs, wrapping(seg_cap * I64{16}))
+            jet_rt_free(segs, wrapping(seg_cap * I64{16}), I64{8})
+            segs = next_segs
+            seg_cap = grown
+        }
+        row: wrapping(segs + seg_len * I64{16})
+        rt_text_store(row, start)
+        rt_text_store(wrapping(row + I64{8}), part_len)
+        seg_len += I64{1}
+    }
+    builder: jet_rt_string_builder_new()
+    if (seg_len == I64{0}) { jet_rt_string_builder_push(builder, rt_static_text("/")) } else {
+        ^i: I64{0}
+        loop i < seg_len {
+            row: wrapping(segs + i * I64{16})
+            jet_rt_string_builder_push(builder, rt_static_text("/"))
+            rt_text_append(builder, wrapping(bytes + rt_text_word(row)), rt_text_word(wrapping(row + I64{8})))
+            i += I64{1}
+        }
+    }
+    jet_rt_free(segs, wrapping(seg_cap * I64{16}), I64{8})
+    builder
+}
+
 // Resolve `raw` (borrowed String) against the current task's working directory
 // (or OS getcwd) into a normalized absolute String value at `out`, which is
 // neither `raw` nor the current directory's value.
-dir_resolve_into: fn(out: I64, raw: I64) {
+context_dir_resolve_into: fn(out: I64, raw: I64) {
     len: rt_text_len(raw)
     data_value: rt_text_data(raw)
     if (len > I64{0} && rt_text_byte(data_value) == I64{47}) {
-        rt_text_settle(out, dir_normalize(data_value, len))
+        rt_text_settle(out, context_dir_normalize(data_value, len))
         return
     }
-    cur: dir_current()
-    os: if (cur == I64{0}) { os_getcwd() } else { I64{0} }
+    cur: context_dir_current()
+    os: if (cur == I64{0}) { context_os_getcwd() } else { I64{0} }
     if (cur == I64{0} && os == I64{0}) {
-        text_mod.jet_rt_string_clone_into(out, raw)
+        jet_rt_string_clone_into(out, raw)
         return
     }
     if (len == I64{0}) {
-        if (cur != I64{0}) { text_mod.jet_rt_string_clone_into(out, cur) } else { rt_text_settle(out, os) }
+        if (cur != I64{0}) { jet_rt_string_clone_into(out, cur) } else { rt_text_settle(out, os) }
         return
     }
-    joined: text_mod.jet_rt_string_builder_new()
-    text_mod.jet_rt_string_builder_push(joined, if (cur != I64{0}) { cur } else { os })
-    text_mod.jet_rt_string_builder_push(joined, rt_static_text("/"))
-    text_mod.jet_rt_string_builder_push(joined, raw)
-    if (os != I64{0}) { text_mod.jet_rt_string_drop(os) }
-    rt_text_settle(out, dir_normalize(rt_text_data(joined), rt_text_len(joined)))
-    text_mod.jet_rt_string_drop(joined)
+    joined: jet_rt_string_builder_new()
+    jet_rt_string_builder_push(joined, if (cur != I64{0}) { cur } else { os })
+    jet_rt_string_builder_push(joined, rt_static_text("/"))
+    jet_rt_string_builder_push(joined, raw)
+    if (os != I64{0}) { jet_rt_string_drop(os) }
+    rt_text_settle(out, context_dir_normalize(rt_text_data(joined), rt_text_len(joined)))
+    jet_rt_string_drop(joined)
 }
 
 // The innermost task-context working directory String (borrowed: the address
 // of its node's value), or 0 when no `#Context(dir:)` or task-local chdir is
 // active on this task.
-dir_current: fn() -> I64 {
-    base: base2()
-    if (base == I64{0} || base == detached_base()) { return I64{0} }
-    record: sync_load(wrapping(base + TCB_SLOT))
+context_dir_current: fn() -> I64 {
+    base: thread_base()
+    if (base == I64{0} || base == thread_detached_base()) { return I64{0} }
+    record: sync_load(wrapping(base + CONTEXT_TCB_SLOT))
     if (record == I64{0}) { return I64{0} }
-    ^at: sync_load(wrapping(record + VALUES))
+    ^at: sync_load(wrapping(record + CONTEXT_VALUES))
     loop at != (I64{0}) {
-        if ((sync_load(wrapping(at + NODE_KEY)) & KEY_MASK) == DIR_KEY) {
+        if ((sync_load(wrapping(at + CONTEXT_NODE_KEY)) & CONTEXT_KEY_MASK) == CONTEXT_DIR_KEY) {
             return wrapping(at + I64{40})
         }
-        at = sync_load(wrapping(at + NODE_NEXT))
+        at = sync_load(wrapping(at + CONTEXT_NODE_NEXT))
     }
     I64{0}
 }
 
+// Move the String value at `resolved` into this task's imperative working
+// directory without calling OS chdir(2); `resolved` is left moved-from.
+context_dir_set_imperative: fn(resolved: I64) {
+    head_slot: wrapping(context_current() + CONTEXT_VALUES)
+    head: sync_load(head_slot)
+    if (head != I64{0} && sync_load(wrapping(head + CONTEXT_NODE_KEY)) == (CONTEXT_DIR_KEY | CONTEXT_IMPERATIVE_FLAG) && sync_load(head) == I64{1}) {
+        jet_rt_string_drop(wrapping(head + I64{40}))
+        rt_text_move_words(wrapping(head + I64{40}), resolved)
+        return
+    }
+    node: jet_rt_alloc(CONTEXT_DIR_NODE_BYTES, I64{8})
+    sync_store(node, I64{1})
+    sync_store(wrapping(node + I64{8}), I64{0})
+    sync_store(wrapping(node + CONTEXT_NODE_RELEASE), I64{0})
+    sync_store(wrapping(node + CONTEXT_NODE_KEY), CONTEXT_DIR_KEY | CONTEXT_IMPERATIVE_FLAG)
+    sync_store(wrapping(node + CONTEXT_NODE_NEXT), head)
+    rt_text_move_words(wrapping(node + I64{40}), resolved)
+    sync_store(head_slot, node)
+}
+
 // Whether `val` (String) is the 1-byte "\0" unset tombstone.
-env_is_tombstone: fn(val: I64) -> Bool {
+context_env_is_tombstone: fn(val: I64) -> Bool {
     rt_text_len(val) == I64{1} && rt_text_byte(rt_text_data(val)) == I64{0}
+}
+
+// The 1-byte "\0" unset tombstone, as an inline String value at `out`.
+context_env_tombstone_into: fn(out: I64) {
+    rt_text_store(out, I64{0})
+    rt_text_store(wrapping(out + I64{8}), I64{0})
+    rt_text_store(wrapping(out + I64{16}), RT_TEXT_VALUE_INLINE | (I64{1} << I64{56}))
+}
+
+// An overlay row's value at `out`: a clone of the borrowed `value`, or the
+// unset tombstone for 0.
+context_env_value_into: fn(out: I64, value: I64) {
+    if (value == I64{0}) { context_env_tombstone_into(out) } else { jet_rt_string_clone_into(out, value) }
+}
+
+// Validate every entry of a `#Context(env: ...)` node before linking it.
+context_env_validate_node: fn(node: I64) {
+    len: sync_load(wrapping(node + I64{40}))
+    data_value: sync_load(wrapping(node + I64{56}))
+    ^at: I64{0}
+    loop at < len {
+        row: wrapping(data_value + at * CONTEXT_ENV_ROW)
+        k: row
+        v: wrapping(row + CONTEXT_ENV_ROW_VALUE)
+        if !logical_environment_valid_name(k) {
+            walk_panic(rt_static_text("#Context(env:): invalid environment variable name"))
+            return
+        }
+        if walk_has_nul(rt_text_data(v), rt_text_len(v)) {
+            walk_panic(rt_static_text("#Context(env:): invalid environment variable value"))
+            return
+        }
+        at += I64{1}
+    }
 }
 
 // Look up `(bytes, length)` across this task's `CONTEXT_ENV_KEY` chain
 // innermost-first: returns a borrowed value String (>0, the address of its
 // entry's value), CONTEXT_ENV_UNSET (-1) if explicitly unset, or 0 to fall
 // through to the base environment.
-env_lookup: fn(bytes: I64, length: I64) -> I64 {
-    base: base2()
-    if (base == I64{0} || base == detached_base()) { return I64{0} }
-    record: sync_load(wrapping(base + TCB_SLOT))
+context_env_lookup: fn(bytes: I64, length: I64) -> I64 {
+    base: thread_base()
+    if (base == I64{0} || base == thread_detached_base()) { return I64{0} }
+    record: sync_load(wrapping(base + CONTEXT_TCB_SLOT))
     if (record == I64{0}) { return I64{0} }
-    ^at: sync_load(wrapping(record + VALUES))
+    ^at: sync_load(wrapping(record + CONTEXT_VALUES))
     loop at != (I64{0}) {
-        if ((sync_load(wrapping(at + NODE_KEY)) & KEY_MASK) == ENV_KEY) {
+        if ((sync_load(wrapping(at + CONTEXT_NODE_KEY)) & CONTEXT_KEY_MASK) == CONTEXT_ENV_KEY) {
             len: sync_load(wrapping(at + I64{40}))
             buf_data: sync_load(wrapping(at + I64{56}))
             ^i: len - I64{1}
             loop i >= (I64{0}) {
-                row: wrapping(buf_data + i * ENV_ROW)
+                row: wrapping(buf_data + i * CONTEXT_ENV_ROW)
                 if (rt_text_len(row) == length && rt_text_equal_bytes(rt_text_data(row), bytes, length)) {
-                    v: wrapping(row + ENV_ROW_VALUE)
-                    if env_is_tombstone(v) { return ENV_UNSET }
+                    v: wrapping(row + CONTEXT_ENV_ROW_VALUE)
+                    if context_env_is_tombstone(v) { return CONTEXT_ENV_UNSET }
                     return v
                 }
                 i -= I64{1}
             }
         }
-        at = sync_load(wrapping(at + NODE_NEXT))
+        at = sync_load(wrapping(at + CONTEXT_NODE_NEXT))
     }
     I64{0}
 }
@@ -1029,22 +635,22 @@ env_lookup: fn(bytes: I64, length: I64) -> I64 {
 // Update or insert `(key, value)` (value == 0 -> unset tombstone) in this
 // task's imperative `CONTEXT_ENV_KEY` overlay (mutating in place when the head
 // is an unshared imperative env node, else pushing a fresh imperative node).
-env_set_imperative: fn(key: I64, value: I64) {
-    head_slot: wrapping(current2() + VALUES)
+context_env_set_imperative: fn(key: I64, value: I64) {
+    head_slot: wrapping(context_current() + CONTEXT_VALUES)
     head: sync_load(head_slot)
-    if (head != I64{0} && sync_load(wrapping(head + NODE_KEY)) == (ENV_KEY | IMPERATIVE_FLAG) && sync_load(head) == I64{1}) {
+    if (head != I64{0} && sync_load(wrapping(head + CONTEXT_NODE_KEY)) == (CONTEXT_ENV_KEY | CONTEXT_IMPERATIVE_FLAG) && sync_load(head) == I64{1}) {
         len: sync_load(wrapping(head + I64{40}))
         cap: sync_load(wrapping(head + I64{48}))
         ^buf_data: sync_load(wrapping(head + I64{56}))
         ^i: I64{0}
         loop i < len {
-            row: wrapping(buf_data + i * ENV_ROW)
-            if text_mod.jet_rt_string_eq(row, key) {
-                slot: wrapping(row + ENV_ROW_VALUE)
+            row: wrapping(buf_data + i * CONTEXT_ENV_ROW)
+            if jet_rt_string_eq(row, key) {
+                slot: wrapping(row + CONTEXT_ENV_ROW_VALUE)
                 // Setting a row to its own value (a lookup's borrow) changes nothing.
                 if (value != slot) {
-                    text_mod.jet_rt_string_drop(slot)
-                    env_value_into(slot, value)
+                    jet_rt_string_drop(slot)
+                    context_env_value_into(slot, value)
                 }
                 return
             }
@@ -1052,30 +658,30 @@ env_set_imperative: fn(key: I64, value: I64) {
         }
         if (len == cap) {
             grown: if (cap == I64{0}) { I64{4} } else { cap * I64{2} }
-            next_data: alloc.jet_rt_alloc(wrapping(grown * ENV_ROW), I64{8})
-            if (len > I64{0}) { coll_copy(buf_data, next_data, wrapping(len * ENV_ROW)) }
+            next_data: jet_rt_alloc(wrapping(grown * CONTEXT_ENV_ROW), I64{8})
+            if (len > I64{0}) { coll_copy(buf_data, next_data, wrapping(len * CONTEXT_ENV_ROW)) }
             if (cap > I64{0} && buf_data != I64{0}) {
-                alloc.jet_rt_free(buf_data, wrapping(cap * ENV_ROW), I64{8})
+                jet_rt_free(buf_data, wrapping(cap * CONTEXT_ENV_ROW), I64{8})
             }
             buf_data = next_data
             sync_store(wrapping(head + I64{48}), grown)
             sync_store(wrapping(head + I64{56}), buf_data)
         }
-        row: wrapping(buf_data + len * ENV_ROW)
-        text_mod.jet_rt_string_clone_into(row, key)
-        env_value_into(wrapping(row + ENV_ROW_VALUE), value)
+        row: wrapping(buf_data + len * CONTEXT_ENV_ROW)
+        jet_rt_string_clone_into(row, key)
+        context_env_value_into(wrapping(row + CONTEXT_ENV_ROW_VALUE), value)
         sync_store(wrapping(head + I64{40}), len + I64{1})
         return
     }
-    data_value: alloc.jet_rt_alloc(I64{4} * ENV_ROW, I64{8})
-    text_mod.jet_rt_string_clone_into(data_value, key)
-    env_value_into(wrapping(data_value + ENV_ROW_VALUE), value)
-    node: alloc.jet_rt_alloc(I64{64}, I64{8})
+    data_value: jet_rt_alloc(I64{4} * CONTEXT_ENV_ROW, I64{8})
+    jet_rt_string_clone_into(data_value, key)
+    context_env_value_into(wrapping(data_value + CONTEXT_ENV_ROW_VALUE), value)
+    node: jet_rt_alloc(I64{64}, I64{8})
     sync_store(node, I64{1})
     sync_store(wrapping(node + I64{8}), I64{0})
-    sync_store(wrapping(node + NODE_RELEASE), I64{0})
-    sync_store(wrapping(node + NODE_KEY), ENV_KEY | IMPERATIVE_FLAG)
-    sync_store(wrapping(node + NODE_NEXT), head)
+    sync_store(wrapping(node + CONTEXT_NODE_RELEASE), I64{0})
+    sync_store(wrapping(node + CONTEXT_NODE_KEY), CONTEXT_ENV_KEY | CONTEXT_IMPERATIVE_FLAG)
+    sync_store(wrapping(node + CONTEXT_NODE_NEXT), head)
     sync_store(wrapping(node + I64{40}), I64{1})
     sync_store(wrapping(node + I64{48}), I64{4})
     sync_store(wrapping(node + I64{56}), data_value)
@@ -1085,30 +691,30 @@ env_set_imperative: fn(key: I64, value: I64) {
 // Collect all `CONTEXT_ENV_KEY` nodes of this task in outermost-to-innermost
 // order into a newly allocated buffer (caller frees `count * 8` bytes).
 // Writes count to `out_count` and returns buffer pointer (0 when count == 0).
-env_nodes_outer_to_inner: fn(out_count: I64) -> I64 {
+context_env_nodes_outer_to_inner: fn(out_count: I64) -> I64 {
     rt_text_store(out_count, I64{0})
-    base: base2()
-    if (base == I64{0} || base == detached_base()) { return I64{0} }
-    record: sync_load(wrapping(base + TCB_SLOT))
+    base: thread_base()
+    if (base == I64{0} || base == thread_detached_base()) { return I64{0} }
+    record: sync_load(wrapping(base + CONTEXT_TCB_SLOT))
     if (record == I64{0}) { return I64{0} }
     ^count: I64{0}
-    ^at: sync_load(wrapping(record + VALUES))
+    ^at: sync_load(wrapping(record + CONTEXT_VALUES))
     loop at != (I64{0}) {
-        if ((sync_load(wrapping(at + NODE_KEY)) & KEY_MASK) == ENV_KEY) {
+        if ((sync_load(wrapping(at + CONTEXT_NODE_KEY)) & CONTEXT_KEY_MASK) == CONTEXT_ENV_KEY) {
             count += I64{1}
         }
-        at = sync_load(wrapping(at + NODE_NEXT))
+        at = sync_load(wrapping(at + CONTEXT_NODE_NEXT))
     }
     if (count == I64{0}) { return I64{0} }
-    buf: alloc.jet_rt_alloc(wrapping(count * I64{8}), I64{8})
+    buf: jet_rt_alloc(wrapping(count * I64{8}), I64{8})
     ^pos: count - I64{1}
-    at = sync_load(wrapping(record + VALUES))
+    at = sync_load(wrapping(record + CONTEXT_VALUES))
     loop at != (I64{0}) {
-        if ((sync_load(wrapping(at + NODE_KEY)) & KEY_MASK) == ENV_KEY) {
+        if ((sync_load(wrapping(at + CONTEXT_NODE_KEY)) & CONTEXT_KEY_MASK) == CONTEXT_ENV_KEY) {
             rt_text_store(wrapping(buf + pos * I64{8}), at)
             pos -= I64{1}
         }
-        at = sync_load(wrapping(at + NODE_NEXT))
+        at = sync_load(wrapping(at + CONTEXT_NODE_NEXT))
     }
     rt_text_store(out_count, count)
     buf
@@ -1116,87 +722,169 @@ env_nodes_outer_to_inner: fn(out_count: I64) -> I64 {
 
 // The current task's Context record, or 0 on a detached or uninitialized
 // thread (such as standalone C runtime tests without a TCB).
-current_safe: fn() -> I64 {
-    base: base2()
-    if (base == I64{0} || base == detached_base()) { return I64{0} }
-    sync_load(wrapping(base + TCB_SLOT))
+context_current_safe: fn() -> I64 {
+    base: thread_base()
+    if (base == I64{0} || base == thread_detached_base()) { return I64{0} }
+    sync_load(wrapping(base + CONTEXT_TCB_SLOT))
+}
+
+// Pop a cached 128-byte frame node from this thread's zone ring freelist,
+// allocating from the heap only when the pool is empty (at most once per
+// nesting depth per thread).
+#Inline(Always) context_frame_node_take: fn(ring: I64) -> I64 {
+    if (ring != I64{0}) {
+        slot: wrapping(ring + PERF_ZONE_FRAME_POOL)
+        cached: rt_text_word(slot)
+        if (cached != I64{0}) {
+            rt_text_store(slot, rt_text_word(wrapping(cached + CONTEXT_NODE_NEXT)))
+            count_slot: wrapping(ring + PERF_ZONE_FRAME_POOL_COUNT)
+            rt_text_store(count_slot, wrapping(rt_text_word(count_slot) - I64{1}))
+            return cached
+        }
+    }
+    jet_rt_alloc(CONTEXT_FRAME_BYTES, I64{8})
+}
+
+// Recycle an unshared 128-byte frame node onto this thread's zone ring freelist
+// up to CONTEXT_FRAME_POOL_LIMIT, freeing to the heap when full or when no
+// ring is installed on this thread.
+#Inline(Always) context_frame_node_give: fn(ring: I64, node: I64) {
+    if (ring != I64{0}) {
+        count_slot: wrapping(ring + PERF_ZONE_FRAME_POOL_COUNT)
+        count: rt_text_word(count_slot)
+        if (count < CONTEXT_FRAME_POOL_LIMIT) {
+            slot: wrapping(ring + PERF_ZONE_FRAME_POOL)
+            rt_text_store(wrapping(node + CONTEXT_NODE_NEXT), rt_text_word(slot))
+            rt_text_store(slot, node)
+            rt_text_store(count_slot, wrapping(count + I64{1}))
+            return
+        }
+    }
+    jet_rt_free(node, CONTEXT_FRAME_BYTES, I64{8})
 }
 
 // Fast zero-allocation push for lexical perf zones whose caller (`Zone`) keeps
 // `text` alive until `context_frame_pop_borrowed_fast` runs. If a child task
 // is spawned while active, `context_inherit` materializes `text` into an owned
 // clone before sharing the chain.
-#Inline(Always) frame_push_borrowed: fn(ring: I64, text: I64, id: I64, start_ns: I64, kind: I64) {
-    base: base2()
-    if (base == I64{0} || base == detached_base()) {
+#Inline(Always) context_frame_push_borrowed: fn(ring: I64, text: I64, id: I64, start_ns: I64, kind: I64) {
+    base: thread_base()
+    if (base == I64{0} || base == thread_detached_base()) {
         return
     }
-    record: rt_text_word(wrapping(base + TCB_SLOT))
+    record: rt_text_word(wrapping(base + CONTEXT_TCB_SLOT))
     if (record == I64{0}) {
         return
     }
-    head_slot: wrapping(record + VALUES)
+    head_slot: wrapping(record + CONTEXT_VALUES)
     head: rt_text_word(head_slot)
-    node: frame_node_take(ring)
+    node: context_frame_node_take(ring)
     rt_text_store(node, I64{1})
-    rt_text_store(wrapping(node + FRAME_FLAGS), FRAME_FLAG_BORROWED_TEXT)
-    rt_text_store(wrapping(node + NODE_RELEASE), I64{0})
-    rt_text_store(wrapping(node + NODE_KEY), FRAME_KEY | IMPERATIVE_FLAG)
-    rt_text_store(wrapping(node + NODE_NEXT), head)
-    rt_text_store(wrapping(node + FRAME_TEXT), text)
-    rt_text_put_inline(wrapping(node + FRAME_FILE), I64{0}, I64{0})
-    rt_text_store(wrapping(node + FRAME_LINE), I64{0})
-    rt_text_store(wrapping(node + FRAME_ID), id)
-    rt_text_store(wrapping(node + FRAME_START), start_ns)
-    rt_text_store(wrapping(node + FRAME_KIND), kind)
+    rt_text_store(wrapping(node + CONTEXT_FRAME_FLAGS), CONTEXT_FRAME_FLAG_BORROWED_TEXT)
+    rt_text_store(wrapping(node + CONTEXT_NODE_RELEASE), I64{0})
+    rt_text_store(wrapping(node + CONTEXT_NODE_KEY), CONTEXT_FRAME_KEY | CONTEXT_IMPERATIVE_FLAG)
+    rt_text_store(wrapping(node + CONTEXT_NODE_NEXT), head)
+    rt_text_store(wrapping(node + CONTEXT_FRAME_TEXT), text)
+    rt_text_put_inline(wrapping(node + CONTEXT_FRAME_FILE), I64{0}, I64{0})
+    rt_text_store(wrapping(node + CONTEXT_FRAME_LINE), I64{0})
+    rt_text_store(wrapping(node + CONTEXT_FRAME_ID), id)
+    rt_text_store(wrapping(node + CONTEXT_FRAME_START), start_ns)
+    rt_text_store(wrapping(node + CONTEXT_FRAME_KIND), kind)
     sync_store(head_slot, node)
 }
 
 // Fast zero-allocation head pop for unshared borrowed-text perf zones; falls
 // back to `context_frame_pop_match` when out-of-order or shared with a child.
-#Inline(Always) frame_pop_borrowed_fast: fn(match_kind: I64, match_id: I64) {
-    base: base2()
-    if (base == I64{0} || base == detached_base()) {
+#Inline(Always) context_frame_pop_borrowed_fast: fn(match_kind: I64, match_id: I64) {
+    base: thread_base()
+    if (base == I64{0} || base == thread_detached_base()) {
         return
     }
-    record: rt_text_word(wrapping(base + TCB_SLOT))
+    record: rt_text_word(wrapping(base + CONTEXT_TCB_SLOT))
     if (record == I64{0}) {
         return
     }
-    head_slot: wrapping(record + VALUES)
+    head_slot: wrapping(record + CONTEXT_VALUES)
     head: rt_text_word(head_slot)
-    if (head != I64{0} && rt_text_word(wrapping(head + NODE_KEY)) == (FRAME_KEY | IMPERATIVE_FLAG) && rt_text_word(wrapping(head + FRAME_KIND)) == match_kind && rt_text_word(wrapping(head + FRAME_ID)) == match_id && sync_load(head) == I64{1} && rt_text_word(wrapping(head + FRAME_FLAGS)) == FRAME_FLAG_BORROWED_TEXT) {
-        sync_store(head_slot, rt_text_word(wrapping(head + NODE_NEXT)))
-        frame_node_give(rt_text_word(wrapping(base + PERF_ZONE_TCB_RING)), head)
+    if (head != I64{0} && rt_text_word(wrapping(head + CONTEXT_NODE_KEY)) == (CONTEXT_FRAME_KEY | CONTEXT_IMPERATIVE_FLAG) && rt_text_word(wrapping(head + CONTEXT_FRAME_KIND)) == match_kind && rt_text_word(wrapping(head + CONTEXT_FRAME_ID)) == match_id && sync_load(head) == I64{1} && rt_text_word(wrapping(head + CONTEXT_FRAME_FLAGS)) == CONTEXT_FRAME_FLAG_BORROWED_TEXT) {
+        sync_store(head_slot, rt_text_word(wrapping(head + CONTEXT_NODE_NEXT)))
+        context_frame_node_give(rt_text_word(wrapping(base + PERF_ZONE_TCB_RING)), head)
         return
     }
-    ^_: frame_pop_match(match_kind, match_id, I64{0}, I64{0}, I64{0})
+    ^_: context_frame_pop_match(match_kind, match_id, I64{0}, I64{0}, I64{0})
 }
 
 // Push one unified breadcrumb frame node onto the current task's CONTEXT_VALUES
 // chain. Returns the frame's matching id (its initial node address when `id == 0`),
 // or 0 if no task context record is installed.
-frame_push: fn(text: I64, file: I64, line: I64, id: I64, start_ns: I64, kind: I64) -> I64 {
-    base: base2()
-    if (base == I64{0} || base == detached_base()) { return I64{0} }
-    record: sync_load(wrapping(base + TCB_SLOT))
+context_frame_push: fn(text: I64, file: I64, line: I64, id: I64, start_ns: I64, kind: I64) -> I64 {
+    base: thread_base()
+    if (base == I64{0} || base == thread_detached_base()) { return I64{0} }
+    record: sync_load(wrapping(base + CONTEXT_TCB_SLOT))
     if (record == I64{0}) { return I64{0} }
-    head_slot: wrapping(record + VALUES)
+    head_slot: wrapping(record + CONTEXT_VALUES)
     head: sync_load(head_slot)
-    node: frame_node_take(rt_text_word(wrapping(base + PERF_ZONE_TCB_RING)))
+    node: context_frame_node_take(rt_text_word(wrapping(base + PERF_ZONE_TCB_RING)))
     assigned_id: if (id == I64{0}) { node } else { id }
     rt_text_store(node, I64{1})
-    rt_text_store(wrapping(node + FRAME_FLAGS), I64{0})
-    rt_text_store(wrapping(node + NODE_RELEASE), I64{0})
-    rt_text_store(wrapping(node + NODE_KEY), FRAME_KEY | IMPERATIVE_FLAG)
-    rt_text_store(wrapping(node + NODE_NEXT), head)
-    frame_put_texts(node, text, file)
-    rt_text_store(wrapping(node + FRAME_LINE), line)
-    rt_text_store(wrapping(node + FRAME_ID), assigned_id)
-    rt_text_store(wrapping(node + FRAME_START), start_ns)
-    rt_text_store(wrapping(node + FRAME_KIND), kind)
+    rt_text_store(wrapping(node + CONTEXT_FRAME_FLAGS), I64{0})
+    rt_text_store(wrapping(node + CONTEXT_NODE_RELEASE), I64{0})
+    rt_text_store(wrapping(node + CONTEXT_NODE_KEY), CONTEXT_FRAME_KEY | CONTEXT_IMPERATIVE_FLAG)
+    rt_text_store(wrapping(node + CONTEXT_NODE_NEXT), head)
+    context_frame_put_texts(node, text, file)
+    rt_text_store(wrapping(node + CONTEXT_FRAME_LINE), line)
+    rt_text_store(wrapping(node + CONTEXT_FRAME_ID), assigned_id)
+    rt_text_store(wrapping(node + CONTEXT_FRAME_START), start_ns)
+    rt_text_store(wrapping(node + CONTEXT_FRAME_KIND), kind)
     sync_store(head_slot, node)
     assigned_id
+}
+
+// Collect active CONTEXT_FRAME_KEY text strings from `start_node` down to the
+// chain tail in outermost-to-innermost order. Caller frees `count * 8` bytes.
+context_frame_texts_outer_to_inner: fn(start_node: I64, out_count: I64) -> I64 {
+    rt_text_store(out_count, I64{0})
+    ^count: I64{0}
+    ^at: start_node
+    loop at != (I64{0}) {
+        if ((sync_load(wrapping(at + CONTEXT_NODE_KEY)) & CONTEXT_KEY_MASK) == CONTEXT_FRAME_KEY && sync_load(wrapping(at + CONTEXT_FRAME_KIND)) >= I64{0}) {
+            count += I64{1}
+        }
+        at = sync_load(wrapping(at + CONTEXT_NODE_NEXT))
+    }
+    if (count == I64{0}) { return I64{0} }
+    buf: jet_rt_alloc(wrapping(count * I64{8}), I64{8})
+    ^pos: count - I64{1}
+    at = start_node
+    loop at != (I64{0}) {
+        if ((sync_load(wrapping(at + CONTEXT_NODE_KEY)) & CONTEXT_KEY_MASK) == CONTEXT_FRAME_KEY && sync_load(wrapping(at + CONTEXT_FRAME_KIND)) >= I64{0}) {
+            rt_text_store(wrapping(buf + pos * I64{8}), sync_load(wrapping(at + CONTEXT_FRAME_TEXT)))
+            pos -= I64{1}
+        }
+        at = sync_load(wrapping(at + CONTEXT_NODE_NEXT))
+    }
+    rt_text_store(out_count, count)
+    buf
+}
+
+// Build an owned canonical breadcrumb path `outer > inner` from `start_node`
+// down the chain, or 0 when no active frames exist.
+context_frame_build_path_from: fn(start_node: I64) -> I64 {
+    count_slot: jet_rt_alloc(I64{8}, I64{8})
+    texts: context_frame_texts_outer_to_inner(start_node, count_slot)
+    count: rt_text_word(count_slot)
+    jet_rt_free(count_slot, I64{8}, I64{8})
+    if (count == I64{0}) { return I64{0} }
+    builder: jet_rt_string_builder_new()
+    ^i: I64{0}
+    loop i < count {
+        if (i != I64{0}) { jet_rt_string_builder_push(builder, rt_static_text(" > ")) }
+        text: rt_text_word(wrapping(texts + i * I64{8}))
+        if (text != I64{0}) { jet_rt_string_builder_push(builder, text) }
+        i += I64{1}
+    }
+    jet_rt_free(texts, wrapping(count * I64{8}), I64{8})
+    builder
 }
 
 // Unlink the innermost active CONTEXT_FRAME_KEY node matching `match_kind`
@@ -1205,12 +893,12 @@ frame_push: fn(text: I64, file: I64, line: I64, id: I64, start_ns: I64, kind: I6
 // copy-on-write cloning when a spawned task shares an imperative prefix.
 // `out_text` (0: unwanted) receives a clone of the frame's text as a String
 // value (empty when it has none); `out_path` an owned breadcrumb path or 0.
-frame_pop_match: fn(match_kind: I64, match_id: I64, out_text: I64, out_start: I64, out_path: I64) -> Bool {
-    base: base2()
-    if (base == I64{0} || base == detached_base()) { return false }
-    record: sync_load(wrapping(base + TCB_SLOT))
+context_frame_pop_match: fn(match_kind: I64, match_id: I64, out_text: I64, out_start: I64, out_path: I64) -> Bool {
+    base: thread_base()
+    if (base == I64{0} || base == thread_detached_base()) { return false }
+    record: sync_load(wrapping(base + CONTEXT_TCB_SLOT))
     if (record == I64{0}) { return false }
-    head_slot: wrapping(record + VALUES)
+    head_slot: wrapping(record + CONTEXT_VALUES)
     head: sync_load(head_slot)
     if (head == I64{0}) { return false }
     ^prev: I64{0}
@@ -1218,37 +906,37 @@ frame_pop_match: fn(match_kind: I64, match_id: I64, out_text: I64, out_start: I6
     ^all_unshared: true
     ^all_imperative: true
     loop cur != (I64{0}) {
-        if ((sync_load(wrapping(cur + NODE_KEY)) & KEY_MASK) == FRAME_KEY && sync_load(wrapping(cur + FRAME_KIND)) == match_kind && (match_id == I64{0} || sync_load(wrapping(cur + FRAME_ID)) == match_id)) {
+        if ((sync_load(wrapping(cur + CONTEXT_NODE_KEY)) & CONTEXT_KEY_MASK) == CONTEXT_FRAME_KEY && sync_load(wrapping(cur + CONTEXT_FRAME_KIND)) == match_kind && (match_id == I64{0} || sync_load(wrapping(cur + CONTEXT_FRAME_ID)) == match_id)) {
             break
         }
         if (sync_load(cur) != I64{1}) { all_unshared = false }
-        if (sync_load(wrapping(cur + NODE_RELEASE)) != I64{0}) { all_imperative = false }
+        if (sync_load(wrapping(cur + CONTEXT_NODE_RELEASE)) != I64{0}) { all_imperative = false }
         prev = cur
-        cur = sync_load(wrapping(cur + NODE_NEXT))
+        cur = sync_load(wrapping(cur + CONTEXT_NODE_NEXT))
     }
     if (cur == I64{0}) { return false }
-    if (out_text != I64{0}) { text_put(out_text, sync_load(wrapping(cur + FRAME_TEXT))) }
+    if (out_text != I64{0}) { err_text_put(out_text, sync_load(wrapping(cur + CONTEXT_FRAME_TEXT))) }
     if (out_start != I64{0}) {
-        rt_text_store(out_start, sync_load(wrapping(cur + FRAME_START)))
+        rt_text_store(out_start, sync_load(wrapping(cur + CONTEXT_FRAME_START)))
     }
-    if (out_path != I64{0}) { rt_text_store(out_path, frame_build_path_from(cur)) }
-    after: sync_load(wrapping(cur + NODE_NEXT))
+    if (out_path != I64{0}) { rt_text_store(out_path, context_frame_build_path_from(cur)) }
+    after: sync_load(wrapping(cur + CONTEXT_NODE_NEXT))
     if (prev == I64{0}) {
         if (sync_load(cur) == I64{1}) {
             sync_store(head_slot, after)
-            frame_drop_texts(cur)
-            frame_node_give(rt_text_word(wrapping(base + PERF_ZONE_TCB_RING)), cur)
+            context_frame_drop_texts(cur)
+            context_frame_node_give(rt_text_word(wrapping(base + PERF_ZONE_TCB_RING)), cur)
             return true
         }
-        if after != (I64{0}) { closure_refs.jet_rt_native_closure_retain(after) }
+        if after != (I64{0}) { jet_rt_native_closure_retain(after) }
         sync_store(head_slot, after)
-        values_release(cur)
+        context_values_release(cur)
         return true
     }
     if all_unshared {
-        if after != (I64{0}) { closure_refs.jet_rt_native_closure_retain(after) }
-        sync_store(wrapping(prev + NODE_NEXT), after)
-        values_release(cur)
+        if after != (I64{0}) { jet_rt_native_closure_retain(after) }
+        sync_store(wrapping(prev + CONTEXT_NODE_NEXT), after)
+        context_values_release(cur)
         return true
     }
     if all_imperative {
@@ -1256,103 +944,304 @@ frame_pop_match: fn(match_kind: I64, match_id: I64, out_text: I64, out_start: I6
         ^new_tail: I64{0}
         ^walk: head
         loop walk != cur {
-            cloned: imperative_node_clone(walk)
+            cloned: context_imperative_node_clone(walk)
             if (new_head == I64{0}) { new_head = cloned } else {
-                sync_store(wrapping(new_tail + NODE_NEXT), cloned)
+                sync_store(wrapping(new_tail + CONTEXT_NODE_NEXT), cloned)
             }
             new_tail = cloned
-            walk = sync_load(wrapping(walk + NODE_NEXT))
+            walk = sync_load(wrapping(walk + CONTEXT_NODE_NEXT))
         }
-        if after != (I64{0}) { closure_refs.jet_rt_native_closure_retain(after) }
-        sync_store(wrapping(new_tail + NODE_NEXT), after)
+        if after != (I64{0}) { jet_rt_native_closure_retain(after) }
+        sync_store(wrapping(new_tail + CONTEXT_NODE_NEXT), after)
         sync_store(head_slot, new_head)
-        values_release(head)
+        context_values_release(head)
         return true
     }
-    sync_store(wrapping(cur + FRAME_KIND), I64{-1})
+    sync_store(wrapping(cur + CONTEXT_FRAME_KIND), I64{-1})
     true
+}
+
+// `#Frame(text) { ... }` entry: push a task-inherited breadcrumb frame.
+#Export(c) jet_ctx_push_frame: fn(text: I64, file: I64, line: I64) -> I64 {
+    ^start_ns: I64{0}
+    if (perf_spans_fd >= I64{0} || perf_zones_on != I64{0}) { start_ns = perf_zone_now() }
+    id: context_frame_push(text, file, line, I64{0}, start_ns, CONTEXT_FRAME_KIND_BLOCK)
+    observe_task_count(OBSERVE_TASK_SPANS, I64{1})
+    id
+}
+
+// `#Frame(text) { ... }` exit: record its perf zone row when profiling and pop
+// the frame from the current task's context chain.
+#Export(c) jet_ctx_pop_frame: fn(id: I64) {
+    profiling: perf_spans_fd >= I64{0} || perf_zones_on != I64{0}
+    if !profiling {
+        if context_frame_pop_match(CONTEXT_FRAME_KIND_BLOCK, id, I64{0}, I64{0}, I64{0}) {
+            observe_task_count(OBSERVE_TASK_SPANS, I64{-1})
+        }
+        return
+    }
+    out: jet_rt_alloc(I64{16}, I64{8})
+    rt_text_store(out, I64{0})
+    rt_text_store(wrapping(out + I64{8}), I64{0})
+    popped: context_frame_pop_match(CONTEXT_FRAME_KIND_BLOCK, id, I64{0}, out, wrapping(out + I64{8}))
+    if popped {
+        start_ns: rt_text_word(out)
+        path: rt_text_word(wrapping(out + I64{8}))
+        if (start_ns != I64{0} && path != I64{0}) {
+            perf_zone_row(PERF_ZONE_ZONE, start_ns, perf_zone_now(), path)
+        }
+        if (path != I64{0}) { jet_rt_string_drop(path) }
+        observe_task_count(OBSERVE_TASK_SPANS, I64{-1})
+    }
+    jet_rt_free(out, I64{16}, I64{8})
 }
 
 // Snapshot active CONTEXT_FRAME_KEY breadcrumbs innermost-first into a freshly
 // created Err's ERR_CONTEXT list.
-frame_snapshot_to_err: fn(err_ptr: I64) {
-    record: current_safe()
+context_frame_snapshot_to_err: fn(err_ptr: I64) {
+    record: context_current_safe()
     if (record == I64{0}) {
         return
     }
-    ^at: sync_load(wrapping(record + VALUES))
+    ^at: sync_load(wrapping(record + CONTEXT_VALUES))
     loop at != (I64{0}) {
-        if ((sync_load(wrapping(at + NODE_KEY)) & KEY_MASK) == FRAME_KEY && sync_load(wrapping(at + FRAME_KIND)) >= I64{0}) {
-            row: rows_append(wrapping(err_ptr + ERR_CONTEXT), ERR_CONTEXT_BYTES)
-            text_put(row, sync_load(wrapping(at + FRAME_TEXT)))
-            text_mod.jet_rt_string_clone_into(wrapping(row + ERR_ROW_SECOND), wrapping(at + FRAME_FILE))
-            rt_text_store(wrapping(row + ERR_ROW_WORDS), sync_load(wrapping(at + FRAME_LINE)) & I64{4294967295})
+        if ((sync_load(wrapping(at + CONTEXT_NODE_KEY)) & CONTEXT_KEY_MASK) == CONTEXT_FRAME_KEY && sync_load(wrapping(at + CONTEXT_FRAME_KIND)) >= I64{0}) {
+            row: err_rows_append(wrapping(err_ptr + ERR_CONTEXT), ERR_CONTEXT_BYTES)
+            err_text_put(row, sync_load(wrapping(at + CONTEXT_FRAME_TEXT)))
+            jet_rt_string_clone_into(wrapping(row + ERR_ROW_SECOND), wrapping(at + CONTEXT_FRAME_FILE))
+            rt_text_store(wrapping(row + ERR_ROW_WORDS), sync_load(wrapping(at + CONTEXT_FRAME_LINE)) & I64{4294967295})
         }
-        at = sync_load(wrapping(at + NODE_NEXT))
+        at = sync_load(wrapping(at + CONTEXT_NODE_NEXT))
     }
 }
 
 // Append `,"spans":["outer","inner"]` to a JSON log record when any frame is
 // active on the current task.
-frame_push_json: fn(target: I64) {
-    record: current_safe()
+context_frame_push_json: fn(target: I64) {
+    record: context_current_safe()
     if (record == I64{0}) {
         return
     }
-    head: sync_load(wrapping(record + VALUES))
+    head: sync_load(wrapping(record + CONTEXT_VALUES))
     if (head == I64{0}) {
         return
     }
-    count_slot: alloc.jet_rt_alloc(I64{8}, I64{8})
-    texts: frame_texts_outer_to_inner(head, count_slot)
+    count_slot: jet_rt_alloc(I64{8}, I64{8})
+    texts: context_frame_texts_outer_to_inner(head, count_slot)
     count: rt_text_word(count_slot)
-    alloc.jet_rt_free(count_slot, I64{8}, I64{8})
+    jet_rt_free(count_slot, I64{8}, I64{8})
     if (count == I64{0}) {
         return
     }
-    text_mod.jet_rt_string_builder_push(target, rt_static_text(",\"spans\":["))
+    jet_rt_string_builder_push(target, rt_static_text(",\"spans\":["))
     ^i: I64{0}
     loop i < count {
-        if (i != I64{0}) { text_mod.jet_rt_string_builder_push(target, rt_static_text(",")) }
-        text_mod.jet_rt_string_builder_push(target, rt_static_text("\""))
+        if (i != I64{0}) { jet_rt_string_builder_push(target, rt_static_text(",")) }
+        jet_rt_string_builder_push(target, rt_static_text("\""))
         text: rt_text_word(wrapping(texts + i * I64{8}))
         if (text != I64{0}) { log_json_escape_push(target, text) }
-        text_mod.jet_rt_string_builder_push(target, rt_static_text("\""))
+        jet_rt_string_builder_push(target, rt_static_text("\""))
         i += I64{1}
     }
-    text_mod.jet_rt_string_builder_push(target, rt_static_text("]"))
-    alloc.jet_rt_free(texts, wrapping(count * I64{8}), I64{8})
+    jet_rt_string_builder_push(target, rt_static_text("]"))
+    jet_rt_free(texts, wrapping(count * I64{8}), I64{8})
 }
 
 // Append ` frames=[outer > inner]` to a text log line when any frame is active
 // on the current task (canonical rendering shared with `jet perf` and `jet debug`).
-frame_push_text: fn(target: I64) {
-    record: current_safe()
+context_frame_push_text: fn(target: I64) {
+    record: context_current_safe()
     if (record == I64{0}) {
         return
     }
-    head: sync_load(wrapping(record + VALUES))
+    head: sync_load(wrapping(record + CONTEXT_VALUES))
     if (head == I64{0}) {
         return
     }
-    count_slot: alloc.jet_rt_alloc(I64{8}, I64{8})
-    texts: frame_texts_outer_to_inner(head, count_slot)
+    count_slot: jet_rt_alloc(I64{8}, I64{8})
+    texts: context_frame_texts_outer_to_inner(head, count_slot)
     count: rt_text_word(count_slot)
-    alloc.jet_rt_free(count_slot, I64{8}, I64{8})
+    jet_rt_free(count_slot, I64{8}, I64{8})
     if (count == I64{0}) {
         return
     }
-    text_mod.jet_rt_string_builder_push(target, rt_static_text(" frames=["))
+    jet_rt_string_builder_push(target, rt_static_text(" frames=["))
     ^i: I64{0}
     loop i < count {
-        if (i != I64{0}) { text_mod.jet_rt_string_builder_push(target, rt_static_text(" > ")) }
+        if (i != I64{0}) { jet_rt_string_builder_push(target, rt_static_text(" > ")) }
         text: rt_text_word(wrapping(texts + i * I64{8}))
-        if (text != I64{0}) { text_mod.jet_rt_string_builder_push(target, text) }
+        if (text != I64{0}) { jet_rt_string_builder_push(target, text) }
         i += I64{1}
     }
-    text_mod.jet_rt_string_builder_push(target, rt_static_text("]"))
-    alloc.jet_rt_free(texts, wrapping(count * I64{8}), I64{8})
+    jet_rt_string_builder_push(target, rt_static_text("]"))
+    jet_rt_free(texts, wrapping(count * I64{8}), I64{8})
 }
+
+// `#Context(key: value)` entry: `node`, a new node with one owner, goes in
+// front of the current record's chain, taking over the head's reference.
+// For CONTEXT_DIR_KEY, resolves relative paths against the enclosing context
+// dir before linking; for CONTEXT_ENV_KEY, validates every key and value.
+#Export(c) jet_ctx_value_push: fn(node: I64) {
+    key: sync_load(wrapping(node + CONTEXT_NODE_KEY))
+    if (key == CONTEXT_DIR_KEY) {
+        raw: wrapping(node + I64{40})
+        resolved: jet_rt_alloc(I64{24}, I64{8})
+        context_dir_resolve_into(resolved, raw)
+        jet_rt_string_drop(raw)
+        rt_text_move_words(raw, resolved)
+        jet_rt_free(resolved, I64{24}, I64{8})
+    } else if (key == CONTEXT_ENV_KEY) { context_env_validate_node(node) }
+    head: wrapping(context_current() + CONTEXT_VALUES)
+    sync_store(wrapping(node + CONTEXT_NODE_NEXT), sync_load(head))
+    sync_store(head, node)
+}
+
+// Unlinks the innermost non-imperative node from the current record's chain,
+// copy-on-writing any shared imperative prefix sitting above it so spawned
+// tasks keep their inherited chain untouched.
+context_pop_one_block: fn(head_slot: I64) {
+    head: sync_load(head_slot)
+    if (head == I64{0}) {
+        return
+    }
+    if ((sync_load(wrapping(head + CONTEXT_NODE_KEY)) & CONTEXT_IMPERATIVE_FLAG) == I64{0}) {
+        next: sync_load(wrapping(head + CONTEXT_NODE_NEXT))
+        if next != (I64{0}) { jet_rt_native_closure_retain(next) }
+        sync_store(head_slot, next)
+        context_values_release(head)
+        return
+    }
+    // Count imperative nodes above the first block node.
+    ^imp_count: I64{0}
+    ^target: head
+    loop target != (I64{0}) && (sync_load(wrapping(target + CONTEXT_NODE_KEY)) & CONTEXT_IMPERATIVE_FLAG) != (I64{0}) {
+        imp_count += I64{1}
+        target = sync_load(wrapping(target + CONTEXT_NODE_NEXT))
+    }
+    if (target == I64{0}) {
+        return
+    }
+    target_key: sync_load(wrapping(target + CONTEXT_NODE_KEY)) & CONTEXT_KEY_MASK
+    after: sync_load(wrapping(target + CONTEXT_NODE_NEXT))
+    // Clone only imperative nodes of other keys; imperative mutations of
+    // `target_key` made inside this `#Context` block unwind with the block.
+    ^new_head: I64{0}
+    ^new_tail: I64{0}
+    ^cur: head
+    ^i: I64{0}
+    loop i < imp_count {
+        if ((sync_load(wrapping(cur + CONTEXT_NODE_KEY)) & CONTEXT_KEY_MASK) != target_key) {
+            cloned: context_imperative_node_clone(cur)
+            if (new_head == I64{0}) { new_head = cloned } else {
+                sync_store(wrapping(new_tail + CONTEXT_NODE_NEXT), cloned)
+            }
+            new_tail = cloned
+        }
+        cur = sync_load(wrapping(cur + CONTEXT_NODE_NEXT))
+        i += I64{1}
+    }
+    if after != (I64{0}) { jet_rt_native_closure_retain(after) }
+    if (new_head == I64{0}) { sync_store(head_slot, after) } else {
+        sync_store(wrapping(new_tail + CONTEXT_NODE_NEXT), after)
+        sync_store(head_slot, new_head)
+    }
+    context_values_release(head)
+}
+
+// `#Context(key: value)` exit: the `count` innermost block nodes leave the
+// current record's chain, which keeps the next one.
+#Export(c) jet_ctx_value_pop: fn(count: I64) {
+    head: wrapping(context_current() + CONTEXT_VALUES)
+    ^left: count
+    loop left > (I64{0}) {
+        context_pop_one_block(head)
+        left -= I64{1}
+    }
+}
+
+// The innermost node of the current record's chain holding key word `key`,
+// else 0.
+#Export(c) jet_ctx_value_find: fn(key: I64) -> I64 {
+    ^at: sync_load(wrapping(context_current() + CONTEXT_VALUES))
+    loop at != (I64{0}) {
+        if ((sync_load(wrapping(at + CONTEXT_NODE_KEY)) & CONTEXT_KEY_MASK) == key) { return at }
+        at = sync_load(wrapping(at + CONTEXT_NODE_NEXT))
+    }
+    I64{0}
+}
+
+// `#Context(Allocator: a)` / `#Context(allocator: a)` entry: `handler` is
+// the block's `#Effect Allocator` context value node (whose code slot at +8
+// holds the IR allocator dispatch trampoline; Alloc.jet ALLOC_USER_TAKE).
+// The carrier retains one reference to `handler` alongside the context value
+// chain so a region that outlives the block keeps the node alive until
+// alloc_user_drop releases it via context_values_release. The enclosing
+// carrier (0: the program heap) goes to word 0 of `save`, two stack words of
+// the block's frame, and the new one to word 8; the new carrier holds one
+// more reference to the enclosing one as its outer: the allocator its
+// handler's own allocations use, and the one a value leaving the block moves
+// to. The thread's cache rows are blocked from here (alloc_cache_sync).
+// Handler 0 keeps the current allocator, and word 8 is then 0.
+#Export(c) jet_ctx_push_allocator: fn(handler: I64, save: I64, mark: I64) {
+    slot: wrapping(context_current() + CONTEXT_ALLOCATOR)
+    outer: sync_load(slot)
+    sync_store(save, outer)
+    if (handler == I64{0}) {
+        sync_store(wrapping(save + I64{8}), I64{0})
+        return
+    }
+    jet_rt_native_closure_retain(handler)
+    carrier: alloc_user_carrier_new(handler, outer, mark)
+    sync_store(wrapping(save + I64{8}), carrier)
+    sync_store(slot, carrier)
+    alloc_cache_sync(thread_base())
+}
+
+// `#Context(allocator: a)` exit: the enclosing carrier saved at entry comes
+// back, an arena block's arena goes back to its entry mark (Alloc.jet
+// alloc_arena_rewind), and the block's carrier loses the record's
+// reference, whatever a move a stop interrupted left in the record
+// (Alloc.jet jet_rt_move_enter). The regions it served from still name it
+// (Alloc.jet's page map), so it ends once the last of them is released or
+// serves another carrier. A block that kept the current allocator has no
+// carrier.
+#Export(c) jet_ctx_pop_allocator: fn(save: I64) {
+    slot: wrapping(context_current() + CONTEXT_ALLOCATOR)
+    sync_store(slot, sync_load(save))
+    alloc_cache_sync(thread_base())
+    carrier: sync_load(wrapping(save + I64{8}))
+    if (carrier == I64{0}) {
+        return
+    }
+    alloc_arena_rewind(carrier)
+    alloc_user_drop(carrier)
+}
+
+// `#Context(allocator: a)` entry over a `mem.Arena` handle `arena`, or
+// over `context.scratch` when `arena` is 0, as jet_ctx_push_allocator's:
+// the new carrier is an arena block's (Alloc.jet alloc_arena_carrier_new)
+// over the arena's reservation, at the handle's word ARENA_BLOCKS (the
+// task's scratch arena's for `context.scratch`), mapped at its first
+// block. `held` 1 hands the block the arena, a value it made itself, to
+// drop at its end.
+#Export(c) jet_ctx_push_arena: fn(arena: I64, held: I64, save: I64, mark: I64) {
+    current: context_current()
+    served: if (arena == I64{0}) { context_scratch_arena(current) } else { arena }
+    reservation: wrapping(served + ARENA_BLOCKS)
+    slot: wrapping(current + CONTEXT_ALLOCATOR)
+    outer: sync_load(slot)
+    handle: if (held != I64{0}) { arena } else { I64{0} }
+    carrier: alloc_arena_carrier_new(alloc_arena_record(reservation), handle, outer, mark)
+    sync_store(save, outer)
+    sync_store(wrapping(save + I64{8}), carrier)
+    sync_store(slot, carrier)
+    alloc_cache_sync(thread_base())
+}
+
+// The stop handler's key word (IR BuildScopes.jet ir_context_key_word of
+// CONTEXT_ON_STOP_KEY): `#Context(on_stop: f)` pushes `f`, a function value,
+// under it.
+CONTEXT_ON_STOP_KEY: I64{1}
 
 // The stop rail's handler half (jet_rt_context_on_stop), installed by the
 // first `#Context(on_stop:)` push (jet_ctx_on_stop_arm, which IR
@@ -1360,23 +1249,123 @@ frame_push_text: fn(target: I64) {
 // handler). The stop door (Trap.jet trap_stop) calls through it, so a
 // program that never sets a stop handler links none of the handler's run:
 // its stops build no `Stop` and drop no message.
-^on_stop_rail_code: I64{0}
+^context_on_stop_rail_code: I64{0}
+
+rt_context_on_stop_address: fn() -> I64 {
+    loop { jet_rt_unreachable(I64{0}, I64{0}) }
+}
+
+#Export(c) jet_ctx_on_stop_arm: fn() {
+    if (context_on_stop_rail_code != I64{0}) {
+        return
+    }
+    #Raw("an idempotent install: every writer stores the same code address") {
+        context_on_stop_rail_code = rt_context_on_stop_address()
+    }
+}
+
+// The rail's entry: trap_stop's five words, answered with 0.
+#Export(c) jet_rt_context_on_stop: fn(kind: I64, a: I64, b: I64, c: I64, d: I64) -> I64 {
+    context_on_stop_run(kind, a, b, c, d)
+    I64{0}
+}
+
+// The stop door's call of the context's stop handler (Trap.jet trap_stop,
+// for every stop outside served comptime code, through
+// context_on_stop_rail_code): when a `#Context(on_stop:)`
+// block of this task, or of a task it was spawned from, set one, it runs
+// once with a fresh core.debug `Stop` it borrows, laid out as message@0 (a
+// 24-byte String value) and kind@24, the StopKind's declaration index
+// (Panic 0, Assert 1, Contract 2, Bounds 3, Shift 4, Todo 5). While it runs
+// the chain's head is the node
+// after its own, so it is not the current handler and a stop inside it
+// reaches the enclosing one, never itself; the head comes back when it
+// returns. A thread without a TCB or a record runs none.
+context_on_stop_run: fn(kind: I64, a: I64, b: I64, c: I64, d: I64) {
+    base: thread_base()
+    if (base == I64{0} || base == thread_detached_base()) {
+        return
+    }
+    record: sync_load(wrapping(base + CONTEXT_TCB_SLOT))
+    if (record == I64{0}) {
+        return
+    }
+    node: jet_ctx_value_find(CONTEXT_ON_STOP_KEY)
+    if (node == I64{0}) {
+        return
+    }
+    head: wrapping(record + CONTEXT_VALUES)
+    saved: sync_load(head)
+    sync_store(head, sync_load(wrapping(node + CONTEXT_NODE_NEXT)))
+    handler: sync_load(wrapping(node + I64{40}))
+    stop: jet_rt_alloc(I64{32}, I64{8})
+    context_on_stop_message_into(stop, kind, a, b, c, d)
+    sync_store(wrapping(stop + I64{24}), context_on_stop_kind(kind, a))
+    coll_call2_unit(sync_load(wrapping(handler + I64{8})), handler, stop)
+    sync_store(head, saved)
+    jet_rt_string_drop(stop)
+    jet_rt_free(stop, I64{32}, I64{8})
+}
+
+// The StopKind index of trap_stop kind `kind`; a require stop's (4) own kind
+// `a` is 0 assert, 1 assert_eq, 2 panic or 3 a contract clause.
+context_on_stop_kind: fn(kind: I64, a: I64) -> I64 {
+    if (kind == I64{2}) { return I64{4} }
+    if (kind == I64{3}) { return I64{3} }
+    if (kind == I64{5}) { return I64{5} }
+    if (kind != I64{4} || a == I64{2}) { return I64{0} }
+    if (a == I64{3}) { return I64{2} }
+    I64{1}
+}
+
+// The message the stop reports, as a String value at `out` built from
+// trap_stop's words (Trap.jet): 1 a message's bytes and length; 2 a shift's
+// count, count signedness, width and direction; 3 a list's length and the
+// index; 4 a require stop's kind, message and an assert_eq's two sides; 5 a
+// `#Todo`'s file, line and expected type.
+context_on_stop_message_into: fn(out: I64, kind: I64, a: I64, b: I64, c: I64, d: I64) {
+    if {
+        (kind == I64{2}) -> { rt_text_settle(out, trap_shift_reason(d, a, b, c)) }
+        (kind == I64{3}) -> { rt_text_settle(out, trap_list_bounds_reason(a, b)) }
+        (kind == I64{4} && a != I64{1}) -> {
+            if (b == I64{0}) { rt_text_put_inline(out, I64{0}, I64{0}) } else { jet_rt_string_clone_into(out, b) }
+        }
+        (kind == I64{4}) -> {
+            message: jet_rt_string_builder_new()
+            trap_build_msg_expected(message)
+            jet_rt_string_builder_push(message, d)
+            trap_build_msg_got(message)
+            jet_rt_string_builder_push(message, c)
+            rt_text_settle(out, message)
+        }
+        (kind == I64{5}) -> {
+            message: jet_rt_string_builder_new()
+            trap_build_msg_todo(message)
+            jet_rt_string_builder_push(message, a)
+            rt_text_push_word(message, I64{58}, I64{1})
+            rt_text_push_number(message, trap_line(b))
+            trap_build_msg_todo_expected(message)
+            jet_rt_string_builder_push(message, c)
+            rt_text_settle(out, message)
+        }
+        else -> { rt_text_copy_into(out, a, b) }
+    }
+}
 
 // Points TCB@48 at record and returns the pointer it replaced. The cache
 // rows follow the record's allocator (Alloc.jet alloc_cache_sync): a task
 // run inline inside a `#Context(allocator:)` block takes the heap.
-enter2: fn(record: I64) -> I64 {
-    base: base2()
-    slot: wrapping(base + TCB_SLOT)
+context_enter: fn(record: I64) -> I64 {
+    base: thread_base()
+    slot: wrapping(base + CONTEXT_TCB_SLOT)
     previous: sync_load(slot)
     sync_store(slot, record)
     alloc_cache_sync(base)
     previous
 }
 
-leave2: fn(previous: I64) {
-    base: base2()
-    sync_store(wrapping(base + TCB_SLOT), previous)
+context_leave: fn(previous: I64) {
+    base: thread_base()
+    sync_store(wrapping(base + CONTEXT_TCB_SLOT), previous)
     alloc_cache_sync(base)
-}
 }

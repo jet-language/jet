@@ -2,18 +2,13 @@
 // text diffing (`jet_rt_assert_diff_text`) for failing `assert` / `assert_eq`
 // stops (#7013). Called strictly on the failure path.
 
-use {
-    alloc
-    text_mod: text
-}
-
-LIMIT: I64{32}
+ASSERT_DIFF_LIMIT: I64{32}
 ASSERT_DIAGRAM_MAX_ENTRIES: I64{64}
 
-push_spaces: fn(builder: I64, count: I64) {
+assert_diff_push_spaces: fn(builder: I64, count: I64) {
     ^i: I64{0}
     loop i < count {
-        shared3.rt_text_push_word(builder, I64{32}, I64{1})
+        rt_text_push_word(builder, I64{32}, I64{1})
         i += I64{1}
     }
 }
@@ -21,22 +16,22 @@ push_spaces: fn(builder: I64, count: I64) {
 // A diagram row's gutter: its `|` stands under the quoted source line's,
 // which the stop report (Trap.jet trap_context) writes two spaces in, then
 // the line number's `digits`, then " | ".
-push_gutter: fn(builder: I64, digits: I64) {
-    push_spaces(builder, digits + I64{2})
+assert_diff_push_gutter: fn(builder: I64, digits: I64) {
+    assert_diff_push_spaces(builder, digits + I64{2})
     // " | " = 0x20, 0x7c, 0x20 -> 32 | (124 << 8) | (32 << 16) = 2128928
-    shared3.rt_text_push_word(builder, I64{2128928}, I64{3})
+    rt_text_push_word(builder, I64{2128928}, I64{3})
 }
 
-push_single_line: fn(builder: I64, text: I64) {
-    data_value: shared3.rt_text_data(text)
-    length: shared3.rt_text_len(text)
+assert_diff_push_single_line: fn(builder: I64, text: I64) {
+    data_value: rt_text_data(text)
+    length: rt_text_len(text)
     ^at: I64{0}
     loop at < length {
-        b: shared3.rt_text_byte(wrapping(data_value + at))
+        b: rt_text_byte(wrapping(data_value + at))
         if (b == I64{10} || b == I64{13}) {
-            shared3.rt_text_push_word(builder, I64{32}, I64{1})
+            rt_text_push_word(builder, I64{32}, I64{1})
         } else {
-            shared3.rt_text_push_word(builder, b, I64{1})
+            rt_text_push_word(builder, b, I64{1})
         }
         at += I64{1}
     }
@@ -48,7 +43,7 @@ push_single_line: fn(builder: I64, text: I64) {
 // on the source line, `text` = the address of a Debug String value, or 0 when a
 // conditional subexpression was not reached).
 #Export(c) jet_rt_assert_diagram_into: fn(out: I64, line: I64, count: I64, cols: I64, texts: I64) {
-    text_mod.jet_rt_string_builder_finish_into(out, rt_assert_diagram(line, count, cols, texts))
+    jet_rt_string_builder_finish_into(out, rt_assert_diagram(line, count, cols, texts))
 }
 
 // jet_rt_assert_diagram_into's text, or 0 without a reached capture.
@@ -56,55 +51,55 @@ rt_assert_diagram: fn(line: I64, count: I64, cols: I64, texts: I64) -> I64 {
     if (count <= I64{0} || cols == I64{0} || texts == I64{0}) { return I64{0} }
     cap: if (count > ASSERT_DIAGRAM_MAX_ENTRIES) { ASSERT_DIAGRAM_MAX_ENTRIES } else { count }
     buf_bytes: cap * I64{16}
-    buf: alloc.jet_rt_alloc_8(buf_bytes)
+    buf: jet_rt_alloc_8(buf_bytes)
     if (buf == I64{0}) { return I64{0} }
     ^n: I64{0}
     ^i: I64{0}
     loop i < cap {
-        col: shared3.rt_text_word(wrapping(cols + i * I64{8}))
-        text: shared3.rt_text_word(wrapping(texts + i * I64{8}))
-        if (col >= I64{1} && text != I64{0} && shared3.rt_text_len(text) > I64{0}) {
+        col: rt_text_word(wrapping(cols + i * I64{8}))
+        text: rt_text_word(wrapping(texts + i * I64{8}))
+        if (col >= I64{1} && text != I64{0} && rt_text_len(text) > I64{0}) {
             // Deduplicate identical columns: post-order evaluation means the
             // later entry at the same column is the enclosing expression.
             ^dup: I64{-1}
             ^j: I64{0}
             loop j < n {
-                if (shared3.rt_text_word(wrapping(buf + j * I64{16})) == col) {
+                if (rt_text_word(wrapping(buf + j * I64{16})) == col) {
                     dup = j
                     break
                 }
                 j += I64{1}
             }
             if (dup >= I64{0}) {
-                shared3.rt_text_store(wrapping(buf + dup * I64{16} + I64{8}), text)
+                rt_text_store(wrapping(buf + dup * I64{16} + I64{8}), text)
             } else {
-                shared3.rt_text_store(wrapping(buf + n * I64{16}), col)
-                shared3.rt_text_store(wrapping(buf + n * I64{16} + I64{8}), text)
+                rt_text_store(wrapping(buf + n * I64{16}), col)
+                rt_text_store(wrapping(buf + n * I64{16} + I64{8}), text)
                 n += I64{1}
             }
         }
         i += I64{1}
     }
     if (n == I64{0}) {
-        alloc.jet_rt_free_8(buf, buf_bytes)
+        jet_rt_free_8(buf, buf_bytes)
         return I64{0}
     }
     // Insertion sort ascending by column.
     ^s: I64{1}
     loop s < n {
-        key_col: shared3.rt_text_word(wrapping(buf + s * I64{16}))
-        key_text: shared3.rt_text_word(wrapping(buf + s * I64{16} + I64{8}))
+        key_col: rt_text_word(wrapping(buf + s * I64{16}))
+        key_text: rt_text_word(wrapping(buf + s * I64{16} + I64{8}))
         ^p: s - I64{1}
         loop p >= (I64{0}) {
-            prev_col: shared3.rt_text_word(wrapping(buf + p * I64{16}))
+            prev_col: rt_text_word(wrapping(buf + p * I64{16}))
             if (prev_col <= key_col) { break }
-            prev_text: shared3.rt_text_word(wrapping(buf + p * I64{16} + I64{8}))
-            shared3.rt_text_store(wrapping(buf + (p + I64{1}) * I64{16}), prev_col)
-            shared3.rt_text_store(wrapping(buf + (p + I64{1}) * I64{16} + I64{8}), prev_text)
+            prev_text: rt_text_word(wrapping(buf + p * I64{16} + I64{8}))
+            rt_text_store(wrapping(buf + (p + I64{1}) * I64{16}), prev_col)
+            rt_text_store(wrapping(buf + (p + I64{1}) * I64{16} + I64{8}), prev_text)
             p -= I64{1}
         }
-        shared3.rt_text_store(wrapping(buf + (p + I64{1}) * I64{16}), key_col)
-        shared3.rt_text_store(wrapping(buf + (p + I64{1}) * I64{16} + I64{8}), key_text)
+        rt_text_store(wrapping(buf + (p + I64{1}) * I64{16}), key_col)
+        rt_text_store(wrapping(buf + (p + I64{1}) * I64{16} + I64{8}), key_text)
         s += I64{1}
     }
     ^digits: I64{1}
@@ -113,53 +108,53 @@ rt_assert_diagram: fn(line: I64, count: I64, cols: I64, texts: I64) -> I64 {
         digits += I64{1}
         rem = rem /% I64{10}
     }
-    builder: text_mod.jet_rt_string_builder_new()
+    builder: jet_rt_string_builder_new()
     // Connector row: `|` under every captured column.
-    push_gutter(builder, digits)
+    assert_diff_push_gutter(builder, digits)
     ^cursor: I64{1}
     ^k: I64{0}
     loop k < n {
-        col: shared3.rt_text_word(wrapping(buf + k * I64{16}))
-        if (col > cursor) { push_spaces(builder, col - cursor) }
-        shared3.rt_text_push_word(builder, I64{124}, I64{1})
+        col: rt_text_word(wrapping(buf + k * I64{16}))
+        if (col > cursor) { assert_diff_push_spaces(builder, col - cursor) }
+        rt_text_push_word(builder, I64{124}, I64{1})
         cursor = col + I64{1}
         k += I64{1}
     }
-    shared3.rt_text_push_word(builder, I64{10}, I64{1})
+    rt_text_push_word(builder, I64{10}, I64{1})
     // Waterfall rows: rightmost value first so text never collides with `|`.
     ^row: n - I64{1}
     loop row >= (I64{0}) {
-        push_gutter(builder, digits)
+        assert_diff_push_gutter(builder, digits)
         cursor = I64{1}
         k = I64{0}
         loop k < row {
-            col: shared3.rt_text_word(wrapping(buf + k * I64{16}))
-            if (col > cursor) { push_spaces(builder, col - cursor) }
-            shared3.rt_text_push_word(builder, I64{124}, I64{1})
+            col: rt_text_word(wrapping(buf + k * I64{16}))
+            if (col > cursor) { assert_diff_push_spaces(builder, col - cursor) }
+            rt_text_push_word(builder, I64{124}, I64{1})
             cursor = col + I64{1}
             k += I64{1}
         }
-        target_col: shared3.rt_text_word(wrapping(buf + row * I64{16}))
-        target_text: shared3.rt_text_word(wrapping(buf + row * I64{16} + I64{8}))
-        if (target_col > cursor) { push_spaces(builder, target_col - cursor) }
-        push_single_line(builder, target_text)
-        shared3.rt_text_push_word(builder, I64{10}, I64{1})
+        target_col: rt_text_word(wrapping(buf + row * I64{16}))
+        target_text: rt_text_word(wrapping(buf + row * I64{16} + I64{8}))
+        if (target_col > cursor) { assert_diff_push_spaces(builder, target_col - cursor) }
+        assert_diff_push_single_line(builder, target_text)
+        rt_text_push_word(builder, I64{10}, I64{1})
         row -= I64{1}
     }
-    alloc.jet_rt_free_8(buf, buf_bytes)
+    jet_rt_free_8(buf, buf_bytes)
     builder
 }
 
-push_quoted_slice: fn(builder: I64, data_value: I64, start: I64, length: I64) {
-    slice: shared3.rt_text_copy(wrapping(data_value + start), length)
-    shared3.rt_text_push_debug_str(builder, slice, false)
-    text_mod.jet_rt_string_drop(slice)
+assert_diff_push_quoted_slice: fn(builder: I64, data_value: I64, start: I64, length: I64) {
+    slice: rt_text_copy(wrapping(data_value + start), length)
+    rt_text_push_debug_str(builder, slice, false)
+    jet_rt_string_drop(slice)
 }
 
-has_newline: fn(data_value: I64, length: I64) -> Bool {
+assert_diff_has_newline: fn(data_value: I64, length: I64) -> Bool {
     ^i: I64{0}
     loop i < length {
-        if (shared3.rt_text_byte(wrapping(data_value + i)) == I64{10}) { return true }
+        if (rt_text_byte(wrapping(data_value + i)) == I64{10}) { return true }
         i += I64{1}
     }
     false
@@ -167,85 +162,85 @@ has_newline: fn(data_value: I64, length: I64) -> Bool {
 
 // Line slots `assert_diff_split_lines` can fill: one per newline plus the
 // trailing segment, so the start/length arrays are sized to the whole text.
-line_slots: fn(data_value: I64, length: I64) -> I64 {
+assert_diff_line_slots: fn(data_value: I64, length: I64) -> I64 {
     ^count: I64{1}
     ^i: I64{0}
     loop i < length {
-        if (shared3.rt_text_byte(wrapping(data_value + i)) == I64{10}) { count += I64{1} }
+        if (rt_text_byte(wrapping(data_value + i)) == I64{10}) { count += I64{1} }
         i += I64{1}
     }
     count
 }
 
-split_lines: fn(data_value: I64, length: I64, starts: I64, lens: I64) -> I64 {
+assert_diff_split_lines: fn(data_value: I64, length: I64, starts: I64, lens: I64) -> I64 {
     ^count: I64{0}
     ^start: I64{0}
     ^i: I64{0}
     loop i < length {
-        if (shared3.rt_text_byte(wrapping(data_value + i)) == I64{10}) {
-            shared3.rt_text_store(wrapping(starts + count * I64{8}), start)
-            shared3.rt_text_store(wrapping(lens + count * I64{8}), i - start)
+        if (rt_text_byte(wrapping(data_value + i)) == I64{10}) {
+            rt_text_store(wrapping(starts + count * I64{8}), start)
+            rt_text_store(wrapping(lens + count * I64{8}), i - start)
             count += I64{1}
             start = i + I64{1}
         }
         i += I64{1}
     }
     if (start <= length && (start < length || count == I64{0})) {
-        shared3.rt_text_store(wrapping(starts + count * I64{8}), start)
-        shared3.rt_text_store(wrapping(lens + count * I64{8}), length - start)
+        rt_text_store(wrapping(starts + count * I64{8}), start)
+        rt_text_store(wrapping(lens + count * I64{8}), length - start)
         count += I64{1}
     }
     count
 }
 
-line_eq: fn(a_data: I64, a_start: I64, a_len: I64, b_data: I64, b_start: I64, b_len: I64) -> Bool {
+assert_diff_line_eq: fn(a_data: I64, a_start: I64, a_len: I64, b_data: I64, b_start: I64, b_len: I64) -> Bool {
     if (a_len != b_len) { return false }
-    shared3.rt_text_equal_bytes(wrapping(a_data + a_start), wrapping(b_data + b_start), a_len)
+    rt_text_equal_bytes(wrapping(a_data + a_start), wrapping(b_data + b_start), a_len)
 }
 
-bump_count: fn(builder: I64, count_addr: I64) -> Bool {
-    c: shared3.rt_text_word(count_addr)
-    if (c >= LIMIT) {
-        if (c == LIMIT) {
-            text_mod.jet_rt_string_builder_push(builder, shared3.rt_static_text("  ... (more differences omitted)\n"))
-            shared3.rt_text_store(count_addr, LIMIT + I64{1})
+assert_diff_bump_count: fn(builder: I64, count_addr: I64) -> Bool {
+    c: rt_text_word(count_addr)
+    if (c >= ASSERT_DIFF_LIMIT) {
+        if (c == ASSERT_DIFF_LIMIT) {
+            jet_rt_string_builder_push(builder, rt_static_text("  ... (more differences omitted)\n"))
+            rt_text_store(count_addr, ASSERT_DIFF_LIMIT + I64{1})
         }
         return false
     }
-    shared3.rt_text_store(count_addr, c + I64{1})
+    rt_text_store(count_addr, c + I64{1})
     true
 }
 
-compute_lcs: fn(r_data: I64, r_starts: I64, r_lens: I64, rn: I64, l_data: I64, l_starts: I64, l_lens: I64, ln: I64) -> I64 {
+assert_diff_compute_lcs: fn(r_data: I64, r_starts: I64, r_lens: I64, rn: I64, l_data: I64, l_starts: I64, l_lens: I64, ln: I64) -> I64 {
     rows: rn + I64{1}
     cols: ln + I64{1}
     // Refuse a table whose byte size would overflow I64 (2^60 - 1 = I64 max / 8).
     if (cols > I64{1152921504606846975} /% rows) { return I64{0} }
     dp_bytes: rows * cols * I64{8}
-    dp: alloc.jet_rt_alloc_8(dp_bytes)
+    dp: jet_rt_alloc_8(dp_bytes)
     if (dp == I64{0}) { return I64{0} }
     ^z: I64{0}
     total_cells: rows * cols
     loop z < total_cells {
-        shared3.rt_text_store(wrapping(dp + z * I64{8}), I64{0})
+        rt_text_store(wrapping(dp + z * I64{8}), I64{0})
         z += I64{1}
     }
     ^row: rn - I64{1}
     loop row >= (I64{0}) {
-        rs: shared3.rt_text_word(wrapping(r_starts + row * I64{8}))
-        rl: shared3.rt_text_word(wrapping(r_lens + row * I64{8}))
+        rs: rt_text_word(wrapping(r_starts + row * I64{8}))
+        rl: rt_text_word(wrapping(r_lens + row * I64{8}))
         ^col: ln - I64{1}
         loop col >= (I64{0}) {
-            ls: shared3.rt_text_word(wrapping(l_starts + col * I64{8}))
-            ll: shared3.rt_text_word(wrapping(l_lens + col * I64{8}))
+            ls: rt_text_word(wrapping(l_starts + col * I64{8}))
+            ll: rt_text_word(wrapping(l_lens + col * I64{8}))
             idx: (row * cols + col) * I64{8}
-            if line_eq(r_data, rs, rl, l_data, ls, ll) {
-                diag: shared3.rt_text_word(wrapping(dp + ((row + I64{1}) * cols + col + I64{1}) * I64{8}))
-                shared3.rt_text_store(wrapping(dp + idx), diag + I64{1})
+            if assert_diff_line_eq(r_data, rs, rl, l_data, ls, ll) {
+                diag: rt_text_word(wrapping(dp + ((row + I64{1}) * cols + col + I64{1}) * I64{8}))
+                rt_text_store(wrapping(dp + idx), diag + I64{1})
             } else {
-                down: shared3.rt_text_word(wrapping(dp + ((row + I64{1}) * cols + col) * I64{8}))
-                across: shared3.rt_text_word(wrapping(dp + (row * cols + col + I64{1}) * I64{8}))
-                shared3.rt_text_store(wrapping(dp + idx), if (down > across) { down } else { across })
+                down: rt_text_word(wrapping(dp + ((row + I64{1}) * cols + col) * I64{8}))
+                across: rt_text_word(wrapping(dp + (row * cols + col + I64{1}) * I64{8}))
+                rt_text_store(wrapping(dp + idx), if (down > across) { down } else { across })
             }
             col -= I64{1}
         }
@@ -254,120 +249,120 @@ compute_lcs: fn(r_data: I64, r_starts: I64, r_lens: I64, rn: I64, l_data: I64, l
     dp
 }
 
-utf8_boundary: fn(data_value: I64, length: I64, limit: I64) -> I64 {
+assert_diff_utf8_boundary: fn(data_value: I64, length: I64, limit: I64) -> I64 {
     ^cut: if (limit < length) { limit } else { length }
     loop cut > (I64{0}) && cut < length {
-        b: shared3.rt_text_byte(wrapping(data_value + cut))
+        b: rt_text_byte(wrapping(data_value + cut))
         if (b < I64{128} || b >= I64{192}) { break }
         cut -= I64{1}
     }
     cut
 }
 
-split_lines_bounded: fn(data_value: I64, length: I64, starts: I64, lens: I64, out_truncated: I64) -> I64 {
-    end: utf8_boundary(data_value, length, I64{65536})
+assert_diff_split_lines_bounded: fn(data_value: I64, length: I64, starts: I64, lens: I64, out_truncated: I64) -> I64 {
+    end: assert_diff_utf8_boundary(data_value, length, I64{65536})
     ^count: I64{0}
     ^start: I64{0}
     ^i: I64{0}
     loop i < end {
-        if (shared3.rt_text_byte(wrapping(data_value + i)) == I64{10}) {
-            shared3.rt_text_store(wrapping(starts + count * I64{8}), start)
-            shared3.rt_text_store(wrapping(lens + count * I64{8}), i - start)
+        if (rt_text_byte(wrapping(data_value + i)) == I64{10}) {
+            rt_text_store(wrapping(starts + count * I64{8}), start)
+            rt_text_store(wrapping(lens + count * I64{8}), i - start)
             count += I64{1}
             start = i + I64{1}
         }
         i += I64{1}
     }
     if (start < i) {
-        shared3.rt_text_store(wrapping(starts + count * I64{8}), start)
-        shared3.rt_text_store(wrapping(lens + count * I64{8}), i - start)
+        rt_text_store(wrapping(starts + count * I64{8}), start)
+        rt_text_store(wrapping(lens + count * I64{8}), i - start)
         count += I64{1}
     }
-    shared3.rt_text_store(out_truncated, if (end < length) { I64{1} } else { I64{0} })
+    rt_text_store(out_truncated, if (end < length) { I64{1} } else { I64{0} })
     count
 }
 
-unified_push: fn(builder: I64, data_value: I64, length: I64, used_addr: I64, trunc_addr: I64) {
-    if (shared3.rt_text_word(trunc_addr) != I64{0}) { return }
-    used: shared3.rt_text_word(used_addr)
+assert_diff_unified_push: fn(builder: I64, data_value: I64, length: I64, used_addr: I64, trunc_addr: I64) {
+    if (rt_text_word(trunc_addr) != I64{0}) { return }
+    used: rt_text_word(used_addr)
     avail: I64{32768} - used
     if (length <= avail) {
         ^k: I64{0}
         loop k < length {
-            shared3.rt_text_push_word(builder, shared3.rt_text_byte(wrapping(data_value + k)), I64{1})
+            rt_text_push_word(builder, rt_text_byte(wrapping(data_value + k)), I64{1})
             k += I64{1}
         }
-        shared3.rt_text_store(used_addr, used + length)
+        rt_text_store(used_addr, used + length)
         return
     }
-    marker: shared3.rt_static_text("\n... diff output truncated ...\n")
-    m_len: shared3.rt_text_len(marker)
+    marker: rt_static_text("\n... diff output truncated ...\n")
+    m_len: rt_text_len(marker)
     if (avail >= m_len) {
-        end: utf8_boundary(data_value, length, avail - m_len)
+        end: assert_diff_utf8_boundary(data_value, length, avail - m_len)
         ^k: I64{0}
         loop k < end {
-            shared3.rt_text_push_word(builder, shared3.rt_text_byte(wrapping(data_value + k)), I64{1})
+            rt_text_push_word(builder, rt_text_byte(wrapping(data_value + k)), I64{1})
             k += I64{1}
         }
-        text_mod.jet_rt_string_builder_push(builder, marker)
-        shared3.rt_text_store(used_addr, used + end + m_len)
+        jet_rt_string_builder_push(builder, marker)
+        rt_text_store(used_addr, used + end + m_len)
     }
-    shared3.rt_text_store(trunc_addr, I64{1})
+    rt_text_store(trunc_addr, I64{1})
 }
 
-unified_push_str: fn(builder: I64, text: I64, used_addr: I64, trunc_addr: I64) {
-    unified_push(builder, shared3.rt_text_data(text), shared3.rt_text_len(text), used_addr, trunc_addr)
+assert_diff_unified_push_str: fn(builder: I64, text: I64, used_addr: I64, trunc_addr: I64) {
+    assert_diff_unified_push(builder, rt_text_data(text), rt_text_len(text), used_addr, trunc_addr)
 }
 
-unified_push_line: fn(builder: I64, prefix_byte: I64, data_value: I64, start: I64, length: I64, used_addr: I64, trunc_addr: I64) {
-    if (shared3.rt_text_word(trunc_addr) != I64{0}) { return }
-    used: shared3.rt_text_word(used_addr)
+assert_diff_unified_push_line: fn(builder: I64, prefix_byte: I64, data_value: I64, start: I64, length: I64, used_addr: I64, trunc_addr: I64) {
+    if (rt_text_word(trunc_addr) != I64{0}) { return }
+    used: rt_text_word(used_addr)
     total: I64{1} + length + I64{1}
     avail: I64{32768} - used
     if (total <= avail) {
-        shared3.rt_text_push_word(builder, prefix_byte, I64{1})
+        rt_text_push_word(builder, prefix_byte, I64{1})
         ^k: I64{0}
         loop k < length {
-            shared3.rt_text_push_word(builder, shared3.rt_text_byte(wrapping(data_value + start + k)), I64{1})
+            rt_text_push_word(builder, rt_text_byte(wrapping(data_value + start + k)), I64{1})
             k += I64{1}
         }
-        shared3.rt_text_push_word(builder, I64{10}, I64{1})
-        shared3.rt_text_store(used_addr, used + total)
+        rt_text_push_word(builder, I64{10}, I64{1})
+        rt_text_store(used_addr, used + total)
         return
     }
-    marker: shared3.rt_static_text("\n... diff output truncated ...\n")
-    m_len: shared3.rt_text_len(marker)
+    marker: rt_static_text("\n... diff output truncated ...\n")
+    m_len: rt_text_len(marker)
     if (avail >= m_len) {
         budget: avail - m_len
         if (budget > I64{0}) {
-            shared3.rt_text_push_word(builder, prefix_byte, I64{1})
-            end: utf8_boundary(wrapping(data_value + start), length, budget - I64{1})
+            rt_text_push_word(builder, prefix_byte, I64{1})
+            end: assert_diff_utf8_boundary(wrapping(data_value + start), length, budget - I64{1})
             ^k: I64{0}
             loop k < end {
-                shared3.rt_text_push_word(builder, shared3.rt_text_byte(wrapping(data_value + start + k)), I64{1})
+                rt_text_push_word(builder, rt_text_byte(wrapping(data_value + start + k)), I64{1})
                 k += I64{1}
             }
         }
-        text_mod.jet_rt_string_builder_push(builder, marker)
-        shared3.rt_text_store(used_addr, I64{32768})
+        jet_rt_string_builder_push(builder, marker)
+        rt_text_store(used_addr, I64{32768})
     }
-    shared3.rt_text_store(trunc_addr, I64{1})
+    rt_text_store(trunc_addr, I64{1})
 }
 
 // Single-source bounded unified LCS diff used by `core.testing` and `JetTestKit`,
 // sharing `assert_diff_compute_lcs` and `assert_diff_line_eq` with `jet_rt_assert_diff_text`;
 // the diff is the String value at `out`.
 #Export(c) jet_rt_unified_diff_into: fn(out: I64, path: I64, expected: I64, actual: I64) {
-    e_data: shared3.rt_text_data(expected)
-    e_len: shared3.rt_text_len(expected)
-    a_data: shared3.rt_text_data(actual)
-    a_len: shared3.rt_text_len(actual)
-    e_cap: line_slots(e_data, e_len)
-    a_cap: line_slots(a_data, a_len)
+    e_data: rt_text_data(expected)
+    e_len: rt_text_len(expected)
+    a_data: rt_text_data(actual)
+    a_len: rt_text_len(actual)
+    e_cap: assert_diff_line_slots(e_data, e_len)
+    a_cap: assert_diff_line_slots(a_data, a_len)
     meta_bytes: ((e_cap + a_cap) * I64{2} + I64{4}) * I64{8}
-    meta: alloc.jet_rt_alloc_8(meta_bytes)
+    meta: jet_rt_alloc_8(meta_bytes)
     if (meta == I64{0}) {
-        shared3.rt_text_put_inline(out, I64{0}, I64{0})
+        rt_text_put_inline(out, I64{0}, I64{0})
         return
     }
     e_starts: meta
@@ -379,55 +374,55 @@ unified_push_line: fn(builder: I64, prefix_byte: I64, data_value: I64, start: I6
     a_trunc: wrapping(tail + I64{8})
     used_addr: wrapping(tail + I64{16})
     trunc_addr: wrapping(tail + I64{24})
-    shared3.rt_text_store(used_addr, I64{0})
-    shared3.rt_text_store(trunc_addr, I64{0})
-    en: split_lines_bounded(e_data, e_len, e_starts, e_lens, e_trunc)
-    an: split_lines_bounded(a_data, a_len, a_starts, a_lens, a_trunc)
-    dp: compute_lcs(e_data, e_starts, e_lens, en, a_data, a_starts, a_lens, an)
+    rt_text_store(used_addr, I64{0})
+    rt_text_store(trunc_addr, I64{0})
+    en: assert_diff_split_lines_bounded(e_data, e_len, e_starts, e_lens, e_trunc)
+    an: assert_diff_split_lines_bounded(a_data, a_len, a_starts, a_lens, a_trunc)
+    dp: assert_diff_compute_lcs(e_data, e_starts, e_lens, en, a_data, a_starts, a_lens, an)
     if (dp == I64{0}) {
-        alloc.jet_rt_free_8(meta, meta_bytes)
-        shared3.rt_text_put_inline(out, I64{0}, I64{0})
+        jet_rt_free_8(meta, meta_bytes)
+        rt_text_put_inline(out, I64{0}, I64{0})
         return
     }
-    builder: text_mod.jet_rt_string_builder_new()
-    unified_push_str(builder, shared3.rt_static_text("--- expected "), used_addr, trunc_addr)
-    unified_push_str(builder, path, used_addr, trunc_addr)
-    unified_push_str(builder, shared3.rt_static_text("\n+++ actual "), used_addr, trunc_addr)
-    unified_push_str(builder, path, used_addr, trunc_addr)
-    unified_push_str(builder, shared3.rt_static_text("\n"), used_addr, trunc_addr)
-    if (shared3.rt_text_word(e_trunc) != I64{0}) {
-        unified_push_str(builder, shared3.rt_static_text("# expected input truncated\n"), used_addr, trunc_addr)
+    builder: jet_rt_string_builder_new()
+    assert_diff_unified_push_str(builder, rt_static_text("--- expected "), used_addr, trunc_addr)
+    assert_diff_unified_push_str(builder, path, used_addr, trunc_addr)
+    assert_diff_unified_push_str(builder, rt_static_text("\n+++ actual "), used_addr, trunc_addr)
+    assert_diff_unified_push_str(builder, path, used_addr, trunc_addr)
+    assert_diff_unified_push_str(builder, rt_static_text("\n"), used_addr, trunc_addr)
+    if (rt_text_word(e_trunc) != I64{0}) {
+        assert_diff_unified_push_str(builder, rt_static_text("# expected input truncated\n"), used_addr, trunc_addr)
     }
-    if (shared3.rt_text_word(a_trunc) != I64{0}) {
-        unified_push_str(builder, shared3.rt_static_text("# actual input truncated\n"), used_addr, trunc_addr)
+    if (rt_text_word(a_trunc) != I64{0}) {
+        assert_diff_unified_push_str(builder, rt_static_text("# actual input truncated\n"), used_addr, trunc_addr)
     }
-    hdr: text_mod.jet_rt_string_builder_new()
-    text_mod.jet_rt_string_builder_push(hdr, shared3.rt_static_text("@@ -1,"))
-    shared3.rt_text_push_number(hdr, en)
-    text_mod.jet_rt_string_builder_push(hdr, shared3.rt_static_text(" +1,"))
-    shared3.rt_text_push_number(hdr, an)
-    text_mod.jet_rt_string_builder_push(hdr, shared3.rt_static_text(" @@\n"))
-    unified_push_str(builder, hdr, used_addr, trunc_addr)
-    text_mod.jet_rt_string_drop(hdr)
+    hdr: jet_rt_string_builder_new()
+    jet_rt_string_builder_push(hdr, rt_static_text("@@ -1,"))
+    rt_text_push_number(hdr, en)
+    jet_rt_string_builder_push(hdr, rt_static_text(" +1,"))
+    rt_text_push_number(hdr, an)
+    jet_rt_string_builder_push(hdr, rt_static_text(" @@\n"))
+    assert_diff_unified_push_str(builder, hdr, used_addr, trunc_addr)
+    jet_rt_string_drop(hdr)
     cols: an + I64{1}
     ^row: I64{0}
     ^col: I64{0}
     loop row < en || col < an {
-        if (row < en && col < an && line_eq(e_data, shared3.rt_text_word(wrapping(e_starts + row * I64{8})), shared3.rt_text_word(wrapping(e_lens + row * I64{8})), a_data, shared3.rt_text_word(wrapping(a_starts + col * I64{8})), shared3.rt_text_word(wrapping(a_lens + col * I64{8})))) {
-            unified_push_line(builder, I64{32}, e_data, shared3.rt_text_word(wrapping(e_starts + row * I64{8})), shared3.rt_text_word(wrapping(e_lens + row * I64{8})), used_addr, trunc_addr)
+        if (row < en && col < an && assert_diff_line_eq(e_data, rt_text_word(wrapping(e_starts + row * I64{8})), rt_text_word(wrapping(e_lens + row * I64{8})), a_data, rt_text_word(wrapping(a_starts + col * I64{8})), rt_text_word(wrapping(a_lens + col * I64{8})))) {
+            assert_diff_unified_push_line(builder, I64{32}, e_data, rt_text_word(wrapping(e_starts + row * I64{8})), rt_text_word(wrapping(e_lens + row * I64{8})), used_addr, trunc_addr)
             row += I64{1}
             col += I64{1}
-        } else if (col < an && (row == en || shared3.rt_text_word(wrapping(dp + (row * cols + col + I64{1}) * I64{8})) > shared3.rt_text_word(wrapping(dp + ((row + I64{1}) * cols + col) * I64{8})))) {
-            unified_push_line(builder, I64{43}, a_data, shared3.rt_text_word(wrapping(a_starts + col * I64{8})), shared3.rt_text_word(wrapping(a_lens + col * I64{8})), used_addr, trunc_addr)
+        } else if (col < an && (row == en || rt_text_word(wrapping(dp + (row * cols + col + I64{1}) * I64{8})) > rt_text_word(wrapping(dp + ((row + I64{1}) * cols + col) * I64{8})))) {
+            assert_diff_unified_push_line(builder, I64{43}, a_data, rt_text_word(wrapping(a_starts + col * I64{8})), rt_text_word(wrapping(a_lens + col * I64{8})), used_addr, trunc_addr)
             col += I64{1}
         } else if (row < en) {
-            unified_push_line(builder, I64{45}, e_data, shared3.rt_text_word(wrapping(e_starts + row * I64{8})), shared3.rt_text_word(wrapping(e_lens + row * I64{8})), used_addr, trunc_addr)
+            assert_diff_unified_push_line(builder, I64{45}, e_data, rt_text_word(wrapping(e_starts + row * I64{8})), rt_text_word(wrapping(e_lens + row * I64{8})), used_addr, trunc_addr)
             row += I64{1}
         }
     }
-    alloc.jet_rt_free_8(dp, (en + I64{1}) * (an + I64{1}) * I64{8})
-    alloc.jet_rt_free_8(meta, meta_bytes)
-    text_mod.jet_rt_string_builder_finish_into(out, builder)
+    jet_rt_free_8(dp, (en + I64{1}) * (an + I64{1}) * I64{8})
+    jet_rt_free_8(meta, meta_bytes)
+    jet_rt_string_builder_finish_into(out, builder)
 }
 
 // Structural text diff for `assert_eq`: `left` is `got`, `right` is `expected`,
@@ -436,116 +431,114 @@ unified_push_line: fn(builder: I64, prefix_byte: I64, data_value: I64, start: I6
 // the emitted difference count in `*count_addr`.
 #Export(c) jet_rt_assert_diff_text: fn(builder: I64, path: I64, left: I64, right: I64, count_addr: I64) {
     if (builder == I64{0} || left == I64{0} || right == I64{0} || count_addr == I64{0}) { return }
-    l_data: shared3.rt_text_data(left)
-    l_len: shared3.rt_text_len(left)
-    r_data: shared3.rt_text_data(right)
-    r_len: shared3.rt_text_len(right)
-    if (l_len == r_len && shared3.rt_text_equal_bytes(l_data, r_data, l_len)) { return }
-    path_len: if (path != I64{0}) { shared3.rt_text_len(path) } else { I64{0} }
-    if (has_newline(l_data, l_len) || has_newline(r_data, r_len)) {
-        r_cap: line_slots(r_data, r_len)
-        l_cap: line_slots(l_data, l_len)
+    l_data: rt_text_data(left)
+    l_len: rt_text_len(left)
+    r_data: rt_text_data(right)
+    r_len: rt_text_len(right)
+    if (l_len == r_len && rt_text_equal_bytes(l_data, r_data, l_len)) { return }
+    path_len: if (path != I64{0}) { rt_text_len(path) } else { I64{0} }
+    if (assert_diff_has_newline(l_data, l_len) || assert_diff_has_newline(r_data, r_len)) {
+        r_cap: assert_diff_line_slots(r_data, r_len)
+        l_cap: assert_diff_line_slots(l_data, l_len)
         meta_bytes: (r_cap + l_cap) * I64{16}
-        meta: alloc.jet_rt_alloc_8(meta_bytes)
+        meta: jet_rt_alloc_8(meta_bytes)
         if (meta == I64{0}) { return }
         r_starts: meta
         r_lens: wrapping(meta + r_cap * I64{8})
         l_starts: wrapping(meta + r_cap * I64{16})
         l_lens: wrapping(l_starts + l_cap * I64{8})
-        rn: split_lines(r_data, r_len, r_starts, r_lens)
-        ln: split_lines(l_data, l_len, l_starts, l_lens)
+        rn: assert_diff_split_lines(r_data, r_len, r_starts, r_lens)
+        ln: assert_diff_split_lines(l_data, l_len, l_starts, l_lens)
         cols: ln + I64{1}
         dp_bytes: (rn + I64{1}) * cols * I64{8}
-        dp: compute_lcs(r_data, r_starts, r_lens, rn, l_data, l_starts, l_lens, ln)
+        dp: assert_diff_compute_lcs(r_data, r_starts, r_lens, rn, l_data, l_starts, l_lens, ln)
         if (dp == I64{0}) {
-            alloc.jet_rt_free_8(meta, meta_bytes)
+            jet_rt_free_8(meta, meta_bytes)
             return
         }
         ^ri: I64{0}
         ^li: I64{0}
         loop ri < rn || li < ln {
-            if (ri < rn && li < ln && line_eq(r_data, shared3.rt_text_word(wrapping(r_starts + ri * I64{8})), shared3.rt_text_word(wrapping(r_lens + ri * I64{8})), l_data, shared3.rt_text_word(wrapping(l_starts + li * I64{8})), shared3.rt_text_word(wrapping(l_lens + li * I64{8})))) {
+            if (ri < rn && li < ln && assert_diff_line_eq(r_data, rt_text_word(wrapping(r_starts + ri * I64{8})), rt_text_word(wrapping(r_lens + ri * I64{8})), l_data, rt_text_word(wrapping(l_starts + li * I64{8})), rt_text_word(wrapping(l_lens + li * I64{8})))) {
                 ri += I64{1}
                 li += I64{1}
                 skip
             }
-            if (!bump_count(builder, count_addr)) { break }
-            text_mod.jet_rt_string_builder_push(builder, shared3.rt_static_text("  "))
+            if (!assert_diff_bump_count(builder, count_addr)) { break }
+            jet_rt_string_builder_push(builder, rt_static_text("  "))
             if (path_len > I64{0}) {
-                text_mod.jet_rt_string_builder_push(builder, path)
-                text_mod.jet_rt_string_builder_push(builder, shared3.rt_static_text(" (line "))
-                shared3.rt_text_push_number(builder, ri + I64{1})
-                text_mod.jet_rt_string_builder_push(builder, shared3.rt_static_text("):\n"))
+                jet_rt_string_builder_push(builder, path)
+                jet_rt_string_builder_push(builder, rt_static_text(" (line "))
+                rt_text_push_number(builder, ri + I64{1})
+                jet_rt_string_builder_push(builder, rt_static_text("):\n"))
             } else {
-                text_mod.jet_rt_string_builder_push(builder, shared3.rt_static_text("line "))
-                shared3.rt_text_push_number(builder, ri + I64{1})
-                text_mod.jet_rt_string_builder_push(builder, shared3.rt_static_text(":\n"))
+                jet_rt_string_builder_push(builder, rt_static_text("line "))
+                rt_text_push_number(builder, ri + I64{1})
+                jet_rt_string_builder_push(builder, rt_static_text(":\n"))
             }
             // Emit contiguous mismatching lines together under this line header.
             loop ri < rn || li < ln {
-                if (ri < rn && li < ln && line_eq(r_data, shared3.rt_text_word(wrapping(r_starts + ri * I64{8})), shared3.rt_text_word(wrapping(r_lens + ri * I64{8})), l_data, shared3.rt_text_word(wrapping(l_starts + li * I64{8})), shared3.rt_text_word(wrapping(l_lens + li * I64{8})))) {
+                if (ri < rn && li < ln && assert_diff_line_eq(r_data, rt_text_word(wrapping(r_starts + ri * I64{8})), rt_text_word(wrapping(r_lens + ri * I64{8})), l_data, rt_text_word(wrapping(l_starts + li * I64{8})), rt_text_word(wrapping(l_lens + li * I64{8})))) {
                     break
                 }
-                take_insert: li < ln && (ri == rn || shared3.rt_text_word(wrapping(dp + (ri * cols + li + I64{1}) * I64{8})) > shared3.rt_text_word(wrapping(dp + ((ri + I64{1}) * cols + li) * I64{8})))
+                take_insert: li < ln && (ri == rn || rt_text_word(wrapping(dp + (ri * cols + li + I64{1}) * I64{8})) > rt_text_word(wrapping(dp + ((ri + I64{1}) * cols + li) * I64{8})))
                 if take_insert {
-                    text_mod.jet_rt_string_builder_push(builder, shared3.rt_static_text("    + got:      "))
-                    push_quoted_slice(builder, l_data, shared3.rt_text_word(wrapping(l_starts + li * I64{8})), shared3.rt_text_word(wrapping(l_lens + li * I64{8})))
-                    shared3.rt_text_push_word(builder, I64{10}, I64{1})
+                    jet_rt_string_builder_push(builder, rt_static_text("    + got:      "))
+                    assert_diff_push_quoted_slice(builder, l_data, rt_text_word(wrapping(l_starts + li * I64{8})), rt_text_word(wrapping(l_lens + li * I64{8})))
+                    rt_text_push_word(builder, I64{10}, I64{1})
                     li += I64{1}
                 } else {
-                    text_mod.jet_rt_string_builder_push(builder, shared3.rt_static_text("    - expected: "))
-                    push_quoted_slice(builder, r_data, shared3.rt_text_word(wrapping(r_starts + ri * I64{8})), shared3.rt_text_word(wrapping(r_lens + ri * I64{8})))
-                    shared3.rt_text_push_word(builder, I64{10}, I64{1})
+                    jet_rt_string_builder_push(builder, rt_static_text("    - expected: "))
+                    assert_diff_push_quoted_slice(builder, r_data, rt_text_word(wrapping(r_starts + ri * I64{8})), rt_text_word(wrapping(r_lens + ri * I64{8})))
+                    rt_text_push_word(builder, I64{10}, I64{1})
                     ri += I64{1}
                 }
             }
         }
-        alloc.jet_rt_free_8(dp, dp_bytes)
-        alloc.jet_rt_free_8(meta, meta_bytes)
+        jet_rt_free_8(dp, dp_bytes)
+        jet_rt_free_8(meta, meta_bytes)
         return
     }
     // Single-line string diff: locate first differing Unicode scalar index.
-    if (!bump_count(builder, count_addr)) { return }
+    if (!assert_diff_bump_count(builder, count_addr)) { return }
     min_len: if (l_len < r_len) { l_len } else { r_len }
     ^diff_byte: I64{0}
     loop diff_byte < min_len {
-        if (shared3.rt_text_byte(wrapping(l_data + diff_byte)) != shared3.rt_text_byte(wrapping(r_data + diff_byte))) { break }
+        if (rt_text_byte(wrapping(l_data + diff_byte)) != rt_text_byte(wrapping(r_data + diff_byte))) { break }
         diff_byte += I64{1}
     }
     ^char_idx: I64{0}
     ^b_at: I64{0}
     ^plain_ascii: true
     loop b_at < diff_byte {
-        b: shared3.rt_text_byte(wrapping(r_data + b_at))
+        b: rt_text_byte(wrapping(r_data + b_at))
         if (b < I64{128} || b >= I64{192}) { char_idx += I64{1} }
         if (b < I64{32} || b >= I64{127} || b == I64{34} || b == I64{92}) { plain_ascii = false }
         b_at += I64{1}
     }
     if (path_len > I64{0}) {
-        text_mod.jet_rt_string_builder_push(builder, shared3.rt_static_text("  "))
-        text_mod.jet_rt_string_builder_push(builder, path)
-        text_mod.jet_rt_string_builder_push(builder, shared3.rt_static_text(" (at char "))
-        shared3.rt_text_push_number(builder, char_idx)
-        text_mod.jet_rt_string_builder_push(builder, shared3.rt_static_text("): expected "))
-        shared3.rt_text_push_debug_str(builder, right, false)
-        text_mod.jet_rt_string_builder_push(builder, shared3.rt_static_text(", got "))
-        shared3.rt_text_push_debug_str(builder, left, false)
-        shared3.rt_text_push_word(builder, I64{10}, I64{1})
+        jet_rt_string_builder_push(builder, rt_static_text("  "))
+        jet_rt_string_builder_push(builder, path)
+        jet_rt_string_builder_push(builder, rt_static_text(" (at char "))
+        rt_text_push_number(builder, char_idx)
+        jet_rt_string_builder_push(builder, rt_static_text("): expected "))
+        rt_text_push_debug_str(builder, right, false)
+        jet_rt_string_builder_push(builder, rt_static_text(", got "))
+        rt_text_push_debug_str(builder, left, false)
+        rt_text_push_word(builder, I64{10}, I64{1})
         return
     }
-    text_mod.jet_rt_string_builder_push(builder, shared3.rt_static_text("  at char "))
-    shared3.rt_text_push_number(builder, char_idx)
-    text_mod.jet_rt_string_builder_push(builder, shared3.rt_static_text(":\n    expected: "))
-    shared3.rt_text_push_debug_str(builder, right, false)
-    text_mod.jet_rt_string_builder_push(builder, shared3.rt_static_text("\n    got:      "))
-    shared3.rt_text_push_debug_str(builder, left, false)
-    shared3.rt_text_push_word(builder, I64{10}, I64{1})
+    jet_rt_string_builder_push(builder, rt_static_text("  at char "))
+    rt_text_push_number(builder, char_idx)
+    jet_rt_string_builder_push(builder, rt_static_text(":\n    expected: "))
+    rt_text_push_debug_str(builder, right, false)
+    jet_rt_string_builder_push(builder, rt_static_text("\n    got:      "))
+    rt_text_push_debug_str(builder, left, false)
+    rt_text_push_word(builder, I64{10}, I64{1})
     if (plain_ascii && char_idx <= I64{80}) {
         // "    got:      \"" is 15 columns before char 0.
-        push_spaces(builder, I64{15} + char_idx)
-        shared3.rt_text_push_word(builder, I64{94}, I64{1})
-        shared3.rt_text_push_word(builder, I64{10}, I64{1})
+        assert_diff_push_spaces(builder, I64{15} + char_idx)
+        rt_text_push_word(builder, I64{94}, I64{1})
+        rt_text_push_word(builder, I64{10}, I64{1})
     }
 }
-
-shared3: module {}

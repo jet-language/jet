@@ -18,14 +18,6 @@
 // query. A malformed answer is a non-recoverable failure, though the
 // addresses read before the fault stand. Query ids are random.
 
-use {
-    alloc
-    host_files
-    host_net_address
-    host_sockets
-    scheduler
-}
-
 LK_ADDRESSES: I64{48}
 
 LK_ROW: I64{56}
@@ -48,6 +40,12 @@ LK_AGAIN: I64{-3}
 LK_FAIL: I64{-4}
 
 LK_NODATA: I64{-5}
+
+LK_SYSTEM: I64{-11}
+
+// Outcomes beside musl's: the task's native propagate is set (LK_STOP), or a
+// typed lookup was canceled (LK_CANCEL) or passed its deadline (LK_TIMEOUT).
+LK_STOP: I64{-1000}
 
 LK_CANCEL: I64{-1001}
 
@@ -120,19 +118,19 @@ lk_digit_value: fn(c: I64) -> I64 {
     I64{99}
 }
 
-lk_errno: fn(look: I64, errno: I64) { shared3.net_put(look, LK_ERRNO, errno) }
+lk_errno: fn(look: I64, errno: I64) { net_put(look, LK_ERRNO, errno) }
 
-lk_now_ms: fn() -> I64 { shared3.now_ns3() /% I64{1000000} }
+lk_now_ms: fn() -> I64 { sync_now_ns() /% I64{1000000} }
 
 lk_strlen: fn(text: I64) -> I64 {
     ^at: I64{0}
-    loop shared3.rt_text_byte(wrapping(text + at)) != (I64{0}) { at += I64{1} }
+    loop rt_text_byte(wrapping(text + at)) != (I64{0}) { at += I64{1} }
     at
 }
 
 lk_strnlen: fn(text: I64, limit: I64) -> I64 {
     ^at: I64{0}
-    loop at < limit && shared3.rt_text_byte(wrapping(text + at)) != (I64{0}) { at += I64{1} }
+    loop at < limit && rt_text_byte(wrapping(text + at)) != (I64{0}) { at += I64{1} }
     at
 }
 
@@ -140,7 +138,7 @@ lk_strnlen: fn(text: I64, limit: I64) -> I64 {
 lk_strchr: fn(text: I64, byte: I64) -> I64 {
     ^at: I64{0}
     loop {
-        c: shared3.rt_text_byte(wrapping(text + at))
+        c: rt_text_byte(wrapping(text + at))
         if (c == byte) { return at }
         if (c == I64{0}) { return I64{-1} }
         at += I64{1}
@@ -150,7 +148,7 @@ lk_strchr: fn(text: I64, byte: I64) -> I64 {
 lk_same: fn(left: I64, right: I64, length: I64) -> Bool {
     ^at: I64{0}
     loop at < length {
-        if (shared3.rt_text_byte(wrapping(left + at)) != shared3.rt_text_byte(wrapping(right + at))) {
+        if (rt_text_byte(wrapping(left + at)) != rt_text_byte(wrapping(right + at))) {
             return false
         }
         at += I64{1}
@@ -162,14 +160,14 @@ lk_same: fn(left: I64, right: I64, length: I64) -> Bool {
 // match's index in `text`, or -1.
 lk_find: fn(text: I64, from: I64, needle: I64, length: I64) -> I64 {
     ^at: from
-    loop shared3.rt_text_byte(wrapping(text + at)) != (I64{0}) {
+    loop rt_text_byte(wrapping(text + at)) != (I64{0}) {
         if lk_same(wrapping(text + at), needle, length) { return at }
         at += I64{1}
     }
     I64{-1}
 }
 
-lk_prefix: fn(line: I64, word: I64) -> Bool { lk_same(line, shared3.rt_text_data(word), shared3.rt_text_len(word)) }
+lk_prefix: fn(line: I64, word: I64) -> Bool { lk_same(line, rt_text_data(word), rt_text_len(word)) }
 
 LkScan: struct {
     value: I64,
@@ -182,20 +180,20 @@ LkScan: struct {
 // range the value saturates to all ones with errno ERANGE.
 lk_strtoul: fn(look: I64, text: I64, any_base: Bool) -> LkScan {
     ^at: text
-    loop lk_space(shared3.rt_text_byte(at)) { at = wrapping(at + I64{1}) }
-    negative: shared3.rt_text_byte(at) == I64{45}
-    if (negative || shared3.rt_text_byte(at) == I64{43}) { at = wrapping(at + I64{1}) }
+    loop lk_space(rt_text_byte(at)) { at = wrapping(at + I64{1}) }
+    negative: rt_text_byte(at) == I64{45}
+    if (negative || rt_text_byte(at) == I64{43}) { at = wrapping(at + I64{1}) }
     ^base: I64{10}
-    if (any_base && shared3.rt_text_byte(at) == I64{48}) {
-        if (shared3.rt_text_byte(wrapping(at + I64{1})) | I64{32} == I64{120}) {
+    if (any_base && rt_text_byte(at) == I64{48}) {
+        if (rt_text_byte(wrapping(at + I64{1})) | I64{32} == I64{120}) {
             // "0x" without a hex digit scans as the lone 0.
-            if (lk_digit_value(shared3.rt_text_byte(wrapping(at + I64{2}))) >= I64{16}) {
+            if (lk_digit_value(rt_text_byte(wrapping(at + I64{2}))) >= I64{16}) {
                 return LkScan{value: I64{0}, end: wrapping(at + I64{1})}
             }
             base = I64{16}
             at = wrapping(at + I64{2})
         } else { base = I64{8} }
-    } else if (lk_digit_value(shared3.rt_text_byte(at)) >= base) {
+    } else if (lk_digit_value(rt_text_byte(at)) >= base) {
         lk_errno(look, I64{22})
         return LkScan{value: I64{0}, end: text}
     }
@@ -205,7 +203,7 @@ lk_strtoul: fn(look: I64, text: I64, any_base: Bool) -> LkScan {
     ^value: I64{0}
     ^over: false
     loop {
-        digit: lk_digit_value(shared3.rt_text_byte(at))
+        digit: lk_digit_value(rt_text_byte(at))
         if (digit >= base) { break }
         if !over {
             if (value < I64{0} || value > limit || (value == limit && digit > last)) { over = true } else {
@@ -225,25 +223,25 @@ lk_strtoul: fn(look: I64, text: I64, any_base: Bool) -> LkScan {
 // remaining bytes; each part must start with a digit.
 lk_inet_aton: fn(look: I64, text: I64, output: I64) -> Bool {
     parts: wrapping(look + LK_PARTS)
-    shared3.zero3(parts, I64{32})
+    thread_zero(parts, I64{32})
     ^s: text
     ^index: I64{0}
     loop index < (I64{4}) {
         scan: lk_strtoul(look, s, true)
-        stop: shared3.rt_text_byte(scan.end)
-        if (scan.end == s || (stop != I64{0} && stop != I64{46}) || !lk_digit(shared3.rt_text_byte(s))) {
+        stop: rt_text_byte(scan.end)
+        if (scan.end == s || (stop != I64{0} && stop != I64{46}) || !lk_digit(rt_text_byte(s))) {
             return false
         }
-        shared3.net_put(parts, index * I64{8}, scan.value)
+        net_put(parts, index * I64{8}, scan.value)
         if (stop == I64{0}) { break }
         s = wrapping(scan.end + I64{1})
         index += I64{1}
     }
     if (index == I64{4}) { return false }
-    ^a0: shared3.net_word(parts, I64{0})
-    ^a1: shared3.net_word(parts, I64{8})
-    ^a2: shared3.net_word(parts, I64{16})
-    ^a3: shared3.net_word(parts, I64{24})
+    ^a0: net_word(parts, I64{0})
+    ^a1: net_word(parts, I64{8})
+    ^a2: net_word(parts, I64{16})
+    ^a3: net_word(parts, I64{24})
     // A part past 2^63 fails the byte check whatever shift it takes.
     if (a0 < I64{0} || a1 < I64{0} || a2 < I64{0} || a3 < I64{0}) { return false }
     if (index == I64{0}) {
@@ -259,37 +257,37 @@ lk_inet_aton: fn(look: I64, text: I64, output: I64) -> Bool {
         a2 = a2 >> I64{8}
     }
     if (a0 > I64{255} || a1 > I64{255} || a2 > I64{255} || a3 > I64{255}) { return false }
-    shared3.rt_text_put(output, a0)
-    shared3.rt_text_put(wrapping(output + I64{1}), a1)
-    shared3.rt_text_put(wrapping(output + I64{2}), a2)
-    shared3.rt_text_put(wrapping(output + I64{3}), a3)
+    rt_text_put(output, a0)
+    rt_text_put(wrapping(output + I64{1}), a1)
+    rt_text_put(wrapping(output + I64{2}), a2)
+    rt_text_put(wrapping(output + I64{3}), a3)
     true
 }
 
 // musl if_nametoindex: SIOCGIFINDEX through an AF_UNIX datagram socket; 0
 // when either call fails.
 lk_if_index: fn(look: I64, name: I64) -> I64 {
-    fd: shared3.host_sys_socket(I64{1}, I64{524290}, I64{0})
+    fd: host_sys_socket(I64{1}, I64{524290}, I64{0})
     if (fd < I64{0}) {
         lk_errno(look, I64{0} - fd)
         return I64{0}
     }
-    request: alloc.jet_rt_alloc(I64{40}, I64{8})
-    shared3.zero3(request, I64{40})
+    request: jet_rt_alloc(I64{40}, I64{8})
+    thread_zero(request, I64{40})
     ^at: I64{0}
-    loop at < (I64{16}) && shared3.rt_text_byte(wrapping(name + at)) != (I64{0}) {
-        shared3.rt_text_put(wrapping(request + at), shared3.rt_text_byte(wrapping(name + at)))
+    loop at < (I64{16}) && rt_text_byte(wrapping(name + at)) != (I64{0}) {
+        rt_text_put(wrapping(request + at), rt_text_byte(wrapping(name + at)))
         at += I64{1}
     }
     // ioctl(SIOCGIFINDEX) reads and writes exactly the owned 40-byte ifreq;
     // close releases the descriptor opened here.
-    result: shared3.host_sys_ioctl(fd, I64{35123}, request)
-    ^_: shared3.host_sys_close(fd)
+    result: host_sys_ioctl(fd, I64{35123}, request)
+    ^_: host_sys_close(fd)
     ^index: I64{0}
     if (result < I64{0}) { lk_errno(look, I64{0} - result) } else {
-        index = shared3.net_load_uint(wrapping(request + I64{16}), I64{4})
+        index = net_load_uint(wrapping(request + I64{16}), I64{4})
     }
-    alloc.jet_rt_free(request, I64{40}, I64{8})
+    jet_rt_free(request, I64{40}, I64{8})
     index
 }
 
@@ -297,36 +295,36 @@ lk_if_index: fn(look: I64, name: I64) -> I64 {
 // inet_aton or inet_pton address (with any %scope), 0 when `name` is no
 // literal, EAI_NONAME for a scope it cannot use.
 lk_ipliteral: fn(look: I64, name: I64, row: I64) -> I64 {
-    shared3.zero3(row, LK_ROW)
+    thread_zero(row, LK_ROW)
     if lk_inet_aton(look, name, wrapping(row + I64{8})) {
-        shared3.net_put(row, I64{0}, I64{4})
+        net_put(row, I64{0}, I64{4})
         return I64{1}
     }
     percent: lk_strchr(name, I64{37})
     ^text: name
     ^head: I64{0}
     if (percent >= I64{0} && percent < I64{64}) {
-        head = alloc.jet_rt_alloc(I64{64}, I64{1})
-        shared3.rt_text_bytes_copy(head, name, percent)
-        shared3.rt_text_put(wrapping(head + percent), I64{0})
+        head = jet_rt_alloc(I64{64}, I64{1})
+        rt_text_bytes_copy(head, name, percent)
+        rt_text_put(wrapping(head + percent), I64{0})
         text = head
     }
-    parsed: shared3.net_i32(shared3.net_route_inet_pton(I64{10}, text, wrapping(row + I64{8}))) == I64{1}
-    if (head != I64{0}) { alloc.jet_rt_free(head, I64{64}, I64{1}) }
+    parsed: net_i32(net_route_inet_pton(I64{10}, text, wrapping(row + I64{8}))) == I64{1}
+    if (head != I64{0}) { jet_rt_free(head, I64{64}, I64{1}) }
     if !parsed { return I64{0} }
-    shared3.net_put(row, I64{0}, I64{6})
+    net_put(row, I64{0}, I64{6})
     if (percent < I64{0}) { return I64{1} }
     p: wrapping(wrapping(name + percent) + I64{1})
     ^scope: I64{0}
     ^stop: wrapping(p - I64{1})
-    if lk_digit(shared3.rt_text_byte(p)) {
+    if lk_digit(rt_text_byte(p)) {
         scan: lk_strtoul(look, p, false)
         scope = scan.value
         stop = scan.end
     }
-    if (shared3.rt_text_byte(stop) != I64{0}) {
-        b0: shared3.rt_text_byte(wrapping(row + I64{8}))
-        b1: shared3.rt_text_byte(wrapping(row + I64{9}))
+    if (rt_text_byte(stop) != I64{0}) {
+        b0: rt_text_byte(wrapping(row + I64{8}))
+        b1: rt_text_byte(wrapping(row + I64{9}))
         link_local: b0 == I64{254} && b1 & I64{192} == I64{128}
         multicast_link_local: b0 == I64{255} && b1 & I64{15} == I64{2}
         if (!link_local && !multicast_link_local) { return LK_NONAME }
@@ -334,54 +332,54 @@ lk_ipliteral: fn(look: I64, name: I64, row: I64) -> I64 {
         if (scope == I64{0}) { return LK_NONAME }
     }
     if (scope < I64{0} || scope > I64{4294967295}) { return LK_NONAME }
-    shared3.net_put(row, I64{40}, scope)
+    net_put(row, I64{40}, scope)
     I64{1}
 }
 
 // Reader48 over one read-only descriptor, as musl's FILE: fd0, buffer8
 // (LK_READ bytes), position16, end24, end-of-file32.
 lk_open: fn(look: I64, path: I64) -> I64 {
-    name: shared3.fd_c_path(path)
-    fd: shared3.host_sys_open(name, I64{524288}, I64{0})
-    shared3.fd_c_path_drop(name, path)
+    name: fd_c_path(path)
+    fd: host_sys_open(name, I64{524288}, I64{0})
+    fd_c_path_drop(name, path)
     if (fd < I64{0}) {
         lk_errno(look, I64{0} - fd)
         return I64{0}
     }
-    reader: alloc.jet_rt_alloc(I64{48}, I64{8})
-    shared3.zero3(reader, I64{48})
-    shared3.net_put(reader, I64{0}, fd)
-    shared3.net_put(reader, I64{8}, alloc.jet_rt_alloc(LK_READ, I64{1}))
+    reader: jet_rt_alloc(I64{48}, I64{8})
+    thread_zero(reader, I64{48})
+    net_put(reader, I64{0}, fd)
+    net_put(reader, I64{8}, jet_rt_alloc(LK_READ, I64{1}))
     reader
 }
 
 lk_close: fn(reader: I64) {
-    ^_: shared3.host_sys_close(shared3.net_word(reader, I64{0}))
-    alloc.jet_rt_free(shared3.net_word(reader, I64{8}), LK_READ, I64{1})
-    alloc.jet_rt_free(reader, I64{48}, I64{8})
+    ^_: host_sys_close(net_word(reader, I64{0}))
+    jet_rt_free(net_word(reader, I64{8}), LK_READ, I64{1})
+    jet_rt_free(reader, I64{48}, I64{8})
 }
 
-lk_eof: fn(reader: I64) -> Bool { shared3.net_word(reader, I64{32}) != I64{0} }
+lk_eof: fn(reader: I64) -> Bool { net_word(reader, I64{32}) != I64{0} }
 
 // getc: the next byte, or -1 at end of file (which sticks) or on a read
 // error (which a later call retries, as musl's does).
 lk_getc: fn(look: I64, reader: I64) -> I64 {
-    buffer: shared3.net_word(reader, I64{8})
-    if (shared3.net_word(reader, I64{16}) == shared3.net_word(reader, I64{24})) {
+    buffer: net_word(reader, I64{8})
+    if (net_word(reader, I64{16}) == net_word(reader, I64{24})) {
         if lk_eof(reader) { return I64{-1} }
-        count: shared3.host_sys_read(shared3.net_word(reader, I64{0}), buffer, LK_READ)
+        count: host_sys_read(net_word(reader, I64{0}), buffer, LK_READ)
         if (count <= I64{0}) {
-            if (count == I64{0}) { shared3.net_put(reader, I64{32}, I64{1}) } else {
+            if (count == I64{0}) { net_put(reader, I64{32}, I64{1}) } else {
                 lk_errno(look, I64{0} - count)
             }
             return I64{-1}
         }
-        shared3.net_put(reader, I64{16}, I64{0})
-        shared3.net_put(reader, I64{24}, count)
+        net_put(reader, I64{16}, I64{0})
+        net_put(reader, I64{24}, count)
     }
-    at: shared3.net_word(reader, I64{16})
-    shared3.net_put(reader, I64{16}, at + I64{1})
-    shared3.rt_text_byte(wrapping(buffer + at))
+    at: net_word(reader, I64{16})
+    net_put(reader, I64{16}, at + I64{1})
+    rt_text_byte(wrapping(buffer + at))
 }
 
 // fgets: at most size-1 bytes through the first newline, NUL-terminated;
@@ -395,12 +393,12 @@ lk_fgets: fn(look: I64, reader: I64, line: I64, size: I64) -> Bool {
             if (at == I64{0} || !lk_eof(reader)) { return false }
             break
         }
-        shared3.rt_text_put(wrapping(line + at), c)
+        rt_text_put(wrapping(line + at), c)
         at += I64{1}
         room -= I64{1}
         if (c == I64{10}) { break }
     }
-    shared3.rt_text_put(wrapping(line + at), I64{0})
+    rt_text_put(wrapping(line + at), I64{0})
     true
 }
 
@@ -409,28 +407,28 @@ lk_fgets: fn(look: I64, reader: I64, line: I64, size: I64) -> Bool {
 // unreadable file is no answer.
 lk_hosts: fn(look: I64, name: I64, rows: I64) -> I64 {
     length: lk_strlen(name)
-    reader: lk_open(look, shared3.rt_static_text("/etc/hosts"))
+    reader: lk_open(look, rt_static_text("/etc/hosts"))
     if (reader == I64{0}) {
-        errno: shared3.net_word(look, LK_ERRNO)
+        errno: net_word(look, LK_ERRNO)
         if (errno == I64{2} || errno == I64{20} || errno == I64{13}) { return I64{0} }
-        return shared3.LK_SYSTEM
+        return LK_SYSTEM
     }
-    line: alloc.jet_rt_alloc(I64{512}, I64{1})
-    shared3.zero3(line, I64{512})
+    line: jet_rt_alloc(I64{512}, I64{1})
+    thread_zero(line, I64{512})
     ^count: I64{0}
     ^bad: I64{0}
     loop lk_fgets(look, reader, line, I64{512}) && count < LK_ADDRESSES {
         hash: lk_strchr(line, I64{35})
         if (hash >= I64{0}) {
-            shared3.rt_text_put(wrapping(line + hash), I64{10})
-            shared3.rt_text_put(wrapping(wrapping(line + hash) + I64{1}), I64{0})
+            rt_text_put(wrapping(line + hash), I64{10})
+            rt_text_put(wrapping(wrapping(line + hash) + I64{1}), I64{0})
         }
         ^at: I64{1}
         ^found: false
         loop {
             match: lk_find(line, at, name, length)
             if (match < I64{0}) { break }
-            if (lk_space(shared3.rt_text_byte(wrapping(wrapping(line + match) - I64{1}))) && lk_space(shared3.rt_text_byte(wrapping(wrapping(line + match) + length)))) {
+            if (lk_space(rt_text_byte(wrapping(wrapping(line + match) - I64{1}))) && lk_space(rt_text_byte(wrapping(wrapping(line + match) + length)))) {
                 found = true
                 break
             }
@@ -438,27 +436,27 @@ lk_hosts: fn(look: I64, name: I64, rows: I64) -> I64 {
         }
         if !found { skip }
         ^end: I64{0}
-        loop shared3.rt_text_byte(wrapping(line + end)) != (I64{0}) && !lk_space(shared3.rt_text_byte(wrapping(line + end))) {
+        loop rt_text_byte(wrapping(line + end)) != (I64{0}) && !lk_space(rt_text_byte(wrapping(line + end))) {
             end += I64{1}
         }
-        shared3.rt_text_put(wrapping(line + end), I64{0})
+        rt_text_put(wrapping(line + end), I64{0})
         result: lk_ipliteral(look, line, wrapping(rows + count * LK_ROW))
         if (result == I64{1}) { count += I64{1} } else if (result != I64{0}) { bad = LK_NODATA }
     }
     lk_close(reader)
-    alloc.jet_rt_free(line, I64{512}, I64{1})
+    jet_rt_free(line, I64{512}, I64{1})
     if (count != I64{0}) { count } else { bad }
 }
 
 // One `options` key: a number (or, for timeout:, a leading '.') capped at `cap`.
 lk_option: fn(look: I64, line: I64, key: I64, offset: I64, cap: I64, dot: Bool) {
-    length: shared3.rt_text_len(key)
-    at: lk_find(line, I64{0}, shared3.rt_text_data(key), length)
+    length: rt_text_len(key)
+    at: lk_find(line, I64{0}, rt_text_data(key), length)
     if (at < I64{0}) {
         return
     }
     p: wrapping(wrapping(line + at) + length)
-    c: shared3.rt_text_byte(p)
+    c: rt_text_byte(p)
     if (!lk_digit(c) && !(dot && c == I64{46})) {
         return
     }
@@ -466,25 +464,25 @@ lk_option: fn(look: I64, line: I64, key: I64, offset: I64, cap: I64, dot: Bool) 
     if (scan.end == p) {
         return
     }
-    shared3.net_put(look, offset, if (scan.value < I64{0} || scan.value > cap) { cap } else { scan.value })
+    net_put(look, offset, if (scan.value < I64{0} || scan.value > cap) { cap } else { scan.value })
 }
 
 // musl __get_resolv_conf: ndots 1, timeout 5, attempts 2 and 127.0.0.1
 // unless /etc/resolv.conf says otherwise; 0, or -1 when it cannot be read.
 lk_resolv_conf: fn(look: I64) -> I64 {
-    shared3.net_put(look, LK_NDOTS, I64{1})
-    shared3.net_put(look, LK_TIMEOUT_S, I64{5})
-    shared3.net_put(look, LK_ATTEMPTS, I64{2})
+    net_put(look, LK_NDOTS, I64{1})
+    net_put(look, LK_TIMEOUT_S, I64{5})
+    net_put(look, LK_ATTEMPTS, I64{2})
     search: wrapping(look + LK_SEARCH)
-    shared3.rt_text_put(search, I64{0})
+    rt_text_put(search, I64{0})
     ^count: I64{0}
-    reader: lk_open(look, shared3.rt_static_text("/etc/resolv.conf"))
+    reader: lk_open(look, rt_static_text("/etc/resolv.conf"))
     if (reader == I64{0}) {
-        errno: shared3.net_word(look, LK_ERRNO)
+        errno: net_word(look, LK_ERRNO)
         if (errno != I64{2} && errno != I64{20} && errno != I64{13}) { return I64{-1} }
     } else {
-        line: alloc.jet_rt_alloc(I64{256}, I64{1})
-        shared3.zero3(line, I64{256})
+        line: jet_rt_alloc(I64{256}, I64{1})
+        thread_zero(line, I64{256})
         loop lk_fgets(look, reader, line, I64{256}) {
             if (lk_strchr(line, I64{10}) < I64{0} && !lk_eof(reader)) {
                 // A truncated line is skipped rather than misread.
@@ -494,93 +492,93 @@ lk_resolv_conf: fn(look: I64) -> I64 {
                 }
                 skip
             }
-            if (lk_prefix(line, shared3.rt_static_text("options")) && lk_space(shared3.rt_text_byte(wrapping(line + I64{7})))) {
-                lk_option(look, line, shared3.rt_static_text("ndots:"), LK_NDOTS, I64{15}, false)
-                lk_option(look, line, shared3.rt_static_text("attempts:"), LK_ATTEMPTS, I64{10}, false)
-                lk_option(look, line, shared3.rt_static_text("timeout:"), LK_TIMEOUT_S, I64{60}, true)
+            if (lk_prefix(line, rt_static_text("options")) && lk_space(rt_text_byte(wrapping(line + I64{7})))) {
+                lk_option(look, line, rt_static_text("ndots:"), LK_NDOTS, I64{15}, false)
+                lk_option(look, line, rt_static_text("attempts:"), LK_ATTEMPTS, I64{10}, false)
+                lk_option(look, line, rt_static_text("timeout:"), LK_TIMEOUT_S, I64{60}, true)
                 skip
             }
-            if (lk_prefix(line, shared3.rt_static_text("nameserver")) && lk_space(shared3.rt_text_byte(wrapping(line + I64{10})))) {
+            if (lk_prefix(line, rt_static_text("nameserver")) && lk_space(rt_text_byte(wrapping(line + I64{10})))) {
                 if (count >= I64{3}) { skip }
                 ^p: wrapping(line + I64{11})
-                loop lk_space(shared3.rt_text_byte(p)) { p = wrapping(p + I64{1}) }
+                loop lk_space(rt_text_byte(p)) { p = wrapping(p + I64{1}) }
                 ^stop: p
-                loop shared3.rt_text_byte(stop) != (I64{0}) && !lk_space(shared3.rt_text_byte(stop)) {
+                loop rt_text_byte(stop) != (I64{0}) && !lk_space(rt_text_byte(stop)) {
                     stop = wrapping(stop + I64{1})
                 }
-                shared3.rt_text_put(stop, I64{0})
+                rt_text_put(stop, I64{0})
                 if (lk_ipliteral(look, p, wrapping(wrapping(look + LK_NS) + count * LK_ROW)) > I64{0}) {
                     count += I64{1}
                 }
                 skip
             }
-            if (!lk_prefix(line, shared3.rt_static_text("domain")) && !lk_prefix(line, shared3.rt_static_text("search"))) {
+            if (!lk_prefix(line, rt_static_text("domain")) && !lk_prefix(line, rt_static_text("search"))) {
                 skip
             }
-            if !lk_space(shared3.rt_text_byte(wrapping(line + I64{6}))) { skip }
+            if !lk_space(rt_text_byte(wrapping(line + I64{6}))) { skip }
             ^p: wrapping(line + I64{7})
-            loop lk_space(shared3.rt_text_byte(p)) { p = wrapping(p + I64{1}) }
+            loop lk_space(rt_text_byte(p)) { p = wrapping(p + I64{1}) }
             length: lk_strlen(p)
             if (length >= I64{256}) { skip }
-            shared3.rt_text_bytes_copy(search, p, length + I64{1})
+            rt_text_bytes_copy(search, p, length + I64{1})
         }
         lk_close(reader)
-        alloc.jet_rt_free(line, I64{256}, I64{1})
+        jet_rt_free(line, I64{256}, I64{1})
     }
     if (count == I64{0}) {
-        loopback: shared3.rt_static_text("127.0.0.1")
-        text: shared3.fd_c_path(loopback)
+        loopback: rt_static_text("127.0.0.1")
+        text: fd_c_path(loopback)
         ^_: lk_ipliteral(look, text, wrapping(look + LK_NS))
-        shared3.fd_c_path_drop(text, loopback)
+        fd_c_path_drop(text, loopback)
         count = I64{1}
     }
-    shared3.net_put(look, LK_NNS, count)
+    net_put(look, LK_NNS, count)
     I64{0}
 }
 
 // musl __res_mkquery(QUERY, name, IN, kind): the query's length, or -1.
 lk_mkquery: fn(name: I64, kind: I64, query: I64) -> I64 {
     ^length: lk_strnlen(name, I64{255})
-    if (length > I64{0} && shared3.rt_text_byte(wrapping(wrapping(name + length) - I64{1})) == I64{46}) {
+    if (length > I64{0} && rt_text_byte(wrapping(wrapping(name + length) - I64{1})) == I64{46}) {
         length -= I64{1}
     }
-    if (length > I64{0} && shared3.rt_text_byte(wrapping(wrapping(name + length) - I64{1})) == I64{46}) {
+    if (length > I64{0} && rt_text_byte(wrapping(wrapping(name + length) - I64{1})) == I64{46}) {
         return I64{-1}
     }
     size: I64{17} + length + (if (length > I64{0}) { I64{1} } else { I64{0} })
     if (length > I64{253}) { return I64{-1} }
-    shared3.zero3(query, LK_QUERY)
-    shared3.rt_text_put(wrapping(query + I64{2}), I64{1})
-    shared3.rt_text_put(wrapping(query + I64{3}), I64{32})
-    shared3.rt_text_put(wrapping(query + I64{5}), I64{1})
-    shared3.rt_text_bytes_copy(wrapping(query + I64{13}), name, length)
+    thread_zero(query, LK_QUERY)
+    rt_text_put(wrapping(query + I64{2}), I64{1})
+    rt_text_put(wrapping(query + I64{3}), I64{32})
+    rt_text_put(wrapping(query + I64{5}), I64{1})
+    rt_text_bytes_copy(wrapping(query + I64{13}), name, length)
     ^at: I64{13}
-    loop shared3.rt_text_byte(wrapping(query + at)) != (I64{0}) {
+    loop rt_text_byte(wrapping(query + at)) != (I64{0}) {
         ^end: at
-        loop shared3.rt_text_byte(wrapping(query + end)) != (I64{0}) && shared3.rt_text_byte(wrapping(query + end)) != (I64{46}) {
+        loop rt_text_byte(wrapping(query + end)) != (I64{0}) && rt_text_byte(wrapping(query + end)) != (I64{46}) {
             end += I64{1}
         }
         if (end - at == I64{0} || end - at > I64{63}) { return I64{-1} }
-        shared3.rt_text_put(wrapping(wrapping(query + at) - I64{1}), end - at)
+        rt_text_put(wrapping(wrapping(query + at) - I64{1}), end - at)
         at = end + I64{1}
     }
-    shared3.rt_text_put(wrapping(wrapping(query + at) + I64{1}), kind)
-    shared3.rt_text_put(wrapping(wrapping(query + at) + I64{3}), I64{1})
+    rt_text_put(wrapping(wrapping(query + at) + I64{1}), kind)
+    rt_text_put(wrapping(wrapping(query + at) + I64{3}), I64{1})
     // Go's id: random (the kernel's getrandom), so an off-path sender cannot
     // guess it; musl's realtime-clock nanoseconds only when that fails.
     ^id: I64{0}
-    random_value: alloc.jet_rt_alloc(I64{8}, I64{8})
-    shared3.zero3(random_value, I64{8})
-    if (shared3.rt_crypto_entropy_fill(random_value, I64{2}) == I64{0}) { id = shared3.net_load_uint(random_value, I64{2}) } else {
-        clock: alloc.jet_rt_alloc(I64{16}, I64{8})
-        shared3.clock_read(I64{0}, clock)
-        nanoseconds: shared3.net_word(clock, I64{8})
-        alloc.jet_rt_free(clock, I64{16}, I64{8})
+    random_value: jet_rt_alloc(I64{8}, I64{8})
+    thread_zero(random_value, I64{8})
+    if (rt_crypto_entropy_fill(random_value, I64{2}) == I64{0}) { id = net_load_uint(random_value, I64{2}) } else {
+        clock: jet_rt_alloc(I64{16}, I64{8})
+        sync_clock_read(I64{0}, clock)
+        nanoseconds: net_word(clock, I64{8})
+        jet_rt_free(clock, I64{16}, I64{8})
         id = (nanoseconds + nanoseconds /% I64{65536}) & I64{65535}
     }
-    alloc.jet_rt_free(random_value, I64{8}, I64{8})
-    shared3.rt_text_put(query, id >> I64{8})
-    shared3.rt_text_put(wrapping(query + I64{1}), id & I64{255})
+    jet_rt_free(random_value, I64{8}, I64{8})
+    rt_text_put(query, id >> I64{8})
+    rt_text_put(wrapping(query + I64{1}), id & I64{255})
     size
 }
 
@@ -589,24 +587,24 @@ lk_mkquery: fn(name: I64, kind: I64, query: I64) -> I64 {
 // task's own cancel and deadline ending it with LK_STOP; a typed one waits
 // shielded in 10 ms slices and reports its own cancel or deadline.
 lk_wait: fn(look: I64, state: I64, interest: I64, milliseconds: I64) -> I64 {
-    error: alloc.jet_rt_alloc(I64{32}, I64{8})
-    shared3.zero3(error, I64{32})
+    error: jet_rt_alloc(I64{32}, I64{8})
+    thread_zero(error, I64{32})
     budget: if (milliseconds < I64{0}) { I64{0} } else { milliseconds * I64{1000000} }
     ^result: I64{0}
-    if (shared3.net_word(look, LK_TYPED) == I64{0}) {
-        ready: shared3.host_net_ready(state, interest, budget, I64{0}, error)
-        if (scheduler.jet_scheduler_native_propagate() != I64{0}) { result = shared3.LK_STOP } else if (ready > I64{0}) {
+    if (net_word(look, LK_TYPED) == I64{0}) {
+        ready: host_net_ready(state, interest, budget, I64{0}, error)
+        if (jet_scheduler_native_propagate() != I64{0}) { result = LK_STOP } else if (ready > I64{0}) {
             result = ready
         }
     } else {
-        until: shared3.now_ns3() + budget
-        deadline: shared3.net_word(look, LK_DEADLINE)
+        until: sync_now_ns() + budget
+        deadline: net_word(look, LK_DEADLINE)
         loop {
-            if (shared3.task_canceled2() && !shared3.shielded2()) {
+            if (scheduler_task_canceled() && !scheduler_shielded()) {
                 result = LK_CANCEL
                 break
             }
-            now: shared3.now_ns3()
+            now: sync_now_ns()
             if (now >= deadline) {
                 result = LK_TIMEOUT
                 break
@@ -616,50 +614,50 @@ lk_wait: fn(look: I64, state: I64, interest: I64, milliseconds: I64) -> I64 {
             if (slice > I64{10000000}) { slice = I64{10000000} }
             if (slice < I64{0}) { slice = I64{0} }
             // Leaving without delivery: this lookup reports its own cancel.
-            scheduler.jet_scheduler_shield_enter()
-            ready: shared3.host_net_ready(state, interest, slice, I64{0}, error)
-            shared3.shield_leave_finished()
-            if (scheduler.jet_scheduler_native_propagate() != I64{0}) {
-                result = shared3.LK_STOP
+            jet_scheduler_shield_enter()
+            ready: host_net_ready(state, interest, slice, I64{0}, error)
+            scheduler_shield_leave_finished()
+            if (jet_scheduler_native_propagate() != I64{0}) {
+                result = LK_STOP
                 break
             }
             if (ready > I64{0}) {
                 result = ready
                 break
             }
-            if (shared3.now_ns3() >= until) { break }
+            if (sync_now_ns() >= until) { break }
         }
     }
-    alloc.jet_rt_free(error, I64{32}, I64{8})
+    jet_rt_free(error, I64{32}, I64{8})
     result
 }
 
 lk_send_to: fn(state: I64, data_value: I64, length: I64, address: I64, flags: I64) -> I64 {
-    scratch: alloc.jet_rt_alloc(I64{32}, I64{8})
-    size: host_net_address.jet_socket_address_encode_raw(address, scratch)
-    result: shared3.net_socket_sendto(state, data_value, length, flags, scratch, size)
-    alloc.jet_rt_free(scratch, I64{32}, I64{8})
+    scratch: jet_rt_alloc(I64{32}, I64{8})
+    size: jet_socket_address_encode_raw(address, scratch)
+    result: net_socket_sendto(state, data_value, length, flags, scratch, size)
+    jet_rt_free(scratch, I64{32}, I64{8})
     result
 }
 
 // recvfrom with MSG_TRUNC: the datagram's full length (at most `length`
 // bytes stored) and its sender in Socket56 `from`, or -errno.
 lk_receive: fn(state: I64, data_value: I64, length: I64, from: I64) -> I64 {
-    scratch: alloc.jet_rt_alloc(I64{64}, I64{8})
+    scratch: jet_rt_alloc(I64{64}, I64{8})
     size: wrapping(scratch + I64{32})
-    shared3.net_store_uint(size, I64{4}, I64{32})
-    ^result: shared3.net_socket_recvfrom(state, data_value, length, I64{32}, scratch, size)
-    if (result >= I64{0} && !shared3.net_socket_decode(scratch, shared3.net_load_uint(size, I64{4}), from)) {
+    net_store_uint(size, I64{4}, I64{32})
+    ^result: net_socket_recvfrom(state, data_value, length, I64{32}, scratch, size)
+    if (result >= I64{0} && !net_socket_decode(scratch, net_load_uint(size, I64{4}), from)) {
         result = I64{-22}
     }
-    alloc.jet_rt_free(scratch, I64{64}, I64{8})
+    jet_rt_free(scratch, I64{64}, I64{8})
     result
 }
 
 lk_same_address: fn(left: I64, right: I64) -> Bool {
     ^at: I64{0}
     loop at < LK_ROW {
-        if (shared3.net_word(left, at) != shared3.net_word(right, at)) { return false }
+        if (net_word(left, at) != net_word(right, at)) { return false }
         at += I64{8}
     }
     true
@@ -671,10 +669,10 @@ dq_answer: fn(queries: I64, index: I64) -> I64 {
     wrapping(wrapping(queries + DQ_ANSWER) + index * LK_ANSWER)
 }
 
-dq_get: fn(queries: I64, base: I64, index: I64) -> I64 { shared3.net_word(queries, base + index * I64{8}) }
+dq_get: fn(queries: I64, base: I64, index: I64) -> I64 { net_word(queries, base + index * I64{8}) }
 
 dq_set: fn(queries: I64, base: I64, index: I64, value: I64) {
-    shared3.net_put(queries, base + index * I64{8}, value)
+    net_put(queries, base + index * I64{8}, value)
 }
 
 // Go's checkResponse: `reply` (length bytes) answers `query` (qlength bytes)
@@ -683,17 +681,17 @@ dq_set: fn(queries: I64, base: I64, index: I64, value: I64) {
 // case (label lengths stay below 'A'), then the same type and class.
 lk_reply_for: fn(reply: I64, length: I64, query: I64, qlength: I64) -> Bool {
     if (length < I64{12} || length < qlength) { return false }
-    if (shared3.rt_text_byte(wrapping(reply + I64{2})) & I64{128} == I64{0}) { return false }
-    if (shared3.rt_text_byte(reply) != shared3.rt_text_byte(query) || shared3.rt_text_byte(wrapping(reply + I64{1})) != shared3.rt_text_byte(wrapping(query + I64{1}))) {
+    if (rt_text_byte(wrapping(reply + I64{2})) & I64{128} == I64{0}) { return false }
+    if (rt_text_byte(reply) != rt_text_byte(query) || rt_text_byte(wrapping(reply + I64{1})) != rt_text_byte(wrapping(query + I64{1}))) {
         return false
     }
-    if (shared3.rt_text_byte(wrapping(reply + I64{4})) != I64{0} || shared3.rt_text_byte(wrapping(reply + I64{5})) != I64{1}) {
+    if (rt_text_byte(wrapping(reply + I64{4})) != I64{0} || rt_text_byte(wrapping(reply + I64{5})) != I64{1}) {
         return false
     }
     ^at: I64{12}
     loop at < qlength {
-        ^left: shared3.rt_text_byte(wrapping(reply + at))
-        ^right: shared3.rt_text_byte(wrapping(query + at))
+        ^left: rt_text_byte(wrapping(reply + at))
+        ^right: rt_text_byte(wrapping(query + at))
         if (at < qlength - I64{4}) {
             if (left >= I64{65} && left <= I64{90}) { left += I64{32} }
             if (right >= I64{65} && right <= I64{90}) { right += I64{32} }
@@ -710,39 +708,39 @@ lk_reply_for: fn(reply: I64, length: I64, query: I64, qlength: I64) -> Bool {
 lk_tcp_start: fn(look: I64, queries: I64, index: I64, family: I64, server: I64) {
     length: dq_get(queries, DQ_QLEN, index)
     frame: wrapping(wrapping(queries + DQ_FRAME) + index * LK_FRAME)
-    shared3.rt_text_put(frame, length >> I64{8})
-    shared3.rt_text_put(wrapping(frame + I64{1}), length & I64{255})
-    shared3.rt_text_bytes_copy(wrapping(frame + I64{2}), dq_query(queries, index), length)
-    error: alloc.jet_rt_alloc(I64{32}, I64{8})
-    shared3.zero3(error, I64{32})
-    stream: host_sockets.jet_socket_create_raw(family, I64{1}, I64{0}, error)
+    rt_text_put(frame, length >> I64{8})
+    rt_text_put(wrapping(frame + I64{1}), length & I64{255})
+    rt_text_bytes_copy(wrapping(frame + I64{2}), dq_query(queries, index), length)
+    error: jet_rt_alloc(I64{32}, I64{8})
+    thread_zero(error, I64{32})
+    stream: jet_socket_create_raw(family, I64{1}, I64{0}, error)
     if (stream == I64{0}) {
-        lk_errno(look, shared3.net_word(error, I64{8}))
-        alloc.jet_rt_free(error, I64{32}, I64{8})
+        lk_errno(look, net_word(error, I64{8}))
+        jet_rt_free(error, I64{32}, I64{8})
         return
     }
     ^sent: I64{-1}
     // TCP_FASTOPEN_CONNECT, then sendto with MSG_FASTOPEN|MSG_NOSIGNAL.
-    if (host_sockets.jet_socket_option_set_raw(stream, I64{6}, I64{30}, I64{1}, error) >= I64{0}) {
+    if (jet_socket_option_set_raw(stream, I64{6}, I64{30}, I64{1}, error) >= I64{0}) {
         result: lk_send_to(stream, frame, length + I64{2}, server, I64{536887296})
         if (result >= I64{0}) { sent = result } else {
             lk_errno(look, I64{0} - result)
             if (result == I64{-115}) { sent = I64{0} }
         }
-    } else { lk_errno(look, shared3.net_word(error, I64{8})) }
+    } else { lk_errno(look, net_word(error, I64{8})) }
     if (sent < I64{0}) {
-        if (host_sockets.jet_socket_connect_raw(stream, server, error) < I64{0}) {
-            errno: shared3.net_word(error, I64{8})
+        if (jet_socket_connect_raw(stream, server, error) < I64{0}) {
+            errno: net_word(error, I64{8})
             lk_errno(look, errno)
             if (errno != I64{115}) {
-                host_files.jet_fd_drop_raw(stream)
-                alloc.jet_rt_free(error, I64{32}, I64{8})
+                jet_fd_drop_raw(stream)
+                jet_rt_free(error, I64{32}, I64{8})
                 return
             }
         }
         sent = I64{0}
     }
-    alloc.jet_rt_free(error, I64{32}, I64{8})
+    jet_rt_free(error, I64{32}, I64{8})
     dq_set(queries, DQ_TCP, index, stream)
     dq_set(queries, DQ_SENT, index, sent)
     dq_set(queries, DQ_RECEIVED, index, I64{0})
@@ -755,7 +753,7 @@ lk_tcp_send: fn(look: I64, queries: I64, index: I64, stream: I64) -> Bool {
     frame: wrapping(wrapping(queries + DQ_FRAME) + index * LK_FRAME)
     loop dq_get(queries, DQ_SENT, index) < total {
         sent: dq_get(queries, DQ_SENT, index)
-        result: shared3.net_socket_sendto(stream, wrapping(frame + sent), total - sent, I64{16384}, I64{0}, I64{0})
+        result: net_socket_sendto(stream, wrapping(frame + sent), total - sent, I64{16384}, I64{0}, I64{0})
         if (result == I64{-11}) { return true }
         if (result < I64{0}) {
             lk_errno(look, I64{0} - result)
@@ -775,7 +773,7 @@ lk_tcp_receive: fn(look: I64, queries: I64, index: I64, stream: I64) -> Bool {
     answer: dq_answer(queries, index)
     loop {
         received: dq_get(queries, DQ_RECEIVED, index)
-        result: if (received < I64{2}) { shared3.net_socket_recvfrom(stream, wrapping(prefix + received), I64{2} - received, I64{0}, I64{0}, I64{0}) } else { shared3.net_socket_recvfrom(stream, wrapping(answer + (received - I64{2})), LK_ANSWER - (received - I64{2}), I64{0}, I64{0}, I64{0}) }
+        result: if (received < I64{2}) { net_socket_recvfrom(stream, wrapping(prefix + received), I64{2} - received, I64{0}, I64{0}, I64{0}) } else { net_socket_recvfrom(stream, wrapping(answer + (received - I64{2})), LK_ANSWER - (received - I64{2}), I64{0}, I64{0}, I64{0}) }
         if (result == I64{-11}) { return true }
         if (result <= I64{0}) {
             if (result < I64{0}) { lk_errno(look, I64{0} - result) }
@@ -784,7 +782,7 @@ lk_tcp_receive: fn(look: I64, queries: I64, index: I64, stream: I64) -> Bool {
         total: received + result
         dq_set(queries, DQ_RECEIVED, index, total)
         if (total < I64{2}) { skip }
-        length: shared3.rt_text_byte(prefix) * I64{256} + shared3.rt_text_byte(wrapping(prefix + I64{1}))
+        length: rt_text_byte(prefix) * I64{256} + rt_text_byte(wrapping(prefix + I64{1}))
         if (length < I64{12}) { return lk_tcp_invalid(queries, index, stream) }
         if (total < length + I64{2} && total < LK_ANSWER + I64{2}) { skip }
         kept: if (length > LK_ANSWER) { LK_ANSWER } else { length }
@@ -792,7 +790,7 @@ lk_tcp_receive: fn(look: I64, queries: I64, index: I64, stream: I64) -> Bool {
             return lk_tcp_invalid(queries, index, stream)
         }
         dq_set(queries, DQ_ALEN, index, length)
-        host_files.jet_fd_drop_raw(stream)
+        jet_fd_drop_raw(stream)
         dq_set(queries, DQ_TCP, index, I64{0})
         return true
     }
@@ -802,7 +800,7 @@ lk_tcp_receive: fn(look: I64, queries: I64, index: I64, stream: I64) -> Bool {
 // and its stream is closed; the other query goes on.
 lk_tcp_invalid: fn(queries: I64, index: I64, stream: I64) -> Bool {
     dq_set(queries, DQ_ALEN, index, DQ_INVALID)
-    host_files.jet_fd_drop_raw(stream)
+    jet_fd_drop_raw(stream)
     dq_set(queries, DQ_TCP, index, I64{0})
     true
 }
@@ -813,74 +811,74 @@ lk_tcp_invalid: fn(queries: I64, index: I64, stream: I64) -> Bool {
 // answer lengths set (0 for none), -1 when no socket could be set up, or an
 // LK_STOP/LK_CANCEL/LK_TIMEOUT from a wait.
 lk_msend: fn(look: I64, queries: I64, count: I64) -> I64 {
-    timeout: I64{1000} * shared3.net_word(look, LK_TIMEOUT_S)
-    attempts: shared3.net_word(look, LK_ATTEMPTS)
+    timeout: I64{1000} * net_word(look, LK_TIMEOUT_S)
+    attempts: net_word(look, LK_ATTEMPTS)
     if (attempts == I64{0}) { return I64{-1} }
-    nns: shared3.net_word(look, LK_NNS)
-    servers: alloc.jet_rt_alloc(I64{3} * LK_ROW, I64{8})
-    shared3.coll_copy(wrapping(look + LK_NS), servers, I64{3} * LK_ROW)
+    nns: net_word(look, LK_NNS)
+    servers: jet_rt_alloc(I64{3} * LK_ROW, I64{8})
+    coll_copy(wrapping(look + LK_NS), servers, I64{3} * LK_ROW)
     ^family: I64{4}
     ^j: I64{0}
     loop j < nns {
-        shared3.net_put(wrapping(servers + j * LK_ROW), I64{24}, I64{53})
-        if (shared3.net_word(wrapping(servers + j * LK_ROW), I64{0}) == I64{6}) { family = I64{6} }
+        net_put(wrapping(servers + j * LK_ROW), I64{24}, I64{53})
+        if (net_word(wrapping(servers + j * LK_ROW), I64{0}) == I64{6}) { family = I64{6} }
         j += I64{1}
     }
-    error: alloc.jet_rt_alloc(I64{32}, I64{8})
-    shared3.zero3(error, I64{32})
-    ^socket: host_sockets.jet_socket_create_raw(family, I64{2}, I64{0}, error)
-    if (socket == I64{0} && family == I64{6} && shared3.net_word(error, I64{8}) == I64{97}) {
+    error: jet_rt_alloc(I64{32}, I64{8})
+    thread_zero(error, I64{32})
+    ^socket: jet_socket_create_raw(family, I64{2}, I64{0}, error)
+    if (socket == I64{0} && family == I64{6} && net_word(error, I64{8}) == I64{97}) {
         // Without IPv6, only a list holding an IPv4 server goes on (over IPv4).
         lk_errno(look, I64{97})
         j = I64{0}
-        loop j < nns && shared3.net_word(wrapping(servers + j * LK_ROW), I64{0}) == (I64{6}) { j += I64{1} }
+        loop j < nns && net_word(wrapping(servers + j * LK_ROW), I64{0}) == (I64{6}) { j += I64{1} }
         if (j == nns) {
-            alloc.jet_rt_free(error, I64{32}, I64{8})
-            alloc.jet_rt_free(servers, I64{3} * LK_ROW, I64{8})
+            jet_rt_free(error, I64{32}, I64{8})
+            jet_rt_free(servers, I64{3} * LK_ROW, I64{8})
             return I64{-1}
         }
-        socket = host_sockets.jet_socket_create_raw(I64{4}, I64{2}, I64{0}, error)
+        socket = jet_socket_create_raw(I64{4}, I64{2}, I64{0}, error)
         family = I64{4}
     }
     ^bound: I64{-1}
     if (socket != I64{0}) {
         if (family == I64{6}) {
-            if (host_sockets.jet_socket_option_set_raw(socket, I64{41}, I64{26}, I64{0}, error) < I64{0}) {
-                lk_errno(look, shared3.net_word(error, I64{8}))
+            if (jet_socket_option_set_raw(socket, I64{41}, I64{26}, I64{0}, error) < I64{0}) {
+                lk_errno(look, net_word(error, I64{8}))
             }
             // IPv4 servers become v4-mapped on the dual-stack socket.
             j = I64{0}
             loop j < nns {
                 server: wrapping(servers + j * LK_ROW)
-                if (shared3.net_word(server, I64{0}) == I64{4}) {
-                    address: shared3.net_load_uint(wrapping(server + I64{8}), I64{4})
-                    shared3.zero3(wrapping(server + I64{8}), I64{16})
-                    shared3.rt_text_put(wrapping(server + I64{18}), I64{255})
-                    shared3.rt_text_put(wrapping(server + I64{19}), I64{255})
-                    shared3.net_store_uint(wrapping(server + I64{20}), I64{4}, address)
-                    shared3.net_put(server, I64{0}, I64{6})
-                    shared3.net_put(server, I64{32}, I64{0})
-                    shared3.net_put(server, I64{40}, I64{0})
+                if (net_word(server, I64{0}) == I64{4}) {
+                    address: net_load_uint(wrapping(server + I64{8}), I64{4})
+                    thread_zero(wrapping(server + I64{8}), I64{16})
+                    rt_text_put(wrapping(server + I64{18}), I64{255})
+                    rt_text_put(wrapping(server + I64{19}), I64{255})
+                    net_store_uint(wrapping(server + I64{20}), I64{4}, address)
+                    net_put(server, I64{0}, I64{6})
+                    net_put(server, I64{32}, I64{0})
+                    net_put(server, I64{40}, I64{0})
                 }
                 j += I64{1}
             }
         }
-        any: alloc.jet_rt_alloc(LK_ROW, I64{8})
-        shared3.zero3(any, LK_ROW)
-        shared3.net_put(any, I64{0}, family)
-        bound = host_sockets.jet_socket_bind_raw(socket, any, error)
-        alloc.jet_rt_free(any, LK_ROW, I64{8})
+        any: jet_rt_alloc(LK_ROW, I64{8})
+        thread_zero(any, LK_ROW)
+        net_put(any, I64{0}, family)
+        bound = jet_socket_bind_raw(socket, any, error)
+        jet_rt_free(any, LK_ROW, I64{8})
     }
     if (bound < I64{0}) {
-        stopped: scheduler.jet_scheduler_native_propagate() != I64{0}
-        if !stopped { lk_errno(look, shared3.net_word(error, I64{8})) }
-        host_files.jet_fd_drop_raw(socket)
-        alloc.jet_rt_free(error, I64{32}, I64{8})
-        alloc.jet_rt_free(servers, I64{3} * LK_ROW, I64{8})
-        return if stopped { shared3.LK_STOP } else { I64{-1} }
+        stopped: jet_scheduler_native_propagate() != I64{0}
+        if !stopped { lk_errno(look, net_word(error, I64{8})) }
+        jet_fd_drop_raw(socket)
+        jet_rt_free(error, I64{32}, I64{8})
+        jet_rt_free(servers, I64{3} * LK_ROW, I64{8})
+        return if stopped { LK_STOP } else { I64{-1} }
     }
-    from: alloc.jet_rt_alloc(LK_ROW, I64{8})
-    shared3.zero3(from, LK_ROW)
+    from: jet_rt_alloc(LK_ROW, I64{8})
+    thread_zero(from, LK_ROW)
     retry: timeout /% attempts
     ^head: I64{0}
     t0: lk_now_ms()
@@ -957,7 +955,7 @@ lk_msend: fn(look: I64, queries: I64, count: I64) -> I64 {
             }
             if (index == count) { skip }
             if (dq_get(queries, DQ_ALEN, index) != I64{0}) { skip }
-            code: shared3.rt_text_byte(wrapping(buffer + I64{3})) & I64{15}
+            code: rt_text_byte(wrapping(buffer + I64{3})) & I64{15}
             if (code == I64{2}) {
                 if (servfail != I64{0}) {
                     servfail -= I64{1}
@@ -969,9 +967,9 @@ lk_msend: fn(look: I64, queries: I64, count: I64) -> I64 {
             dq_set(queries, DQ_ALEN, index, length)
             if (index == head) {
                 loop head < count && dq_get(queries, DQ_ALEN, head) != (I64{0}) { head += I64{1} }
-            } else { shared3.rt_text_bytes_copy(dq_answer(queries, index), buffer, length) }
+            } else { rt_text_bytes_copy(dq_answer(queries, index), buffer, length) }
             if (head == count) { listening = false }
-            if (shared3.rt_text_byte(wrapping(dq_answer(queries, index) + I64{2})) & I64{2} != I64{0} || truncated) {
+            if (rt_text_byte(wrapping(dq_answer(queries, index) + I64{2})) & I64{2} != I64{0} || truncated) {
                 dq_set(queries, DQ_ALEN, index, I64{-1})
                 lk_tcp_start(look, queries, index, family, wrapping(servers + server * LK_ROW))
                 fresh |= I64{1} << index
@@ -1011,16 +1009,16 @@ lk_msend: fn(look: I64, queries: I64, count: I64) -> I64 {
     loop i < count {
         stream: dq_get(queries, DQ_TCP, i)
         if (stream != I64{0}) {
-            host_files.jet_fd_drop_raw(stream)
+            jet_fd_drop_raw(stream)
             dq_set(queries, DQ_TCP, i, I64{0})
         }
         if (dq_get(queries, DQ_ALEN, i) == I64{-1}) { dq_set(queries, DQ_ALEN, i, I64{0}) }
         i += I64{1}
     }
-    host_files.jet_fd_drop_raw(socket)
-    alloc.jet_rt_free(from, LK_ROW, I64{8})
-    alloc.jet_rt_free(error, I64{32}, I64{8})
-    alloc.jet_rt_free(servers, I64{3} * LK_ROW, I64{8})
+    jet_fd_drop_raw(socket)
+    jet_rt_free(from, LK_ROW, I64{8})
+    jet_rt_free(error, I64{32}, I64{8})
+    jet_rt_free(servers, I64{3} * LK_ROW, I64{8})
     outcome
 }
 
@@ -1029,17 +1027,17 @@ lk_msend: fn(look: I64, queries: I64, count: I64) -> I64 {
 // the wrong size, which ends the parse.
 lk_record: fn(look: I64, kind: I64, data_value: I64, size: I64, wanted: I64) -> I64 {
     if (kind == I64{5}) { return I64{0} }
-    count: shared3.net_word(look, LK_COUNT)
+    count: net_word(look, LK_COUNT)
     if (count >= LK_ADDRESSES) { return I64{0} }
     if (kind != wanted) { return I64{0} }
     if ((kind == I64{1} && size != I64{4}) || (kind == I64{28} && size != I64{16})) {
         return I64{-1}
     }
-    row: wrapping(shared3.net_word(look, LK_ROWS) + count * LK_ROW)
-    shared3.zero3(row, LK_ROW)
-    shared3.net_put(row, I64{0}, if (kind == I64{1}) { I64{4} } else { I64{6} })
-    shared3.rt_text_bytes_copy(wrapping(row + I64{8}), data_value, size)
-    shared3.net_put(look, LK_COUNT, count + I64{1})
+    row: wrapping(net_word(look, LK_ROWS) + count * LK_ROW)
+    thread_zero(row, LK_ROW)
+    net_put(row, I64{0}, if (kind == I64{1}) { I64{4} } else { I64{6} })
+    rt_text_bytes_copy(wrapping(row + I64{8}), data_value, size)
+    net_put(look, LK_COUNT, count + I64{1})
     I64{0}
 }
 
@@ -1051,11 +1049,11 @@ lk_skip_name: fn(packet: I64, at: I64, length: I64) -> I64 {
     ^p: at
     ^total: I64{0}
     loop p < length {
-        size: shared3.rt_text_byte(wrapping(packet + p))
+        size: rt_text_byte(wrapping(packet + p))
         if (size == I64{0}) { return p + I64{1} }
         if (size >= I64{192}) {
             if (p + I64{2} > length) { return I64{-1} }
-            target: (size - I64{192}) * I64{256} + shared3.rt_text_byte(wrapping(wrapping(packet + p) + I64{1}))
+            target: (size - I64{192}) * I64{256} + rt_text_byte(wrapping(wrapping(packet + p) + I64{1}))
             if (target >= at) { return I64{-1} }
             return p + I64{2}
         }
@@ -1074,10 +1072,10 @@ lk_skip_name: fn(packet: I64, at: I64, length: I64) -> I64 {
 // records before the fault stand, as Go's goLookupIPCNAMEOrder keeps them.
 lk_parse: fn(look: I64, packet: I64, length: I64, wanted: I64) -> Bool {
     if (length < I64{12}) { return false }
-    if (shared3.rt_text_byte(wrapping(packet + I64{3})) & I64{15} != I64{0}) { return true }
+    if (rt_text_byte(wrapping(packet + I64{3})) & I64{15} != I64{0}) { return true }
     ^at: I64{12}
-    ^questions: shared3.rt_text_byte(wrapping(packet + I64{4})) * I64{256} + shared3.rt_text_byte(wrapping(packet + I64{5}))
-    ^answers: shared3.rt_text_byte(wrapping(packet + I64{6})) * I64{256} + shared3.rt_text_byte(wrapping(packet + I64{7}))
+    ^questions: rt_text_byte(wrapping(packet + I64{4})) * I64{256} + rt_text_byte(wrapping(packet + I64{5}))
+    ^answers: rt_text_byte(wrapping(packet + I64{6})) * I64{256} + rt_text_byte(wrapping(packet + I64{7}))
     loop questions > (I64{0}) {
         questions -= I64{1}
         at = lk_skip_name(packet, at, length)
@@ -1089,8 +1087,8 @@ lk_parse: fn(look: I64, packet: I64, length: I64, wanted: I64) -> Bool {
         at = lk_skip_name(packet, at, length)
         if (at < I64{0} || at + I64{10} > length) { return false }
         record: wrapping(packet + at)
-        kind: shared3.rt_text_byte(record) * I64{256} + shared3.rt_text_byte(wrapping(record + I64{1}))
-        size: shared3.rt_text_byte(wrapping(record + I64{8})) * I64{256} + shared3.rt_text_byte(wrapping(record + I64{9}))
+        kind: rt_text_byte(record) * I64{256} + rt_text_byte(wrapping(record + I64{1}))
+        size: rt_text_byte(wrapping(record + I64{8})) * I64{256} + rt_text_byte(wrapping(record + I64{9}))
         if (size + I64{10} > length - at) { return false }
         if (lk_record(look, kind, wrapping(record + I64{10}), size, wanted) < I64{0}) {
             return false
@@ -1106,7 +1104,7 @@ lk_parse: fn(look: I64, packet: I64, length: I64, wanted: I64) -> Bool {
 lk_outcome: fn(queries: I64, index: I64) -> I64 {
     if (dq_get(queries, DQ_ALEN, index) == DQ_INVALID) { return LK_FAIL }
     if (dq_get(queries, DQ_ALEN, index) < I64{12}) { return LK_AGAIN }
-    code: shared3.rt_text_byte(wrapping(dq_answer(queries, index) + I64{3})) & I64{15}
+    code: rt_text_byte(wrapping(dq_answer(queries, index) + I64{3})) & I64{15}
     if (code == I64{0}) { return I64{0} }
     if (code == I64{2}) { return LK_AGAIN }
     if (code == I64{3}) { return LK_NONAME }
@@ -1132,31 +1130,31 @@ lk_rank: fn(code: I64) -> I64 {
 // none, LK_FAIL for a malformed answer), LK_NONAME for a name no query can
 // encode, or a failure to send.
 lk_dns: fn(look: I64, name: I64) -> I64 {
-    queries: alloc.jet_rt_alloc(DQ_BYTES, I64{8})
-    shared3.zero3(queries, DQ_BYTES)
+    queries: jet_rt_alloc(DQ_BYTES, I64{8})
+    thread_zero(queries, DQ_BYTES)
     ^i: I64{0}
     loop i < (I64{2}) {
         query: dq_query(queries, i)
         length: lk_mkquery(name, if (i == I64{0}) { I64{1} } else { I64{28} }, query)
         if (length == I64{-1}) {
-            alloc.jet_rt_free(queries, DQ_BYTES, I64{8})
+            jet_rt_free(queries, DQ_BYTES, I64{8})
             return LK_NONAME
         }
         dq_set(queries, DQ_QLEN, i, length)
         // No AD flag; distinct query ids.
-        shared3.rt_text_put(wrapping(query + I64{3}), I64{0})
-        if (i == I64{1} && shared3.rt_text_byte(query) == shared3.rt_text_byte(queries)) {
-            shared3.rt_text_put(query, (shared3.rt_text_byte(query) + I64{1}) & I64{255})
+        rt_text_put(wrapping(query + I64{3}), I64{0})
+        if (i == I64{1} && rt_text_byte(query) == rt_text_byte(queries)) {
+            rt_text_put(query, (rt_text_byte(query) + I64{1}) & I64{255})
         }
         i += I64{1}
     }
     sent: lk_msend(look, queries, I64{2})
     if (sent != I64{0}) {
-        alloc.jet_rt_free(queries, DQ_BYTES, I64{8})
-        if (sent == I64{-1}) { return shared3.LK_SYSTEM }
+        jet_rt_free(queries, DQ_BYTES, I64{8})
+        if (sent == I64{-1}) { return LK_SYSTEM }
         return sent
     }
-    shared3.net_put(look, LK_COUNT, I64{0})
+    net_put(look, LK_COUNT, I64{0})
     ^failure: LK_NODATA
     i = I64{1}
     loop i >= (I64{0}) {
@@ -1171,8 +1169,8 @@ lk_dns: fn(look: I64, name: I64) -> I64 {
         } else if (lk_rank(outcome) > lk_rank(failure)) { failure = outcome }
         i -= I64{1}
     }
-    found: shared3.net_word(look, LK_COUNT)
-    alloc.jet_rt_free(queries, DQ_BYTES, I64{8})
+    found: net_word(look, LK_COUNT)
+    jet_rt_free(queries, DQ_BYTES, I64{8})
     if (found != I64{0}) { return found }
     failure
 }
@@ -1181,16 +1179,16 @@ lk_dns: fn(look: I64, name: I64) -> I64 {
 // goes to DNS.
 lk_onion: fn(name: I64) -> Bool {
     ^length: lk_strlen(name)
-    if (length > I64{0} && shared3.rt_text_byte(wrapping(wrapping(name + length) - I64{1})) == I64{46}) {
+    if (length > I64{0} && rt_text_byte(wrapping(wrapping(name + length) - I64{1})) == I64{46}) {
         length -= I64{1}
     }
     if (length < I64{6}) { return false }
     tail: wrapping(wrapping(name + length) - I64{6})
-    if (shared3.rt_text_byte(tail) != I64{46}) { return false }
-    word: shared3.rt_static_text("onion")
+    if (rt_text_byte(tail) != I64{46}) { return false }
+    word: rt_static_text("onion")
     ^at: I64{0}
     loop at < (I64{5}) {
-        if (shared3.rt_text_byte(wrapping(wrapping(tail + I64{1}) + at)) | I64{32} != shared3.rt_text_byte(wrapping(shared3.rt_text_data(word) + at))) {
+        if (rt_text_byte(wrapping(wrapping(tail + I64{1}) + at)) | I64{32} != rt_text_byte(wrapping(rt_text_data(word) + at))) {
             return false
         }
         at += I64{1}
@@ -1209,7 +1207,7 @@ lk_candidate: fn(look: I64, candidate: I64) -> I64 {
 // candidate can fare better with (no socket, the task's stop, cancel or
 // deadline).
 lk_settled: fn(outcome: I64) -> Bool {
-    outcome > I64{0} || outcome == shared3.LK_SYSTEM || outcome == shared3.LK_STOP || outcome == LK_CANCEL || outcome == LK_TIMEOUT
+    outcome > I64{0} || outcome == LK_SYSTEM || outcome == LK_STOP || outcome == LK_CANCEL || outcome == LK_TIMEOUT
 }
 
 // Go's search (net/dnsconfig.go nameList, net/dnsclient_unix.go
@@ -1224,51 +1222,51 @@ lk_dns_search: fn(look: I64, name: I64) -> I64 {
     search: wrapping(look + LK_SEARCH)
     ^length: I64{0}
     ^dots: I64{0}
-    loop shared3.rt_text_byte(wrapping(name + length)) != (I64{0}) {
-        if (shared3.rt_text_byte(wrapping(name + length)) == I64{46}) { dots += I64{1} }
+    loop rt_text_byte(wrapping(name + length)) != (I64{0}) {
+        if (rt_text_byte(wrapping(name + length)) == I64{46}) { dots += I64{1} }
         length += I64{1}
     }
-    trailing: shared3.rt_text_byte(wrapping(wrapping(name + length) - I64{1})) == I64{46}
+    trailing: rt_text_byte(wrapping(wrapping(name + length) - I64{1})) == I64{46}
     if trailing {
-        shared3.rt_text_put(search, I64{0})
+        rt_text_put(search, I64{0})
         length -= I64{1}
     }
-    if (length == I64{0} || shared3.rt_text_byte(wrapping(wrapping(name + length) - I64{1})) == I64{46}) {
+    if (length == I64{0} || rt_text_byte(wrapping(wrapping(name + length) - I64{1})) == I64{46}) {
         return LK_NONAME
     }
     if (length >= I64{256}) { return LK_NONAME }
-    named_first: trailing || dots >= shared3.net_word(look, LK_NDOTS)
+    named_first: trailing || dots >= net_word(look, LK_NDOTS)
     ^own: I64{0}
     ^first: I64{0}
     if named_first {
         own = lk_candidate(look, name)
         if lk_settled(own) { return own }
     }
-    canon: alloc.jet_rt_alloc(I64{256}, I64{1})
-    shared3.rt_text_bytes_copy(canon, name, length)
-    shared3.rt_text_put(wrapping(canon + length), I64{46})
+    canon: jet_rt_alloc(I64{256}, I64{1})
+    rt_text_bytes_copy(canon, name, length)
+    rt_text_put(wrapping(canon + length), I64{46})
     ^p: search
-    loop shared3.rt_text_byte(p) != (I64{0}) {
-        loop lk_space(shared3.rt_text_byte(p)) { p = wrapping(p + I64{1}) }
+    loop rt_text_byte(p) != (I64{0}) {
+        loop lk_space(rt_text_byte(p)) { p = wrapping(p + I64{1}) }
         ^stop: p
-        loop shared3.rt_text_byte(stop) != (I64{0}) && !lk_space(shared3.rt_text_byte(stop)) {
+        loop rt_text_byte(stop) != (I64{0}) && !lk_space(rt_text_byte(stop)) {
             stop = wrapping(stop + I64{1})
         }
         if (stop == p) { break }
         size: stop - p
         if (size < I64{256} - length - I64{1}) {
-            shared3.rt_text_bytes_copy(wrapping(wrapping(canon + length) + I64{1}), p, size)
-            shared3.rt_text_put(wrapping(wrapping(wrapping(canon + length) + I64{1}) + size), I64{0})
+            rt_text_bytes_copy(wrapping(wrapping(canon + length) + I64{1}), p, size)
+            rt_text_put(wrapping(wrapping(wrapping(canon + length) + I64{1}) + size), I64{0})
             outcome: lk_candidate(look, canon)
             if lk_settled(outcome) {
-                alloc.jet_rt_free(canon, I64{256}, I64{1})
+                jet_rt_free(canon, I64{256}, I64{1})
                 return outcome
             }
             if (first == I64{0}) { first = outcome }
         }
         p = stop
     }
-    alloc.jet_rt_free(canon, I64{256}, I64{1})
+    jet_rt_free(canon, I64{256}, I64{1})
     if !named_first {
         own = lk_candidate(look, name)
         if lk_settled(own) { return own }
@@ -1281,7 +1279,7 @@ lk_dns_search: fn(look: I64, name: I64) -> I64 {
 lk_zero: fn(address: I64, length: I64) -> Bool {
     ^at: I64{0}
     loop at < length {
-        if (shared3.rt_text_byte(wrapping(address + at)) != I64{0}) { return false }
+        if (rt_text_byte(wrapping(address + at)) != I64{0}) { return false }
         at += I64{1}
     }
     true
@@ -1292,17 +1290,17 @@ lk_zero: fn(address: I64, length: I64) -> Bool {
 // 3ffe::/16); Go's rfc6724policyTable keeps them, so those addresses rank
 // last as the RFC orders them.
 lk_policy: fn(address: I64) -> I64 {
-    b0: shared3.rt_text_byte(address)
-    b1: shared3.rt_text_byte(wrapping(address + I64{1}))
-    if (lk_zero(address, I64{15}) && shared3.rt_text_byte(wrapping(address + I64{15})) == I64{1}) {
+    b0: rt_text_byte(address)
+    b1: rt_text_byte(wrapping(address + I64{1}))
+    if (lk_zero(address, I64{15}) && rt_text_byte(wrapping(address + I64{15})) == I64{1}) {
         return I64{50} << I64{8}
     }
-    if (lk_zero(address, I64{10}) && shared3.rt_text_byte(wrapping(address + I64{10})) == I64{255} && shared3.rt_text_byte(wrapping(address + I64{11})) == I64{255}) {
+    if (lk_zero(address, I64{10}) && rt_text_byte(wrapping(address + I64{10})) == I64{255} && rt_text_byte(wrapping(address + I64{11})) == I64{255}) {
         return (I64{35} << I64{8}) | I64{4}
     }
     if (lk_zero(address, I64{12})) { return (I64{1} << I64{8}) | I64{3} }
     if (b0 == I64{32} && b1 == I64{2}) { return (I64{30} << I64{8}) | I64{2} }
-    if (b0 == I64{32} && b1 == I64{1} && shared3.rt_text_byte(wrapping(address + I64{2})) == I64{0} && shared3.rt_text_byte(wrapping(address + I64{3})) == I64{0}) {
+    if (b0 == I64{32} && b1 == I64{1} && rt_text_byte(wrapping(address + I64{2})) == I64{0} && rt_text_byte(wrapping(address + I64{3})) == I64{0}) {
         return (I64{5} << I64{8}) | I64{5}
     }
     if (b0 == I64{63} && b1 == I64{254}) { return (I64{1} << I64{8}) | I64{12} }
@@ -1315,19 +1313,19 @@ lk_policy: fn(address: I64) -> I64 {
 // are link-local scope, as in Go's classifyScope; musl's scopeof makes every
 // IPv4 address global.
 lk_scope: fn(address: I64) -> I64 {
-    b0: shared3.rt_text_byte(address)
-    b1: shared3.rt_text_byte(wrapping(address + I64{1}))
-    if (lk_zero(address, I64{10}) && shared3.rt_text_byte(wrapping(address + I64{10})) == I64{255} && shared3.rt_text_byte(wrapping(address + I64{11})) == I64{255}) {
-        b12: shared3.rt_text_byte(wrapping(address + I64{12}))
+    b0: rt_text_byte(address)
+    b1: rt_text_byte(wrapping(address + I64{1}))
+    if (lk_zero(address, I64{10}) && rt_text_byte(wrapping(address + I64{10})) == I64{255} && rt_text_byte(wrapping(address + I64{11})) == I64{255}) {
+        b12: rt_text_byte(wrapping(address + I64{12}))
         if (b12 == I64{127}) { return I64{2} }
-        if (b12 == I64{169} && shared3.rt_text_byte(wrapping(address + I64{13})) == I64{254}) {
+        if (b12 == I64{169} && rt_text_byte(wrapping(address + I64{13})) == I64{254}) {
             return I64{2}
         }
         return I64{14}
     }
     if (b0 == I64{255}) { return b1 & I64{15} }
     if (b0 == I64{254} && b1 & I64{192} == I64{128}) { return I64{2} }
-    if (lk_zero(address, I64{15}) && shared3.rt_text_byte(wrapping(address + I64{15})) == I64{1}) {
+    if (lk_zero(address, I64{15}) && rt_text_byte(wrapping(address + I64{15})) == I64{1}) {
         return I64{2}
     }
     if (b0 == I64{254} && b1 & I64{192} == I64{192}) { return I64{5} }
@@ -1338,7 +1336,7 @@ lk_common_bits: fn(left: I64, right: I64) -> I64 {
     ^bit: I64{0}
     loop bit < (I64{128}) {
         mask: I64{128} >> (bit & I64{7})
-        if ((shared3.rt_text_byte(wrapping(left + (bit >> I64{3}))) ~ shared3.rt_text_byte(wrapping(right + (bit >> I64{3})))) & mask != I64{0}) {
+        if ((rt_text_byte(wrapping(left + (bit >> I64{3}))) ~ rt_text_byte(wrapping(right + (bit >> I64{3})))) & mask != I64{0}) {
             break
         }
         bit += I64{1}
@@ -1353,121 +1351,114 @@ lk_common_bits: fn(left: I64, right: I64) -> I64 {
 // precedence and scope, then the original order; sorted by key, highest
 // first.
 lk_sort: fn(rows: I64, count: I64) -> I64 {
-    destination: alloc.jet_rt_alloc(I64{16}, I64{8})
-    source: alloc.jet_rt_alloc(I64{16}, I64{8})
-    target: alloc.jet_rt_alloc(LK_ROW, I64{8})
-    local: alloc.jet_rt_alloc(LK_ROW, I64{8})
-    error: alloc.jet_rt_alloc(I64{32}, I64{8})
-    shared3.zero3(error, I64{32})
+    destination: jet_rt_alloc(I64{16}, I64{8})
+    source: jet_rt_alloc(I64{16}, I64{8})
+    target: jet_rt_alloc(LK_ROW, I64{8})
+    local: jet_rt_alloc(LK_ROW, I64{8})
+    error: jet_rt_alloc(I64{32}, I64{8})
+    thread_zero(error, I64{32})
     ^i: I64{0}
     loop i < count {
         row: wrapping(rows + i * LK_ROW)
-        family: shared3.net_word(row, I64{0})
-        shared3.zero3(destination, I64{16})
-        shared3.zero3(source, I64{16})
-        if (family == I64{6}) { shared3.rt_text_bytes_copy(destination, wrapping(row + I64{8}), I64{16}) } else {
-            shared3.rt_text_put(wrapping(source + I64{10}), I64{255})
-            shared3.rt_text_put(wrapping(source + I64{11}), I64{255})
-            shared3.rt_text_put(wrapping(destination + I64{10}), I64{255})
-            shared3.rt_text_put(wrapping(destination + I64{11}), I64{255})
-            shared3.rt_text_bytes_copy(wrapping(destination + I64{12}), wrapping(row + I64{8}), I64{4})
+        family: net_word(row, I64{0})
+        thread_zero(destination, I64{16})
+        thread_zero(source, I64{16})
+        if (family == I64{6}) { rt_text_bytes_copy(destination, wrapping(row + I64{8}), I64{16}) } else {
+            rt_text_put(wrapping(source + I64{10}), I64{255})
+            rt_text_put(wrapping(source + I64{11}), I64{255})
+            rt_text_put(wrapping(destination + I64{10}), I64{255})
+            rt_text_put(wrapping(destination + I64{11}), I64{255})
+            rt_text_bytes_copy(wrapping(destination + I64{12}), wrapping(row + I64{8}), I64{4})
         }
         policy: lk_policy(destination)
         scope: lk_scope(destination)
         ^key: I64{0}
         ^prefix: I64{0}
-        probe: host_sockets.jet_socket_create_raw(family, I64{2}, I64{17}, error)
+        probe: jet_socket_create_raw(family, I64{2}, I64{17}, error)
         if (probe != I64{0}) {
-            shared3.zero3(target, LK_ROW)
-            shared3.net_put(target, I64{0}, family)
-            shared3.rt_text_bytes_copy(wrapping(target + I64{8}), wrapping(row + I64{8}), if (family == I64{6}) { I64{16} } else { I64{4} })
-            shared3.net_put(target, I64{24}, I64{65535})
-            if (family == I64{6}) { shared3.net_put(target, I64{40}, shared3.net_word(row, I64{40})) }
-            if (host_sockets.jet_socket_connect_raw(probe, target, error) >= I64{0}) {
+            thread_zero(target, LK_ROW)
+            net_put(target, I64{0}, family)
+            rt_text_bytes_copy(wrapping(target + I64{8}), wrapping(row + I64{8}), if (family == I64{6}) { I64{16} } else { I64{4} })
+            net_put(target, I64{24}, I64{65535})
+            if (family == I64{6}) { net_put(target, I64{40}, net_word(row, I64{40})) }
+            if (jet_socket_connect_raw(probe, target, error) >= I64{0}) {
                 key |= I64{1073741824}
-                if (host_sockets.jet_socket_address_raw(probe, false, local, error) >= I64{0}) {
+                if (jet_socket_address_raw(probe, false, local, error) >= I64{0}) {
                     if (family == I64{6}) {
-                        shared3.rt_text_bytes_copy(source, wrapping(local + I64{8}), I64{16})
+                        rt_text_bytes_copy(source, wrapping(local + I64{8}), I64{16})
                     } else {
-                        shared3.rt_text_bytes_copy(wrapping(source + I64{12}), wrapping(local + I64{8}), I64{4})
+                        rt_text_bytes_copy(wrapping(source + I64{12}), wrapping(local + I64{8}), I64{4})
                     }
                     if (scope == lk_scope(source)) { key |= I64{536870912} }
                     if (policy & I64{255} == lk_policy(source) & I64{255}) { key |= I64{268435456} }
                     if (family == I64{6}) { prefix = lk_common_bits(source, destination) }
                 }
             }
-            host_files.jet_fd_drop_raw(probe)
+            jet_fd_drop_raw(probe)
         }
         key = key | (policy >> I64{8}) << I64{20} | (I64{15} - scope) << I64{16} | prefix << I64{8} | LK_ADDRESSES - i
-        shared3.net_put(row, I64{48}, key)
+        net_put(row, I64{48}, key)
         i += I64{1}
     }
-    alloc.jet_rt_free(destination, I64{16}, I64{8})
-    alloc.jet_rt_free(source, I64{16}, I64{8})
-    alloc.jet_rt_free(target, LK_ROW, I64{8})
-    alloc.jet_rt_free(error, I64{32}, I64{8})
-    if (scheduler.jet_scheduler_native_propagate() != I64{0}) {
-        alloc.jet_rt_free(local, LK_ROW, I64{8})
-        return shared3.LK_STOP
+    jet_rt_free(destination, I64{16}, I64{8})
+    jet_rt_free(source, I64{16}, I64{8})
+    jet_rt_free(target, LK_ROW, I64{8})
+    jet_rt_free(error, I64{32}, I64{8})
+    if (jet_scheduler_native_propagate() != I64{0}) {
+        jet_rt_free(local, LK_ROW, I64{8})
+        return LK_STOP
     }
     // Keys are distinct (the low byte is 48 - position), so any sort agrees
     // with musl's qsort.
     i = I64{1}
     loop i < count {
-        shared3.coll_copy(wrapping(rows + i * LK_ROW), local, LK_ROW)
-        key: shared3.net_word(local, I64{48})
+        coll_copy(wrapping(rows + i * LK_ROW), local, LK_ROW)
+        key: net_word(local, I64{48})
         ^j: i
-        loop j > (I64{0}) && shared3.net_word(wrapping(rows + (j - I64{1}) * LK_ROW), I64{48}) < key {
-            shared3.coll_copy(wrapping(rows + (j - I64{1}) * LK_ROW), wrapping(rows + j * LK_ROW), LK_ROW)
+        loop j > (I64{0}) && net_word(wrapping(rows + (j - I64{1}) * LK_ROW), I64{48}) < key {
+            coll_copy(wrapping(rows + (j - I64{1}) * LK_ROW), wrapping(rows + j * LK_ROW), LK_ROW)
             j -= I64{1}
         }
-        shared3.coll_copy(local, wrapping(rows + j * LK_ROW), LK_ROW)
+        coll_copy(local, wrapping(rows + j * LK_ROW), LK_ROW)
         i += I64{1}
     }
-    alloc.jet_rt_free(local, LK_ROW, I64{8})
+    jet_rt_free(local, LK_ROW, I64{8})
     count
 }
-
-shared3: module {
-LK_SYSTEM: I64{-11}
-
-// Outcomes beside musl's: the task's native propagate is set (LK_STOP), or a
-// typed lookup was canceled (LK_CANCEL) or passed its deadline (LK_TIMEOUT).
-LK_STOP: I64{-1000}
 
 // The ordered Socket56 rows for C text `name` (`length` bytes, no NUL), each
 // with `port`: 1 with an owned count*56 buffer in rows_out/count_out, else a
 // negative EAI code (errno_out holds the errno an EAI_SYSTEM reports),
 // LK_STOP, or for a typed lookup LK_CANCEL/LK_TIMEOUT against `deadline`.
 net_lookup: fn(name: I64, length: I64, port: I64, typed: Bool, deadline: I64, rows_out: I64, count_out: I64, errno_out: I64) -> I64 {
-    look: alloc.jet_rt_alloc(LK_BYTES, I64{8})
-    zero3(look, LK_BYTES)
+    look: jet_rt_alloc(LK_BYTES, I64{8})
+    thread_zero(look, LK_BYTES)
     net_put(look, LK_TYPED, if typed { I64{1} } else { I64{0} })
     net_put(look, LK_DEADLINE, deadline)
     ^rows: I64{0}
     ^status: LK_NONAME
     // musl __lookup_name: a 1..254 byte name, the literal before any file.
     if (length > I64{0} && length < I64{255}) {
-        rows = alloc.jet_rt_alloc(LK_ROW, I64{8})
+        rows = jet_rt_alloc(LK_ROW, I64{8})
         status = lk_ipliteral(look, name, rows)
         if (status == I64{0}) {
-            alloc.jet_rt_free(rows, LK_ROW, I64{8})
-            rows = alloc.jet_rt_alloc(LK_ADDRESSES * LK_ROW, I64{8})
+            jet_rt_free(rows, LK_ROW, I64{8})
+            rows = jet_rt_alloc(LK_ADDRESSES * LK_ROW, I64{8})
             net_put(look, LK_ROWS, rows)
             status = lk_hosts(look, name, rows)
             if (status == I64{0}) { status = lk_dns_search(look, name) }
             if (status >= I64{2}) { status = lk_sort(rows, status) }
             if (status > I64{0}) {
-                owned: alloc.jet_rt_alloc(status * LK_ROW, I64{8})
+                owned: jet_rt_alloc(status * LK_ROW, I64{8})
                 coll_copy(rows, owned, status * LK_ROW)
-                alloc.jet_rt_free(rows, LK_ADDRESSES * LK_ROW, I64{8})
+                jet_rt_free(rows, LK_ADDRESSES * LK_ROW, I64{8})
                 rows = owned
             } else {
-                alloc.jet_rt_free(rows, LK_ADDRESSES * LK_ROW, I64{8})
+                jet_rt_free(rows, LK_ADDRESSES * LK_ROW, I64{8})
                 rows = I64{0}
             }
         } else if (status < I64{0}) {
-            alloc.jet_rt_free(rows, LK_ROW, I64{8})
+            jet_rt_free(rows, LK_ROW, I64{8})
             rows = I64{0}
         }
     }
@@ -1484,7 +1475,7 @@ net_lookup: fn(name: I64, length: I64, port: I64, typed: Bool, deadline: I64, ro
         status = I64{1}
     }
     net_put(errno_out, I64{0}, net_word(look, LK_ERRNO))
-    alloc.jet_rt_free(look, LK_BYTES, I64{8})
+    jet_rt_free(look, LK_BYTES, I64{8})
     status
 }
 
@@ -1504,5 +1495,4 @@ net_gai_text: fn(status: I64) -> I64 {
     if (status == I64{-11}) { return rt_static_text("System error") }
     if (status == I64{-12}) { return rt_static_text("Overflow") }
     rt_static_text("Unknown error")
-}
 }

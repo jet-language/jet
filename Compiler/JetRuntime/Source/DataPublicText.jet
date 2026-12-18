@@ -1,15 +1,10 @@
-use {
-    alloc
-    sha256
-}
-
 // ONE private rendering policy, ported. Trim = Unicode White_Space; folding =
 // ASCII only. No Core/Data policy reuse.
 data_public_trim_start: fn(data_value: I64, start: I64, end: I64) -> I64 {
     ^at: start
     loop at < end {
-        if !shared3.unicode_is_white_space(shared3.rt_text_decode(wrapping(data_value + at))) { break }
-        at += shared3.rt_text_width(wrapping(data_value + at))
+        if !unicode_is_white_space(rt_text_decode(wrapping(data_value + at))) { break }
+        at += rt_text_width(wrapping(data_value + at))
     }
     at
 }
@@ -19,10 +14,10 @@ data_public_trim_end: fn(data_value: I64, start: I64, end: I64) -> I64 {
     loop last > start {
         ^at: last - I64{1}
         loop {
-            if (at <= start || (shared3.rt_text_byte(wrapping(data_value + at)) & I64{192}) != I64{128}) { break }
+            if (at <= start || (rt_text_byte(wrapping(data_value + at)) & I64{192}) != I64{128}) { break }
             at -= I64{1}
         }
-        if !shared3.unicode_is_white_space(shared3.rt_text_decode(wrapping(data_value + at))) { break }
+        if !unicode_is_white_space(rt_text_decode(wrapping(data_value + at))) { break }
         last = at
     }
     last
@@ -32,7 +27,7 @@ data_public_match: fn(data_value: I64, length: I64, at: I64, first: I64, tail: I
     if width > length - at { return false }
     ^i: I64{0}
     loop i < width {
-        ^byte: shared3.rt_text_byte(wrapping(wrapping(data_value + at) + i))
+        ^byte: rt_text_byte(wrapping(wrapping(data_value + at) + i))
         if (byte >= I64{65} && byte <= I64{90}) { byte += I64{32} }
         word: if (i < I64{8}) { first } else { tail }
         if byte != ((word >> ((i % I64{8}) * I64{8})) & I64{255}) { return false }
@@ -62,28 +57,28 @@ data_public_sensitive_key: fn(data_value: I64, length: I64) -> Bool {
 
 data_public_bounded: fn(target: I64, data_value: I64, length: I64) {
     if (length <= I64{4096}) {
-        shared3.rt_text_append(target, data_value, length)
+        rt_text_append(target, data_value, length)
         return
     }
     // The 14-byte ASCII suffix leaves 4082 bytes, ending at a UTF-8 boundary.
     ^end: I64{4082}
     loop {
-        if ((shared3.rt_text_byte(wrapping(data_value + end)) & I64{192}) != I64{128}) { break }
+        if ((rt_text_byte(wrapping(data_value + end)) & I64{192}) != I64{128}) { break }
         end -= I64{1}
     }
-    shared3.rt_text_append(target, data_value, end)
-    shared3.rt_text_push_word(target, I64{7959393759998651950}, I64{8})
-    shared3.rt_text_push_word(target, I64{68600919777635}, I64{6})
+    rt_text_append(target, data_value, end)
+    rt_text_push_word(target, I64{7959393759998651950}, I64{8})
+    rt_text_push_word(target, I64{68600919777635}, I64{6})
 }
 
 data_public_redacted: fn(target: I64) {
-    shared3.rt_text_push_word(target, I64{7310577365076505148}, I64{8})
-    shared3.rt_text_push_word(target, I64{15972}, I64{2})
+    rt_text_push_word(target, I64{7310577365076505148}, I64{8})
+    rt_text_push_word(target, I64{15972}, I64{2})
 }
 
 data_public_authority_part: fn(target: I64, value: I64) {
-    data_value: shared3.rt_text_data(value)
-    length: shared3.rt_text_len(value)
+    data_value: rt_text_data(value)
+    length: rt_text_len(value)
     if data_public_sensitive_value(data_value, length) { data_public_redacted(target) } else {
         data_public_bounded(target, data_value, length)
     }
@@ -91,28 +86,28 @@ data_public_authority_part: fn(target: I64, value: I64) {
 
 data_public_digest: fn(target: I64, data_value: I64, length: I64) {
     // Shared Sha256.jet; caller owns one scratch block, never a copied input.
-    workspace: alloc.jet_rt_alloc(I64{608}, I64{8})
+    workspace: jet_rt_alloc(I64{608}, I64{8})
     digest: wrapping(workspace + I64{576})
-    sha256.jet_rt_native_sha256(data_value, length, digest, workspace)
-    shared3.rt_text_push_word(target, I64{7526409316051214710}, I64{8})
-    shared3.rt_text_push_word(target, I64{194182984289}, I64{5})
+    jet_rt_native_sha256(data_value, length, digest, workspace)
+    rt_text_push_word(target, I64{7526409316051214710}, I64{8})
+    rt_text_push_word(target, I64{194182984289}, I64{5})
     ^at: I64{0}
     loop {
         if (at >= I64{32}) { break }
-        byte: shared3.rt_text_byte(wrapping(digest + at))
+        byte: rt_text_byte(wrapping(digest + at))
         hi: byte >> I64{4}
         lo: byte & I64{15}
-        shared3.rt_text_push_scalar(target, if (hi < I64{10}) { hi + I64{48} } else { hi + I64{87} })
-        shared3.rt_text_push_scalar(target, if (lo < I64{10}) { lo + I64{48} } else { lo + I64{87} })
+        rt_text_push_scalar(target, if (hi < I64{10}) { hi + I64{48} } else { hi + I64{87} })
+        rt_text_push_scalar(target, if (lo < I64{10}) { lo + I64{48} } else { lo + I64{87} })
         at += I64{1}
     }
-    alloc.jet_rt_free(workspace, I64{608}, I64{8})
+    jet_rt_free(workspace, I64{608}, I64{8})
 }
 
 data_public_find: fn(data_value: I64, start: I64, end: I64, byte: I64) -> I64 {
     ^at: start
     loop at < end {
-        if shared3.rt_text_byte(wrapping(data_value + at)) == byte { return at }
+        if rt_text_byte(wrapping(data_value + at)) == byte { return at }
         at += I64{1}
     }
     end
@@ -128,19 +123,19 @@ data_public_parameter: fn(target: I64, data_value: I64, length: I64) {
         data_public_digest(target, wrapping(data_value + start), end - start)
     } else if (data_public_sensitive_key(wrapping(data_value + key_start), key_end - key_start) || data_public_sensitive_value(wrapping(wrapping(data_value + equal) + I64{1}), end - equal - I64{1})) {
         data_public_bounded(target, wrapping(data_value + key_start), key_end - key_start)
-        shared3.rt_text_push_scalar(target, I64{61})
+        rt_text_push_scalar(target, I64{61})
         data_public_redacted(target)
     } else { data_public_bounded(target, wrapping(data_value + start), end - start) }
 }
 
 data_public_locator: fn(target: I64, value: I64) {
-    data_value: shared3.rt_text_data(value)
-    end: data_public_find(data_value, I64{0}, shared3.rt_text_len(value), I64{35})
+    data_value: rt_text_data(value)
+    end: data_public_find(data_value, I64{0}, rt_text_len(value), I64{35})
     query: data_public_find(data_value, I64{0}, end, I64{63})
     ^scheme: I64{0}
     loop {
         if (scheme + I64{2} >= query) { break }
-        if (shared3.rt_text_byte(wrapping(data_value + scheme)) == I64{58} && shared3.rt_text_byte(wrapping(wrapping(data_value + scheme) + I64{1})) == I64{47} && shared3.rt_text_byte(wrapping(wrapping(data_value + scheme) + I64{2})) == I64{47}) {
+        if (rt_text_byte(wrapping(data_value + scheme)) == I64{58} && rt_text_byte(wrapping(wrapping(data_value + scheme) + I64{1})) == I64{47} && rt_text_byte(wrapping(wrapping(data_value + scheme) + I64{2})) == I64{47}) {
             break
         }
         scheme += I64{1}
@@ -148,23 +143,21 @@ data_public_locator: fn(target: I64, value: I64) {
     if (scheme + I64{2} < query) {
         authority_start: scheme + I64{3}
         at: data_public_find(data_value, authority_start, query, I64{64})
-        shared3.rt_text_append(target, data_value, authority_start)
-        if (at < query) { shared3.rt_text_append(target, data_value + at + I64{1}, query - at - I64{1}) } else {
-            shared3.rt_text_append(target, data_value + authority_start, query - authority_start)
+        rt_text_append(target, data_value, authority_start)
+        if (at < query) { rt_text_append(target, data_value + at + I64{1}, query - at - I64{1}) } else {
+            rt_text_append(target, data_value + authority_start, query - authority_start)
         }
-    } else { shared3.rt_text_append(target, data_value, query) }
+    } else { rt_text_append(target, data_value, query) }
     if (query == end) {
         return
     }
-    shared3.rt_text_push_scalar(target, I64{63})
+    rt_text_push_scalar(target, I64{63})
     ^start: query + I64{1}
     loop {
         next: data_public_find(data_value, start, end, I64{38})
         data_public_parameter(target, wrapping(data_value + start), next - start)
         if (next == end) { break }
-        shared3.rt_text_push_scalar(target, I64{38})
+        rt_text_push_scalar(target, I64{38})
         start = next + I64{1}
     }
 }
-
-shared3: module {}

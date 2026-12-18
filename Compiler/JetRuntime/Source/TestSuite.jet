@@ -1,15 +1,3 @@
-use {
-    alloc
-    compiler_fs
-    host_process
-    int
-    raw_words
-    test_harness
-    text_mod: text
-    thread
-    trap
-}
-
 // A 24B snapshot [iteration0,result8,runner16]. The harness TLS state keeps the
 // runner's raw I64 pair; a snapshot holds both as owned exact-Int words, so
 // `t.iteration` / `t.result` are lent by their field exports and `run` returns
@@ -17,36 +5,36 @@ use {
 // Lower/Closures.jet:3-16,291-315: [refs0,code8,release16], called with box
 // first and inline pair output second. TLS uses the one dynamic-key mechanism,
 // with detach owning its state free.
-^suite_key: I64{0}
+^test_suite_key: I64{0}
 
 // 1 once `test: fn` called `t.run()`: a later `t.<setting>(…)` plan line is
 // marked, and `jet test` refuses it (Registry/TestSettings.jet).
-^suite_ran: I64{0}
+^test_suite_ran: I64{0}
 
 rt_test_suite_state_drop_address: fn() -> I64 {
-    loop { trap.jet_rt_unreachable(I64{0}, I64{0}) }
+    loop { jet_rt_unreachable(I64{0}, I64{0}) }
 }
 
-#[Export(c), Startup(3, if_linked: [suite_key])]
+#[Export(c), Startup(3, if_linked: [test_suite_key])]
 priv jet_rt_test_suite_init: fn() {
-    if (suite_key != I64{0}) {
+    if (test_suite_key != I64{0}) {
         return
     }
-    closure: alloc.jet_rt_alloc(I64{24}, I64{8})
-    shared3.store7(closure, I64{1})
-    shared3.store7(wrapping(closure + I64{8}), rt_test_suite_state_drop_address())
-    shared3.store7(wrapping(closure + I64{16}), I64{0})
-    suite_key = thread.jet_rt_tls_key_new(closure)
+    closure: jet_rt_alloc(I64{24}, I64{8})
+    trap_store(closure, I64{1})
+    trap_store(wrapping(closure + I64{8}), rt_test_suite_state_drop_address())
+    trap_store(wrapping(closure + I64{16}), I64{0})
+    test_suite_key = jet_rt_tls_key_new(closure)
 }
 
-suite_state: fn() -> I64 { thread.jet_rt_tls_get(suite_key) }
+test_suite_state: fn() -> I64 { jet_rt_tls_get(test_suite_key) }
 
-suite_state_ensure: fn() -> I64 {
-    ^state: suite_state()
+test_suite_state_ensure: fn() -> I64 {
+    ^state: test_suite_state()
     if (state == I64{0}) {
-        state = alloc.jet_rt_alloc(I64{24}, I64{8})
-        shared3.zero3(state, I64{24})
-        thread.jet_rt_tls_set(suite_key, state)
+        state = jet_rt_alloc(I64{24}, I64{8})
+        thread_zero(state, I64{24})
+        jet_rt_tls_set(test_suite_key, state)
     }
     state
 }
@@ -58,62 +46,62 @@ suite_state_ensure: fn() -> I64 {
 // Match the generated non-atomic clone (Closures.jet:432-447); do not introduce
 // an atomic/non-atomic mix or duplicate its unref/release logic (:407-427).
 #Export(c) jet_test_suite_install: fn(runner: I64) {
-    shared3.store7(runner, shared3.word8(runner) + I64{1})
-    state: suite_state_ensure()
-    shared3.store7(state, I64{0})
-    shared3.store7(wrapping(state + I64{8}), I64{0})
-    shared3.store7(wrapping(state + I64{16}), runner)
+    trap_store(runner, trap_word(runner) + I64{1})
+    state: test_suite_state_ensure()
+    trap_store(state, I64{0})
+    trap_store(wrapping(state + I64{8}), I64{0})
+    trap_store(wrapping(state + I64{16}), runner)
 }
 
 #Export(c) jet_test_suite_new: fn() -> I64 {
-    suite: alloc.jet_rt_alloc(I64{24}, I64{8})
-    state: suite_state()
-    if (state == I64{0}) { shared3.zero3(suite, I64{24}) } else {
-        shared3.store7(suite, int.jet_int_owned_from_i64(shared3.word8(state)))
-        shared3.store7(wrapping(suite + I64{8}), int.jet_int_owned_from_i64(shared3.word8(wrapping(state + I64{8}))))
-        shared3.store7(wrapping(suite + I64{16}), shared3.word8(wrapping(state + I64{16})))
+    suite: jet_rt_alloc(I64{24}, I64{8})
+    state: test_suite_state()
+    if (state == I64{0}) { thread_zero(suite, I64{24}) } else {
+        trap_store(suite, jet_int_owned_from_i64(trap_word(state)))
+        trap_store(wrapping(suite + I64{8}), jet_int_owned_from_i64(trap_word(wrapping(state + I64{8}))))
+        trap_store(wrapping(suite + I64{16}), trap_word(wrapping(state + I64{16})))
     }
     suite
 }
 
 #Export(c) jet_rt_handle_clone_jet_test_suite: fn(suite: I64) -> I64 {
-    cloned: alloc.jet_rt_alloc(I64{24}, I64{8})
-    shared3.store7(cloned, int.jet_rt_int_clone(shared3.word8(suite)))
-    shared3.store7(wrapping(cloned + I64{8}), int.jet_rt_int_clone(shared3.word8(wrapping(suite + I64{8}))))
-    shared3.store7(wrapping(cloned + I64{16}), shared3.word8(wrapping(suite + I64{16})))
+    cloned: jet_rt_alloc(I64{24}, I64{8})
+    trap_store(cloned, jet_rt_int_clone(trap_word(suite)))
+    trap_store(wrapping(cloned + I64{8}), jet_rt_int_clone(trap_word(wrapping(suite + I64{8}))))
+    trap_store(wrapping(cloned + I64{16}), trap_word(wrapping(suite + I64{16})))
     cloned
 }
 
 #Export(c) jet_rt_handle_drop_jet_test_suite: fn(suite: I64) {
-    int.jet_rt_int_drop(shared3.word8(suite))
-    int.jet_rt_int_drop(shared3.word8(wrapping(suite + I64{8})))
-    alloc.jet_rt_free(suite, I64{24}, I64{8})
+    jet_rt_int_drop(trap_word(suite))
+    jet_rt_int_drop(trap_word(wrapping(suite + I64{8})))
+    jet_rt_free(suite, I64{24}, I64{8})
 }
 
 // The snapshot's exact-Int words, lent; the reader clones them.
-#Export(c) jet_rt_handle_field_jet_test_suite_iteration: fn(suite: I64) -> I64 { shared3.word8(suite) }
+#Export(c) jet_rt_handle_field_jet_test_suite_iteration: fn(suite: I64) -> I64 { trap_word(suite) }
 
-#Export(c) jet_rt_handle_field_jet_test_suite_result: fn(suite: I64) -> I64 { shared3.word8(wrapping(suite + I64{8})) }
+#Export(c) jet_rt_handle_field_jet_test_suite_result: fn(suite: I64) -> I64 { trap_word(wrapping(suite + I64{8})) }
 
 #Export(c) jet_test_suite_run: fn(suite: I64) -> I64 {
     #Raw("`test: fn` calls `t.run()` on the harness's main thread, before any test task exists") {
-        suite_ran = I64{1}
+        test_suite_ran = I64{1}
     }
-    runner: shared3.word8(wrapping(suite + I64{16}))
-    if (runner == I64{0}) { return int.jet_rt_int_clone(shared3.word8(wrapping(suite + I64{8}))) }
-    state: suite_state_ensure()
+    runner: trap_word(wrapping(suite + I64{16}))
+    if (runner == I64{0}) { return jet_rt_int_clone(trap_word(wrapping(suite + I64{8}))) }
+    state: test_suite_state_ensure()
     // The two inline result words go directly to TLS, never to the receiver.
     // Tuple result stores happen on return, after the runner's user code, so
     // no extra heap workspace or pair-return convention is needed.
     // The pinned named-fn box code takes its box and writable inline 16B result
     // storage.
-    ^_: raw_words.coll_call_box_two(shared3.word8(wrapping(runner + I64{8})), runner, state)
-    int.jet_int_owned_from_i64(shared3.word8(wrapping(state + I64{8})))
+    ^_: coll_call_box_two(trap_word(wrapping(runner + I64{8})), runner, state)
+    jet_int_owned_from_i64(trap_word(wrapping(state + I64{8})))
 }
 
 #Export(c) jet_test_suite_status: fn() -> I64 {
-    state: suite_state()
-    if (state == I64{0}) { I64{0} } else { shared3.word8(wrapping(state + I64{8})) }
+    state: test_suite_state()
+    if (state == I64{0}) { I64{0} } else { trap_word(wrapping(state + I64{8})) }
 }
 
 // `t.<setting>(…)` (Registry/TestSettings.jet): in `jet test`'s plan step the
@@ -123,50 +111,48 @@ suite_state_ensure: fn() -> I64 {
 // the parent cannot read whole is a protocol failure (exit 103), as for the
 // harness's own records (TestContracts.jet).
 #Export(c) jet_test_setting: fn(_suite: I64, key: I64, line: I64) {
-    found: shared3.rt_handoff_get(key)
+    found: rt_handoff_get(key)
     if (found == I64{0}) {
         return
     }
-    path: shared3.rt_text_cell(found)
-    error: alloc.jet_rt_alloc(I64{8}, I64{8})
-    shared3.store7(error, I64{0})
+    path: rt_text_cell(found)
+    error: jet_rt_alloc(I64{8}, I64{8})
+    trap_store(error, I64{0})
     ^appended: I64{1}
-    if (suite_ran != I64{0}) {
-        mark: alloc.jet_rt_alloc(I64{8}, I64{8})
-        shared3.store7(mark, I64{0x21})
-        appended = compiler_fs.jet_files_append_bytes_os(path, mark, I64{1}, error)
-        alloc.jet_rt_free(mark, I64{8}, I64{8})
+    if (test_suite_ran != I64{0}) {
+        mark: jet_rt_alloc(I64{8}, I64{8})
+        trap_store(mark, I64{0x21})
+        appended = jet_files_append_bytes_os(path, mark, I64{1}, error)
+        jet_rt_free(mark, I64{8}, I64{8})
     }
     if (appended != I64{0}) {
-        appended = compiler_fs.jet_files_append_bytes_os(path, shared3.rt_text_data(line), shared3.rt_text_len(line), error)
+        appended = jet_files_append_bytes_os(path, rt_text_data(line), rt_text_len(line), error)
     }
     if (appended == I64{0}) {
-        message: shared3.rt_io_error_show(shared3.word8(error))
-        test_harness.jet_rt_test_eprint(message)
-        host_process.jet_std_process_exit_owned(I64{103})
+        message: rt_io_error_show(trap_word(error))
+        jet_rt_test_eprint(message)
+        jet_std_process_exit_owned(I64{103})
     }
-    alloc.jet_rt_free(error, I64{8}, I64{8})
-    shared3.rt_text_cell_free(path)
+    jet_rt_free(error, I64{8}, I64{8})
+    rt_text_cell_free(path)
 }
 
 #Export(c) jet_rt_test_suite_state_drop: fn(_closure: I64, state: I64) -> I64 {
     // Thread clears the cell before this callback; only its state is owned.
     // The runner's intentional process-lifetime pin is never released here.
-    alloc.jet_rt_free(state, I64{24}, I64{8})
+    jet_rt_free(state, I64{24}, I64{8})
     I64{0}
 }
 
 #Export(c) jet_rt_handle_show_jet_test_suite_into: fn(out: I64, suite: I64) {
-    text: text_mod.jet_rt_string_builder_new()
-    shared3.rt_text_push_word(text, I64{0x69207b2074736554}, I64{8})
-    shared3.rt_text_push_word(text, I64{0x6e6f697461726574}, I64{8})
-    shared3.rt_text_push_word(text, I64{0x203a}, I64{2})
-    shared3.rt_text_push_number(text, int.jet_int_owned_to_i64(shared3.word8(suite)))
-    shared3.rt_text_push_word(text, I64{0x746c75736572202c}, I64{8})
-    shared3.rt_text_push_word(text, I64{0x203a}, I64{2})
-    shared3.rt_text_push_number(text, int.jet_int_owned_to_i64(shared3.word8(wrapping(suite + I64{8}))))
-    shared3.rt_text_push_word(text, I64{0x7d20}, I64{2})
-    text_mod.jet_rt_string_builder_finish_into(out, text)
+    text: jet_rt_string_builder_new()
+    rt_text_push_word(text, I64{0x69207b2074736554}, I64{8})
+    rt_text_push_word(text, I64{0x6e6f697461726574}, I64{8})
+    rt_text_push_word(text, I64{0x203a}, I64{2})
+    rt_text_push_number(text, jet_int_owned_to_i64(trap_word(suite)))
+    rt_text_push_word(text, I64{0x746c75736572202c}, I64{8})
+    rt_text_push_word(text, I64{0x203a}, I64{2})
+    rt_text_push_number(text, jet_int_owned_to_i64(trap_word(wrapping(suite + I64{8}))))
+    rt_text_push_word(text, I64{0x7d20}, I64{2})
+    jet_rt_string_builder_finish_into(out, text)
 }
-
-shared3: module {}

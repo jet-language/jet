@@ -1,10 +1,3 @@
-use {
-    alloc
-    int
-    scheduler
-    text
-}
-
 // Private native Duration carrier; source Core Instant is generator-owned.
 // Reads borrow an initialized aligned word of a native time carrier; writes
 // own a word of a fresh one. RawWords.jet performs the access.
@@ -12,89 +5,24 @@ TIME_DURATION_BYTES: I64{8}
 
 TIME_DURATION_NS: I64{0}
 
-word7: fn(address: I64) -> I64 { shared3.rt_text_word(address) }
+time_glue_word: fn(address: I64) -> I64 { rt_text_word(address) }
 
-store6: fn(address: I64, value: I64) { shared3.rt_text_store(address, value) }
+time_glue_store: fn(address: I64, value: I64) { rt_text_store(address, value) }
 
-glue_drop: fn(value: I64, bytes: I64) {
-    if (value != I64{0}) { alloc.jet_rt_free(value, bytes, I64{8}) }
-}
-
-glue_int: fn(value: I64, field: I64) -> I64 {
-    int.jet_int_owned_from_i64(word7(wrapping(value + field)))
-}
-
-#Export(c) jet_rt_record_new_duration: fn(ns: I64) -> I64 {
-    raw: int.jet_int_owned_to_i64(ns)
-    if (scheduler.jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
-    result: alloc.jet_rt_alloc(TIME_DURATION_BYTES, I64{8})
-    store6(wrapping(result + TIME_DURATION_NS), raw)
-    result
-}
-
-#Export(c) jet_rt_handle_clone_duration: fn(value: I64) -> I64 {
-    shared3.glue_clone(value, TIME_DURATION_BYTES)
-}
-
-#Export(c) jet_rt_handle_drop_duration: fn(value: I64) {
-    glue_drop(value, TIME_DURATION_BYTES)
-}
-
-#Export(c) jet_rt_handle_eq_duration: fn(left: I64, right: I64) -> Bool {
-    shared3.glue_equal(left, right, TIME_DURATION_BYTES)
-}
-
-#Export(c) jet_rt_record_get_duration_ns: fn(value: I64) -> I64 {
-    glue_int(value, TIME_DURATION_NS)
-}
-
-#Export(c) jet_rt_handle_show_duration_into: fn(out: I64, value: I64) {
-    // Duration195-197: signed ns followed by the literal "ns".
-    target: text.jet_rt_string_builder_new()
-    shared3.rt_text_push_number(target, word7(wrapping(value + TIME_DURATION_NS)))
-    shared3.rt_text_push_word(target, I64{29550}, I64{2})
-    text.jet_rt_string_builder_finish_into(out, target)
-}
-
-#Export(c) jet_rt_handle_display_duration_into: fn(out: I64, value: I64) {
-    jet_rt_handle_show_duration_into(out, value)
-}
-
-#Export(c) jet_rt_handle_debug_duration_into: fn(out: I64, value: I64) {
-    jet_rt_handle_show_duration_into(out, value)
-}
-
-#Export(c) jet_rt_record_new_core_instant: fn(start_ns: I64) -> I64 {
-    raw: int.jet_int_owned_to_i64(start_ns)
-    if (scheduler.jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
-    result: alloc.jet_rt_alloc(TIME_DURATION_BYTES, I64{8})
-    store6(wrapping(result + TIME_DURATION_NS), raw)
-    result
-}
-
-#Export(c) jet_rt_handle_clone_core_instant: fn(value: I64) -> I64 {
-    shared3.glue_clone(value, TIME_DURATION_BYTES)
-}
-
-#Export(c) jet_rt_handle_drop_core_instant: fn(value: I64) {
-    glue_drop(value, TIME_DURATION_BYTES)
-}
-
-#Export(c) jet_rt_record_get_core_instant_start_ns: fn(value: I64) -> I64 {
-    glue_int(value, TIME_DURATION_NS)
-}
-
-shared3: module {
-glue_clone: fn(value: I64, bytes: I64) -> I64 {
-    result: alloc.jet_rt_alloc(bytes, I64{8})
+time_glue_clone: fn(value: I64, bytes: I64) -> I64 {
+    result: jet_rt_alloc(bytes, I64{8})
     coll_copy(value, result, bytes)
     result
 }
 
-glue_equal: fn(left: I64, right: I64, bytes: I64) -> Bool {
+time_glue_drop: fn(value: I64, bytes: I64) {
+    if (value != I64{0}) { jet_rt_free(value, bytes, I64{8}) }
+}
+
+time_glue_equal: fn(left: I64, right: I64, bytes: I64) -> Bool {
     ^at: I64{0}
     loop at < bytes {
-        if word7(wrapping(left + at)) != word7(wrapping(right + at)) {
+        if time_glue_word(wrapping(left + at)) != time_glue_word(wrapping(right + at)) {
             return false
         }
         at += I64{8}
@@ -102,10 +30,14 @@ glue_equal: fn(left: I64, right: I64, bytes: I64) -> Bool {
     true
 }
 
-glue_pad: fn(target: I64, value: I64, width: I64) {
+time_glue_int: fn(value: I64, field: I64) -> I64 {
+    jet_int_owned_from_i64(time_glue_word(wrapping(value + field)))
+}
+
+time_glue_pad: fn(target: I64, value: I64, width: I64) {
     // Use the existing decimal digit counter and emitter. Zero-padding
     // includes a sign in the minimum width and inserts zeros AFTER that sign.
-    length: integer_length(value) + (if (value < I64{0}) { I64{1} } else { I64{0} })
+    length: display_integer_length(value) + (if (value < I64{0}) { I64{1} } else { I64{0} })
     ^zeros: width - length
     if (zeros <= I64{0}) {
         rt_text_push_number(target, value)
@@ -124,4 +56,63 @@ glue_pad: fn(target: I64, value: I64, width: I64) {
     }
     rt_text_push_number(target, number)
 }
+
+#Export(c) jet_rt_record_new_duration: fn(ns: I64) -> I64 {
+    raw: jet_int_owned_to_i64(ns)
+    if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
+    result: jet_rt_alloc(TIME_DURATION_BYTES, I64{8})
+    time_glue_store(wrapping(result + TIME_DURATION_NS), raw)
+    result
+}
+
+#Export(c) jet_rt_handle_clone_duration: fn(value: I64) -> I64 {
+    time_glue_clone(value, TIME_DURATION_BYTES)
+}
+
+#Export(c) jet_rt_handle_drop_duration: fn(value: I64) {
+    time_glue_drop(value, TIME_DURATION_BYTES)
+}
+
+#Export(c) jet_rt_handle_eq_duration: fn(left: I64, right: I64) -> Bool {
+    time_glue_equal(left, right, TIME_DURATION_BYTES)
+}
+
+#Export(c) jet_rt_record_get_duration_ns: fn(value: I64) -> I64 {
+    time_glue_int(value, TIME_DURATION_NS)
+}
+
+#Export(c) jet_rt_handle_show_duration_into: fn(out: I64, value: I64) {
+    // Duration195-197: signed ns followed by the literal "ns".
+    target: jet_rt_string_builder_new()
+    rt_text_push_number(target, time_glue_word(wrapping(value + TIME_DURATION_NS)))
+    rt_text_push_word(target, I64{29550}, I64{2})
+    jet_rt_string_builder_finish_into(out, target)
+}
+
+#Export(c) jet_rt_handle_display_duration_into: fn(out: I64, value: I64) {
+    jet_rt_handle_show_duration_into(out, value)
+}
+
+#Export(c) jet_rt_handle_debug_duration_into: fn(out: I64, value: I64) {
+    jet_rt_handle_show_duration_into(out, value)
+}
+
+#Export(c) jet_rt_record_new_core_instant: fn(start_ns: I64) -> I64 {
+    raw: jet_int_owned_to_i64(start_ns)
+    if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
+    result: jet_rt_alloc(TIME_DURATION_BYTES, I64{8})
+    time_glue_store(wrapping(result + TIME_DURATION_NS), raw)
+    result
+}
+
+#Export(c) jet_rt_handle_clone_core_instant: fn(value: I64) -> I64 {
+    time_glue_clone(value, TIME_DURATION_BYTES)
+}
+
+#Export(c) jet_rt_handle_drop_core_instant: fn(value: I64) {
+    time_glue_drop(value, TIME_DURATION_BYTES)
+}
+
+#Export(c) jet_rt_record_get_core_instant_start_ns: fn(value: I64) -> I64 {
+    time_glue_int(value, TIME_DURATION_NS)
 }

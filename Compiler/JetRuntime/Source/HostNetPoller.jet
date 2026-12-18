@@ -1,12 +1,3 @@
-use {
-    alloc
-    host_files
-    scheduler
-    text
-    trap
-    world
-}
-
 // One shared epoll worker, with scheduler ParkSlots (never per-wait threads).
 // Root80: worker-start mutex0, epollfd8, shards16, state buckets24, ID
 // buckets32, started40, startup errno48, reserved56..79.
@@ -33,29 +24,29 @@ priv jet_rt_net_poller_init: fn() {
     if (net_poller_root != I64{0}) {
         return
     }
-    root: alloc.jet_rt_alloc(I64{80}, I64{8})
-    shared3.zero3(root, I64{80})
+    root: jet_rt_alloc(I64{80}, I64{8})
+    thread_zero(root, I64{80})
     // One cache line per shard, so neighboring shard locks never share one.
-    shards: alloc.jet_rt_alloc(I64{1024}, I64{64})
-    states: alloc.jet_rt_alloc(I64{8192}, I64{8})
-    ids: alloc.jet_rt_alloc(I64{8192}, I64{8})
-    shared3.zero3(shards, I64{1024})
-    shared3.zero3(states, I64{8192})
-    shared3.zero3(ids, I64{8192})
+    shards: jet_rt_alloc(I64{1024}, I64{64})
+    states: jet_rt_alloc(I64{8192}, I64{8})
+    ids: jet_rt_alloc(I64{8192}, I64{8})
+    thread_zero(shards, I64{1024})
+    thread_zero(states, I64{8192})
+    thread_zero(ids, I64{8192})
     ^shard: I64{0}
     loop shard < (I64{16}) {
-        shared3.net_put(wrapping(shards + shard * I64{64}), I64{8}, I64{1})
+        net_put(wrapping(shards + shard * I64{64}), I64{8}, I64{1})
         shard += I64{1}
     }
-    shared3.net_put(root, I64{8}, shared3.host_sys_epoll_create1(I64{524288}))
-    shared3.net_put(root, I64{16}, shards)
-    shared3.net_put(root, I64{24}, states)
-    shared3.net_put(root, I64{32}, ids)
+    net_put(root, I64{8}, host_sys_epoll_create1(I64{524288}))
+    net_put(root, I64{16}, shards)
+    net_put(root, I64{24}, states)
+    net_put(root, I64{32}, ids)
     net_poller_root = root
 }
 
 rt_net_poller_worker_address: fn() -> I64 {
-    loop { trap.jet_rt_unreachable(I64{0}, I64{0}) }
+    loop { jet_rt_unreachable(I64{0}, I64{0}) }
 }
 
 // Fibonacci hashing: FD72 states share their allocation alignment, so their
@@ -65,147 +56,169 @@ net_state_index: fn(state: I64) -> I64 {
 }
 
 net_state_bucket: fn(root: I64, state: I64) -> I64 {
-    wrapping(shared3.net_word(root, I64{24}) + net_state_index(state) * I64{8})
+    wrapping(net_word(root, I64{24}) + net_state_index(state) * I64{8})
 }
 
 net_id_bucket: fn(root: I64, id: I64) -> I64 {
-    wrapping(shared3.net_word(root, I64{32}) + (id & I64{1023}) * I64{8})
+    wrapping(net_word(root, I64{32}) + (id & I64{1023}) * I64{8})
 }
 
 net_shard: fn(root: I64, index: I64) -> I64 {
-    wrapping(shared3.net_word(root, I64{16}) + (index & I64{15}) * I64{64})
+    wrapping(net_word(root, I64{16}) + (index & I64{15}) * I64{64})
 }
 
 net_node_for_state: fn(root: I64, state: I64) -> I64 {
-    ^node: shared3.net_word(net_state_bucket(root, state), I64{0})
+    ^node: net_word(net_state_bucket(root, state), I64{0})
     loop node != (I64{0}) {
-        if (shared3.net_word(node, I64{24}) == state) { return node }
-        node = shared3.net_word(node, I64{8})
+        if (net_word(node, I64{24}) == state) { return node }
+        node = net_word(node, I64{8})
     }
     I64{0}
 }
 
 net_node_for_id: fn(root: I64, id: I64) -> I64 {
-    ^node: shared3.net_word(net_id_bucket(root, id), I64{0})
+    ^node: net_word(net_id_bucket(root, id), I64{0})
     loop node != (I64{0}) {
-        if (shared3.net_word(node, I64{16}) == id) { return node }
-        node = shared3.net_word(node, I64{0})
+        if (net_word(node, I64{16}) == id) { return node }
+        node = net_word(node, I64{0})
     }
     I64{0}
 }
 
 net_node_interest: fn(node: I64) -> I64 {
     ^interest: I64{0}
-    ^waiter: shared3.net_word(node, I64{32})
+    ^waiter: net_word(node, I64{32})
     loop waiter != (I64{0}) {
-        if (shared3.net_word(waiter, I64{32}) == I64{0} && shared3.net_word(waiter, I64{40}) == I64{0}) {
-            interest |= shared3.net_word(waiter, I64{24})
+        if (net_word(waiter, I64{32}) == I64{0} && net_word(waiter, I64{40}) == I64{0}) {
+            interest |= net_word(waiter, I64{24})
         }
-        waiter = shared3.net_word(waiter, I64{0})
+        waiter = net_word(waiter, I64{0})
     }
     interest
 }
 
 net_epoll_ctl: fn(root: I64, shard: I64, node: I64, operation: I64, interest: I64) -> I64 {
     event_value: wrapping(shard + I64{16})
-    shared3.net_store_uint(event_value, I64{4}, interest | I64{1073741824} | I64{8192})
-    shared3.net_store_uint(wrapping(event_value + I64{4}), I64{8}, shared3.net_word(node, I64{16}))
+    net_store_uint(event_value, I64{4}, interest | I64{1073741824} | I64{8192})
+    net_store_uint(wrapping(event_value + I64{4}), I64{8}, net_word(node, I64{16}))
     // The shard lock owns a packed 12B epoll_event; state retains the native fd
     // through this synchronous call.
-    return shared3.host_sys_epoll_ctl(shared3.net_word(root, I64{8}), operation, shared3.net_word(shared3.net_word(node, I64{24}), I64{8}), event_value)
+    return host_sys_epoll_ctl(net_word(root, I64{8}), operation, net_word(net_word(node, I64{24}), I64{8}), event_value)
 }
 
 net_node_fail: fn(node: I64, failure: I64) {
-    ^waiter: shared3.net_word(node, I64{32})
+    ^waiter: net_word(node, I64{32})
     loop waiter != (I64{0}) {
-        shared3.net_put(waiter, I64{40}, failure)
-        shared3.park_wake(shared3.net_word(waiter, I64{16}))
-        waiter = shared3.net_word(waiter, I64{0})
+        net_put(waiter, I64{40}, failure)
+        sync_park_wake(net_word(waiter, I64{16}))
+        waiter = net_word(waiter, I64{0})
     }
 }
 
 net_node_rearm: fn(root: I64, shard: I64, node: I64) {
-    if (shared3.net_word(node, I64{48}) != I64{0}) {
+    if (net_word(node, I64{48}) != I64{0}) {
         return
     }
     interest: net_node_interest(node)
     if (interest == I64{0}) {
-        shared3.net_put(node, I64{40}, I64{0})
+        net_put(node, I64{40}, I64{0})
         return
     }
     result: net_epoll_ctl(root, shard, node, I64{3}, interest)
-    if (result < I64{0}) { net_node_fail(node, result) } else { shared3.net_put(node, I64{40}, interest) }
+    if (result < I64{0}) { net_node_fail(node, result) } else { net_put(node, I64{40}, interest) }
 }
 
 // Each event is handled under its node's shard lock. Ready waiters'
 // ParkSlots are retained there and woken after the batch, so no futex wake
 // runs inside a critical section.
 #Export(c) jet_rt_net_poller_worker: fn(root: I64) -> I64 {
-    events: alloc.jet_rt_alloc(I64{768}, I64{8})
-    woken: alloc.jet_rt_alloc(I64{24}, I64{8})
-    shared3.zero3(woken, I64{24})
+    events: jet_rt_alloc(I64{768}, I64{8})
+    woken: jet_rt_alloc(I64{24}, I64{8})
+    thread_zero(woken, I64{24})
     loop {
         // events owns 64 packed epoll_event entries; epoll_wait retains no
         // buffer pointer.
-        count: shared3.host_sys_epoll_wait(shared3.net_word(root, I64{8}), events, I64{64}, I64{-1})
+        count: host_sys_epoll_wait(net_word(root, I64{8}), events, I64{64}, I64{-1})
         if (count == I64{-4}) { skip }
         if (count < I64{0}) {
             // Published before any shard is failed: a wait that locks its
             // shard after this pass reads the errno instead of linking.
-            shared3.sync_store(wrapping(root + I64{48}), count)
+            sync_store(wrapping(root + I64{48}), count)
             ^bucket: I64{0}
             loop bucket < (I64{1024}) {
                 shard: net_shard(root, bucket)
-                shared3.mutex_lock(shard)
-                ^node: shared3.net_word(wrapping(shared3.net_word(root, I64{32}) + bucket * I64{8}), I64{0})
+                sync_mutex_lock(shard)
+                ^node: net_word(wrapping(net_word(root, I64{32}) + bucket * I64{8}), I64{0})
                 loop node != (I64{0}) {
                     net_node_fail(node, count)
-                    node = shared3.net_word(node, I64{0})
+                    node = net_word(node, I64{0})
                 }
-                shared3.mutex_unlock(shard)
+                sync_mutex_unlock(shard)
                 bucket += I64{1}
             }
-            shared3.words_drop(woken)
-            alloc.jet_rt_free(events, I64{768}, I64{8})
+            scheduler_words_drop(woken)
+            jet_rt_free(events, I64{768}, I64{8})
             return I64{0}
         }
         ^at: I64{0}
         loop at < count {
             event_value: wrapping(events + at * I64{12})
-            bits: shared3.net_load_uint(event_value, I64{4})
-            id: shared3.net_load_uint(wrapping(event_value + I64{4}), I64{8})
+            bits: net_load_uint(event_value, I64{4})
+            id: net_load_uint(wrapping(event_value + I64{4}), I64{8})
             shard: net_shard(root, id)
-            shared3.mutex_lock(shard)
+            sync_mutex_lock(shard)
             node: net_node_for_id(root, id)
-            if (node != I64{0} && shared3.net_word(node, I64{48}) == I64{0}) {
-                ^waiter: shared3.net_word(node, I64{32})
+            if (node != I64{0} && net_word(node, I64{48}) == I64{0}) {
+                ^waiter: net_word(node, I64{32})
                 loop waiter != (I64{0}) {
                     // HUP/ERR satisfy every interest; the subsequent socket
                     // syscall supplies EOF or the real SO_ERROR/errno fact.
-                    ready: (bits & shared3.net_word(waiter, I64{24})) | (if ((bits & I64{8216}) != I64{0}) { shared3.net_word(waiter, I64{24}) } else { I64{0} })
+                    ready: (bits & net_word(waiter, I64{24})) | (if ((bits & I64{8216}) != I64{0}) { net_word(waiter, I64{24}) } else { I64{0} })
                     if (ready != I64{0}) {
-                        shared3.net_put(waiter, I64{32}, ready)
-                        slot: shared3.net_word(waiter, I64{16})
-                        shared3.park_retain(slot)
-                        shared3.words_push(woken, slot)
+                        net_put(waiter, I64{32}, ready)
+                        slot: net_word(waiter, I64{16})
+                        sync_park_retain(slot)
+                        scheduler_words_push(woken, slot)
                     }
-                    waiter = shared3.net_word(waiter, I64{0})
+                    waiter = net_word(waiter, I64{0})
                 }
                 net_node_rearm(root, shard, node)
             }
-            shared3.mutex_unlock(shard)
+            sync_mutex_unlock(shard)
             at += I64{1}
         }
         at = I64{0}
-        length: shared3.sync_load(woken)
+        length: sync_load(woken)
         loop at < length {
-            slot: shared3.sync_load(wrapping(shared3.sync_load(wrapping(woken + I64{16})) + at * I64{8}))
-            shared3.park_wake(slot)
-            shared3.park_drop(slot)
+            slot: sync_load(wrapping(sync_load(wrapping(woken + I64{16})) + at * I64{8}))
+            sync_park_wake(slot)
+            sync_park_drop(slot)
             at += I64{1}
         }
-        shared3.sync_store(woken, I64{0})
+        sync_store(woken, I64{0})
     }
+}
+
+// Called UNDER FD72 mutex after closed16 is set, or by the last FD72 drop;
+// never drops/relocks FD72. A node with no waiter is freed here, before its
+// state can be; one with waiters is freed by the last waiter's removal.
+// True asks the host carrier to defer physical close until net refs drain.
+net_fd_closed: fn(state: I64) -> Bool {
+    root: net_poller_root
+    if (root == I64{0}) { return false }
+    shard: net_shard(root, net_state_index(state))
+    sync_mutex_lock(shard)
+    node: net_node_for_state(root, state)
+    ^waiting: false
+    if (node != I64{0}) {
+        net_put(node, I64{48}, I64{1})
+        ^_: net_epoll_ctl(root, shard, node, I64{2}, I64{0})
+        net_node_fail(node, I64{-9})
+        waiting = net_word(node, I64{32}) != I64{0}
+        if !waiting { net_node_free(root, node) }
+    }
+    sync_mutex_unlock(shard)
+    waiting
 }
 
 // A fork's hold on the poller (RouteSys.jet jet_sys_fork_raw): every shard
@@ -226,7 +239,7 @@ net_fork_hold: fn() {
     }
     ^index: I64{0}
     loop index < (I64{16}) {
-        shared3.thread_lock(net_shard(root, index))
+        sync_thread_lock(net_shard(root, index))
         index += I64{1}
     }
 }
@@ -241,17 +254,17 @@ net_fork_release: fn(child: Bool) {
     ^index: I64{0}
     loop index < (I64{16}) {
         shard: net_shard(root, index)
-        if child { shared3.sync_store(shard, I64{0}) } else { shared3.mutex_unlock(shard) }
+        if child { sync_store(shard, I64{0}) } else { sync_mutex_unlock(shard) }
         index += I64{1}
     }
 }
 
 net_chain_unlink: fn(head: I64, node: I64, next_offset: I64) {
     ^cursor: head
-    loop shared3.net_word(cursor, I64{0}) != (I64{0}) {
-        item: shared3.net_word(cursor, I64{0})
+    loop net_word(cursor, I64{0}) != (I64{0}) {
+        item: net_word(cursor, I64{0})
         if (item == node) {
-            shared3.net_put(cursor, I64{0}, shared3.net_word(node, next_offset))
+            net_put(cursor, I64{0}, net_word(node, next_offset))
             return
         }
         cursor = wrapping(item + next_offset)
@@ -260,9 +273,9 @@ net_chain_unlink: fn(head: I64, node: I64, next_offset: I64) {
 
 // Caller holds the node's shard lock; the node has no waiter.
 net_node_free: fn(root: I64, node: I64) {
-    net_chain_unlink(net_id_bucket(root, shared3.net_word(node, I64{16})), node, I64{0})
-    net_chain_unlink(net_state_bucket(root, shared3.net_word(node, I64{24})), node, I64{8})
-    alloc.jet_rt_free(node, I64{64}, I64{8})
+    net_chain_unlink(net_id_bucket(root, net_word(node, I64{16})), node, I64{0})
+    net_chain_unlink(net_state_bucket(root, net_word(node, I64{24})), node, I64{8})
+    jet_rt_free(node, I64{64}, I64{8})
 }
 
 // The last waiter of an open descriptor leaves its node registered (a fired
@@ -270,142 +283,42 @@ net_node_free: fn(root: I64, node: I64) {
 // Returns the waiter's outcome, read in the same critical section: the
 // failure errno (negative) or the ready mask.
 net_waiter_remove: fn(root: I64, waiter: I64) -> I64 {
-    node: shared3.net_word(waiter, I64{8})
-    state: shared3.net_word(node, I64{24})
-    shard: net_shard(root, shared3.net_word(node, I64{16}))
-    shared3.mutex_lock(shard)
-    failed: shared3.net_word(waiter, I64{40})
-    outcome: if (failed < I64{0}) { failed } else { shared3.net_word(waiter, I64{32}) }
+    node: net_word(waiter, I64{8})
+    state: net_word(node, I64{24})
+    shard: net_shard(root, net_word(node, I64{16}))
+    sync_mutex_lock(shard)
+    failed: net_word(waiter, I64{40})
+    outcome: if (failed < I64{0}) { failed } else { net_word(waiter, I64{32}) }
     net_chain_unlink(wrapping(node + I64{32}), waiter, I64{0})
-    if (shared3.net_word(node, I64{32}) == I64{0} && shared3.net_word(node, I64{48}) != I64{0}) {
+    if (net_word(node, I64{32}) == I64{0} && net_word(node, I64{48}) != I64{0}) {
         net_node_free(root, node)
     } else { net_node_rearm(root, shard, node) }
-    shared3.mutex_unlock(shard)
-    shared3.park_drop(shared3.net_word(waiter, I64{16}))
-    alloc.jet_rt_free(waiter, I64{48}, I64{8})
+    sync_mutex_unlock(shard)
+    sync_park_drop(net_word(waiter, I64{16}))
+    jet_rt_free(waiter, I64{48}, I64{8})
     // FD lock acquisition happens only AFTER the shard mutex is released.
-    host_files.jet_fd_drop_raw(state)
+    jet_fd_drop_raw(state)
     outcome
 }
 
 // Starts the epoll worker once; a spawn failure becomes the startup errno.
 net_poller_start: fn(root: I64) {
-    if (shared3.sync_load(wrapping(root + I64{40})) != I64{0}) {
+    if (sync_load(wrapping(root + I64{40})) != I64{0}) {
         return
     }
-    shared3.mutex_lock(root)
-    if (shared3.sync_load(wrapping(root + I64{40})) == I64{0} && shared3.sync_load(wrapping(root + I64{48})) >= I64{0}) {
-        worker: shared3.spawn2(rt_net_poller_worker_address(), root)
-        if (worker < I64{0}) { shared3.sync_store(wrapping(root + I64{48}), worker) } else {
-            shared3.sync_store(wrapping(root + I64{40}), I64{1})
-            ^_: shared3.detach2(worker)
+    sync_mutex_lock(root)
+    if (sync_load(wrapping(root + I64{40})) == I64{0} && sync_load(wrapping(root + I64{48})) >= I64{0}) {
+        worker: thread_spawn(rt_net_poller_worker_address(), root)
+        if (worker < I64{0}) { sync_store(wrapping(root + I64{48}), worker) } else {
+            sync_store(wrapping(root + I64{40}), I64{1})
+            ^_: thread_detach(worker)
         }
     }
-    shared3.mutex_unlock(root)
+    sync_mutex_unlock(root)
 }
 
 #Export(c) jet_socket_ready_raw: fn(state: I64, interest: I64, timeout_ns: I64, error: I64) -> I64 {
-    shared3.host_net_ready(state, interest, timeout_ns, I64{0}, error)
-}
-
-host_net_wait_named: fn(state: I64, interest: I64, timeout_ns: I64, wait_kind: I64, error: I64) -> I64 {
-    world.jet_rt_world_reject_uncontrolled(I64{1})
-    if (scheduler.jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
-    if (shared3.wait_point_cancel_check() != I64{0} || shared3.scheduler_deadline_check(wait_kind) != I64{0}) {
-        return I64{0}
-    }
-    if shared3.root_cancel_observed() { return shared3.fd_error(I64{-125}, error) }
-    root: net_poller_root
-    shared3.fd_lock(state)
-    if (shared3.net_word(root, I64{8}) >= I64{0}) { net_poller_start(root) }
-    shard: net_shard(root, net_state_index(state))
-    shared3.mutex_lock(shard)
-    ^failure: if (shared3.fd_word(state, I64{16}) != I64{0}) { I64{-9} } else { shared3.net_word(root, I64{8}) }
-    if (failure >= I64{0}) { failure = shared3.sync_load(wrapping(root + I64{48})) }
-    if (failure < I64{0}) {
-        shared3.mutex_unlock(shard)
-        shared3.fd_unlock(state)
-        return shared3.fd_error(failure, error)
-    }
-    ^node: net_node_for_state(root, state)
-    fresh: node == I64{0}
-    if fresh {
-        counter: shared3.net_word(shard, I64{8})
-        if (counter == I64{576460752303423487}) { shared3.host_record_index_refused() }
-        shared3.net_put(shard, I64{8}, counter + I64{1})
-        id: (counter << I64{4}) | net_state_index(state) & I64{15}
-        node = alloc.jet_rt_alloc(I64{64}, I64{8})
-        shared3.zero3(node, I64{64})
-        shared3.net_put(node, I64{16}, id)
-        shared3.net_put(node, I64{24}, state)
-        id_head: net_id_bucket(root, id)
-        state_head: net_state_bucket(root, state)
-        shared3.net_put(node, I64{0}, shared3.net_word(id_head, I64{0}))
-        shared3.net_put(node, I64{8}, shared3.net_word(state_head, I64{0}))
-        shared3.net_put(id_head, I64{0}, node)
-        shared3.net_put(state_head, I64{0}, node)
-    }
-    waiter: alloc.jet_rt_alloc(I64{48}, I64{8})
-    shared3.zero3(waiter, I64{48})
-    shared3.net_put(waiter, I64{0}, shared3.net_word(node, I64{32}))
-    shared3.net_put(waiter, I64{8}, node)
-    shared3.net_put(waiter, I64{16}, shared3.park_new())
-    shared3.net_put(waiter, I64{24}, interest & I64{5})
-    shared3.net_put(node, I64{32}, waiter)
-    shared3.fd_put(state, I64{64}, shared3.fd_word(state, I64{64}) + I64{1})
-    if fresh {
-        added: net_epoll_ctl(root, shard, node, I64{1}, interest & I64{5})
-        if (added < I64{0}) { net_node_fail(node, added) }
-    } else { net_node_rearm(root, shard, node) }
-    shared3.mutex_unlock(shard)
-    shared3.fd_unlock(state)
-    deadline: shared3.deadline2(timeout_ns)
-    // Under `jet perf run` the wait names its socket (PerfSamples.jet
-    // perf_samples_wait).
-    object: shared3.samples_object(shared3.OBJECT_SOCKET, shared3.fd_word(state, I64{8}))
-    shared3.stdout_drain()
-    loop scheduler.jet_scheduler_native_propagate() == (I64{0}) {
-        if (shared3.wait_point_cancel_check() != I64{0}) { break }
-        if (shared3.sync_load(wrapping(waiter + I64{32})) != I64{0} || shared3.sync_load(wrapping(waiter + I64{40})) != I64{0}) {
-            break
-        }
-        if shared3.root_cancel_observed() { break }
-        remaining: if (deadline < I64{0}) { I64{-1} } else { deadline - shared3.now_ns3() }
-        if (deadline >= I64{0} && remaining <= I64{0}) { break }
-        if (shared3.yield_policy(wait_kind, shared3.net_word(waiter, I64{16}), remaining, true, object) != I64{0}) {
-            break
-        }
-    }
-    ^_: shared3.scheduler_deadline_check(wait_kind)
-    outcome: net_waiter_remove(root, waiter)
-    if (scheduler.jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
-    if (outcome < I64{0}) { return shared3.fd_error(outcome, error) }
-    if (outcome == I64{0} && shared3.root_cancel_observed()) { return shared3.fd_error(I64{-125}, error) }
-    ^_: shared3.fd_error(I64{0}, error)
-    outcome
-}
-
-shared3: module {
-// Called UNDER FD72 mutex after closed16 is set, or by the last FD72 drop;
-// never drops/relocks FD72. A node with no waiter is freed here, before its
-// state can be; one with waiters is freed by the last waiter's removal.
-// True asks the host carrier to defer physical close until net refs drain.
-net_fd_closed: fn(state: I64) -> Bool {
-    root: net_poller_root
-    if (root == I64{0}) { return false }
-    shard: net_shard(root, net_state_index(state))
-    mutex_lock(shard)
-    node: net_node_for_state(root, state)
-    ^waiting: false
-    if (node != I64{0}) {
-        net_put(node, I64{48}, I64{1})
-        ^_: net_epoll_ctl(root, shard, node, I64{2}, I64{0})
-        net_node_fail(node, I64{-9})
-        waiting = net_word(node, I64{32}) != I64{0}
-        if !waiting { net_node_free(root, node) }
-    }
-    mutex_unlock(shard)
-    waiting
+    host_net_ready(state, interest, timeout_ns, I64{0}, error)
 }
 
 // Wait until `state` is ready for `interest`. `name` (borrowed; 0 is the
@@ -418,7 +331,83 @@ host_net_ready: fn(state: I64, interest: I64, timeout_ns: I64, name: I64, error:
     if (name != I64{0}) { return host_net_wait_named(state, interest, timeout_ns, name, error) }
     wait_kind: host_net_wait_kind()
     result: host_net_wait_named(state, interest, timeout_ns, wait_kind, error)
-    text.jet_rt_string_drop(wait_kind)
+    jet_rt_string_drop(wait_kind)
     result
 }
+
+host_net_wait_named: fn(state: I64, interest: I64, timeout_ns: I64, wait_kind: I64, error: I64) -> I64 {
+    jet_rt_world_reject_uncontrolled(I64{1})
+    if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
+    if (scheduler_wait_point_cancel_check() != I64{0} || scheduler_deadline_check(wait_kind) != I64{0}) {
+        return I64{0}
+    }
+    if scheduler_root_cancel_observed() { return fd_error(I64{-125}, error) }
+    root: net_poller_root
+    fd_lock(state)
+    if (net_word(root, I64{8}) >= I64{0}) { net_poller_start(root) }
+    shard: net_shard(root, net_state_index(state))
+    sync_mutex_lock(shard)
+    ^failure: if (fd_word(state, I64{16}) != I64{0}) { I64{-9} } else { net_word(root, I64{8}) }
+    if (failure >= I64{0}) { failure = sync_load(wrapping(root + I64{48})) }
+    if (failure < I64{0}) {
+        sync_mutex_unlock(shard)
+        fd_unlock(state)
+        return fd_error(failure, error)
+    }
+    ^node: net_node_for_state(root, state)
+    fresh: node == I64{0}
+    if fresh {
+        counter: net_word(shard, I64{8})
+        if (counter == I64{576460752303423487}) { host_record_index_refused() }
+        net_put(shard, I64{8}, counter + I64{1})
+        id: (counter << I64{4}) | net_state_index(state) & I64{15}
+        node = jet_rt_alloc(I64{64}, I64{8})
+        thread_zero(node, I64{64})
+        net_put(node, I64{16}, id)
+        net_put(node, I64{24}, state)
+        id_head: net_id_bucket(root, id)
+        state_head: net_state_bucket(root, state)
+        net_put(node, I64{0}, net_word(id_head, I64{0}))
+        net_put(node, I64{8}, net_word(state_head, I64{0}))
+        net_put(id_head, I64{0}, node)
+        net_put(state_head, I64{0}, node)
+    }
+    waiter: jet_rt_alloc(I64{48}, I64{8})
+    thread_zero(waiter, I64{48})
+    net_put(waiter, I64{0}, net_word(node, I64{32}))
+    net_put(waiter, I64{8}, node)
+    net_put(waiter, I64{16}, sync_park_new())
+    net_put(waiter, I64{24}, interest & I64{5})
+    net_put(node, I64{32}, waiter)
+    fd_put(state, I64{64}, fd_word(state, I64{64}) + I64{1})
+    if fresh {
+        added: net_epoll_ctl(root, shard, node, I64{1}, interest & I64{5})
+        if (added < I64{0}) { net_node_fail(node, added) }
+    } else { net_node_rearm(root, shard, node) }
+    sync_mutex_unlock(shard)
+    fd_unlock(state)
+    deadline: sync_deadline(timeout_ns)
+    // Under `jet perf run` the wait names its socket (PerfSamples.jet
+    // perf_samples_wait).
+    object: perf_samples_object(PERF_SAMPLES_OBJECT_SOCKET, fd_word(state, I64{8}))
+    host_stdout_drain()
+    loop jet_scheduler_native_propagate() == (I64{0}) {
+        if (scheduler_wait_point_cancel_check() != I64{0}) { break }
+        if (sync_load(wrapping(waiter + I64{32})) != I64{0} || sync_load(wrapping(waiter + I64{40})) != I64{0}) {
+            break
+        }
+        if scheduler_root_cancel_observed() { break }
+        remaining: if (deadline < I64{0}) { I64{-1} } else { deadline - sync_now_ns() }
+        if (deadline >= I64{0} && remaining <= I64{0}) { break }
+        if (scheduler_yield_policy(wait_kind, net_word(waiter, I64{16}), remaining, true, object) != I64{0}) {
+            break
+        }
+    }
+    ^_: scheduler_deadline_check(wait_kind)
+    outcome: net_waiter_remove(root, waiter)
+    if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
+    if (outcome < I64{0}) { return fd_error(outcome, error) }
+    if (outcome == I64{0} && scheduler_root_cancel_observed()) { return fd_error(I64{-125}, error) }
+    ^_: fd_error(I64{0}, error)
+    outcome
 }

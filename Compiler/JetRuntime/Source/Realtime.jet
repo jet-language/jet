@@ -1,14 +1,3 @@
-use {
-    alloc
-    float_shortest
-    int
-    scheduler
-    scheduler_messages
-    text
-    trap
-    world
-}
-
 // One Control160 owns cancel. No box or callback registry ID crosses the
 // native producer boundary. Stream208 shares one unit1 Control160 cancellation
 // word, not another flag; CoreLayoutABI.jet owns RT_RECEIPT_*.
@@ -79,24 +68,24 @@ RT_WORKER_TID: I64{1048}
 
 RT_SCRATCH_BYTES: I64{1056}
 
-raise4: fn(message: I64) {
-    trap.jet_rt_panic_message(shared3.rt_text_data(message), shared3.rt_text_len(message))
-    text.jet_rt_string_drop(message)
+realtime_raise: fn(message: I64) {
+    jet_rt_panic_message(rt_text_data(message), rt_text_len(message))
+    jet_rt_string_drop(message)
 }
 
-now_ns2: fn() -> I64 {
-    output: wrapping(shared3.base2() + I64{248})
-    if shared3.controlled_monotonic_ns(output) || shared3.monotonic_ns2(output) { return shared3.sync_load(output) }
-    shared3.time_host_monotonic_i64()
+realtime_now_ns: fn() -> I64 {
+    output: wrapping(thread_base() + I64{248})
+    if controlled_monotonic_ns(output) || world_monotonic_ns(output) { return sync_load(output) }
+    time_host_monotonic_i64()
 }
 
-add2: fn(a: I64, b: I64) -> I64 {
+realtime_add: fn(a: I64, b: I64) -> I64 {
     if (b > I64{0} && a > I64{9223372036854775807} - b) { return I64{9223372036854775807} }
     if (b < I64{0} && a < I64{-9223372036854775808} - b) { return I64{-9223372036854775808} }
     a + b
 }
 
-remaining2: fn(deadline: I64, now: I64) -> I64 {
+realtime_remaining: fn(deadline: I64, now: I64) -> I64 {
     if (deadline <= now) { return I64{0} }
     if (now < I64{0} && deadline > I64{9223372036854775807} + now) {
         return I64{9223372036854775807}
@@ -104,11 +93,11 @@ remaining2: fn(deadline: I64, now: I64) -> I64 {
     deadline - now
 }
 
-counter_add: fn(address: I64, increment: I64) {
-    ^previous: shared3.sync_load(address)
+realtime_counter_add: fn(address: I64, increment: I64) {
+    ^previous: sync_load(address)
     loop {
-        next_value: add2(previous, increment)
-        observed: shared3.sync_cas(address, previous, next_value)
+        next_value: realtime_add(previous, increment)
+        observed: sync_cas(address, previous, next_value)
         if (observed == previous) {
             return
         }
@@ -116,10 +105,10 @@ counter_add: fn(address: I64, increment: I64) {
     }
 }
 
-counter_max: fn(address: I64, candidate: I64) {
-    ^previous: shared3.sync_load(address)
+realtime_counter_max: fn(address: I64, candidate: I64) {
+    ^previous: sync_load(address)
     loop candidate > previous {
-        observed: shared3.sync_cas(address, previous, candidate)
+        observed: sync_cas(address, previous, candidate)
         if (observed == previous) {
             return
         }
@@ -129,16 +118,16 @@ counter_max: fn(address: I64, candidate: I64) {
 
 // Scratch-only shift/add product: reuses FloatShortest's bounded Big32x40.
 // Full product needs <=222 bits; capped quotient needs <=126 bits. No heap Int.
-big_product: fn(result: I64, left: I64, low: I64, high: I64, temporary: I64) {
-    float_shortest.float_big_init(result, I64{0})
+realtime_big_product: fn(result: I64, left: I64, low: I64, high: I64, temporary: I64) {
+    float_big_init(result, I64{0})
     ^bit: I64{0}
     loop bit < (I64{128}) {
         word: if (bit < I64{64}) { low } else { high }
         at: if (bit < I64{64}) { bit } else { bit - I64{64} }
         if (((word >> at) & I64{1}) != I64{0}) {
-            float_shortest.float_big_copy(temporary, left)
-            float_shortest.float_big_shift(temporary, bit)
-            float_shortest.float_big_add(result, temporary)
+            float_big_copy(temporary, left)
+            float_big_shift(temporary, bit)
+            float_big_add(result, temporary)
         }
         bit += I64{1}
     }
@@ -154,21 +143,21 @@ big_product: fn(result: I64, left: I64, low: I64, high: I64, temporary: I64) {
     product: scratch
     factor: wrapping(scratch + RT_BIG_BYTES)
     temporary: wrapping(scratch + RT_BIG_BYTES * I64{2})
-    float_shortest.float_big_init(factor, frames)
-    float_shortest.float_big_mul(factor, I64{1000000000})
-    big_product(product, factor, low, high, temporary)
-    float_shortest.float_big_init(temporary, rate)
-    float_shortest.float_big_shift(temporary, I64{63})
-    float_shortest.float_big_init(factor, rate)
-    float_shortest.float_big_sub(temporary, factor)  // rate * (2^63 - 1), no aliased operands.
-    if (float_shortest.float_big_compare(product, temporary) >= I64{0}) { return I64{9223372036854775807} }
+    float_big_init(factor, frames)
+    float_big_mul(factor, I64{1000000000})
+    realtime_big_product(product, factor, low, high, temporary)
+    float_big_init(temporary, rate)
+    float_big_shift(temporary, I64{63})
+    float_big_init(factor, rate)
+    float_big_sub(temporary, factor)  // rate * (2^63 - 1), no aliased operands.
+    if (float_big_compare(product, temporary) >= I64{0}) { return I64{9223372036854775807} }
     ^quotient: I64{0}
     ^bit: I64{62}
     loop bit >= (I64{0}) {
-        float_shortest.float_big_init(factor, rate)
-        float_shortest.float_big_shift(factor, bit)
-        if (float_shortest.float_big_compare(product, factor) >= I64{0}) {
-            float_shortest.float_big_sub(product, factor)
+        float_big_init(factor, rate)
+        float_big_shift(factor, bit)
+        if (float_big_compare(product, factor) >= I64{0}) {
+            float_big_sub(product, factor)
             quotient |= I64{1} << bit
         }
         bit -= I64{1}
@@ -176,55 +165,55 @@ big_product: fn(result: I64, left: I64, low: I64, high: I64, temporary: I64) {
     quotient
 }
 
-canceled2: fn(stream: I64) -> Bool {
-    shared3.sync_load(wrapping(shared3.sync_load(wrapping(stream + RT_CONTROL)) + I64{16})) != I64{0}
+realtime_canceled: fn(stream: I64) -> Bool {
+    sync_load(wrapping(sync_load(wrapping(stream + RT_CONTROL)) + I64{16})) != I64{0}
 }
 
-release_ref: fn(stream: I64) {
-    if (shared3.sync_add(wrapping(stream + RT_REFS), I64{-1}) != I64{1}) {
+realtime_release_ref: fn(stream: I64) {
+    if (sync_add(wrapping(stream + RT_REFS), I64{-1}) != I64{1}) {
         return
     }
-    scratch: shared3.sync_load(wrapping(stream + RT_SCRATCH))
-    handle: shared3.sync_load(wrapping(scratch + RT_THREAD))
+    scratch: sync_load(wrapping(stream + RT_SCRATCH))
+    handle: sync_load(wrapping(scratch + RT_THREAD))
     // A last capture may drop its stream on the worker itself. No handle can
     // join it then; detach the thread before its final worker ref is freed.
-    if (handle != I64{0} && shared3.sync_load(wrapping(scratch + RT_WORKER_TID)) == shared3.tid2()) {
-        ^_: shared3.detach2(handle)
+    if (handle != I64{0} && sync_load(wrapping(scratch + RT_WORKER_TID)) == thread_tid()) {
+        ^_: thread_detach(handle)
     }
-    shared3.control_drop(shared3.sync_load(wrapping(stream + RT_CONTROL)))
-    shared3.park_drop(shared3.sync_load(wrapping(stream + RT_COMPLETION_PARK)))
-    alloc.jet_rt_free(shared3.sync_load(wrapping(wrapping(stream + RT_BUFFER) + I64{16})), shared3.sync_load(wrapping(stream + RT_FRAMES)) * I64{8}, I64{8})
-    alloc.jet_rt_free(shared3.sync_load(wrapping(stream + RT_SCRATCH)), RT_SCRATCH_BYTES, I64{8})
-    alloc.jet_rt_free(stream, RT_STREAM_BYTES, I64{8})
+    scheduler_control_drop(sync_load(wrapping(stream + RT_CONTROL)))
+    sync_park_drop(sync_load(wrapping(stream + RT_COMPLETION_PARK)))
+    jet_rt_free(sync_load(wrapping(wrapping(stream + RT_BUFFER) + I64{16})), sync_load(wrapping(stream + RT_FRAMES)) * I64{8}, I64{8})
+    jet_rt_free(sync_load(wrapping(stream + RT_SCRATCH)), RT_SCRATCH_BYTES, I64{8})
+    jet_rt_free(stream, RT_STREAM_BYTES, I64{8})
 }
 
-join2: fn(stream: I64) {
-    scratch: shared3.sync_load(wrapping(stream + RT_SCRATCH))
-    if (shared3.sync_load(wrapping(stream + RT_DONE)) == I64{0} && shared3.sync_load(wrapping(scratch + RT_WORKER_TID)) == shared3.tid2()) {
-        raise4(scheduler_messages.scheduler_msg_rt_self_join())
+realtime_join: fn(stream: I64) {
+    scratch: sync_load(wrapping(stream + RT_SCRATCH))
+    if (sync_load(wrapping(stream + RT_DONE)) == I64{0} && sync_load(wrapping(scratch + RT_WORKER_TID)) == thread_tid()) {
+        realtime_raise(scheduler_msg_rt_self_join())
         return
     }
-    shared3.mutex_lock(wrapping(stream + RT_JOIN_MUTEX))
-    handle: shared3.sync_load(wrapping(scratch + RT_THREAD))
+    sync_mutex_lock(wrapping(stream + RT_JOIN_MUTEX))
+    handle: sync_load(wrapping(scratch + RT_THREAD))
     if (handle != I64{0}) {
         // Shielded, serialized join cannot abandon the worker or its buffer.
-        loop shared3.sync_load(wrapping(stream + RT_DONE)) == (I64{0}) {
-            shared3.park3(shared3.sync_load(wrapping(stream + RT_COMPLETION_PARK)), I64{-1})
+        loop sync_load(wrapping(stream + RT_DONE)) == (I64{0}) {
+            sync_park(sync_load(wrapping(stream + RT_COMPLETION_PARK)), I64{-1})
         }
-        joined: shared3.join3(handle, scratch + RT_JOIN_OUT)
-        shared3.sync_store(wrapping(scratch + RT_THREAD), I64{0})
+        joined: thread_join(handle, scratch + RT_JOIN_OUT)
+        sync_store(wrapping(scratch + RT_THREAD), I64{0})
         if (joined != I64{0}) {
-            shared3.mutex_unlock(wrapping(stream + RT_JOIN_MUTEX))
-            raise4(scheduler_messages.scheduler_msg_rt_join_failed())
+            sync_mutex_unlock(wrapping(stream + RT_JOIN_MUTEX))
+            realtime_raise(scheduler_msg_rt_join_failed())
             return
         }
     }
-    shared3.mutex_unlock(wrapping(stream + RT_JOIN_MUTEX))
+    sync_mutex_unlock(wrapping(stream + RT_JOIN_MUTEX))
 }
 
 #Export(c) jet_rt_handle_clone_jet_realtime_stream: fn(stream: I64) -> I64 {
-    ^_: shared3.sync_add(wrapping(stream + RT_REFS), I64{1})
-    ^_: shared3.sync_add(wrapping(stream + RT_HANDLES), I64{1})
+    ^_: sync_add(wrapping(stream + RT_REFS), I64{1})
+    ^_: sync_add(wrapping(stream + RT_HANDLES), I64{1})
     stream
 }
 
@@ -232,115 +221,115 @@ join2: fn(stream: I64) {
     if (stream == I64{0}) {
         return
     }
-    if (shared3.sync_add(wrapping(stream + RT_HANDLES), I64{-1}) == I64{1}) {
-        shared3.control_cancel(shared3.sync_load(wrapping(stream + RT_CONTROL)))
-        join2(stream)
+    if (sync_add(wrapping(stream + RT_HANDLES), I64{-1}) == I64{1}) {
+        scheduler_control_cancel(sync_load(wrapping(stream + RT_CONTROL)))
+        realtime_join(stream)
     }
-    release_ref(stream)
+    realtime_release_ref(stream)
 }
 
 #Export(c) jet_rt_cancel: fn(stream: I64) {
     // Canonical C adapter borrows the stream; language ownership is caller-side.
-    shared3.control_cancel(shared3.sync_load(wrapping(stream + RT_CONTROL)))
-    join2(stream)
+    scheduler_control_cancel(sync_load(wrapping(stream + RT_CONTROL)))
+    realtime_join(stream)
 }
 
-#Export(c) jet_rt_is_canceled: fn(stream: I64) -> Bool { canceled2(stream) }
+#Export(c) jet_rt_is_canceled: fn(stream: I64) -> Bool { realtime_canceled(stream) }
 
 #Export(c) jet_rt_next_deadline: fn(stream: I64) -> I64 {
-    scratch: shared3.sync_load(wrapping(stream + RT_SCRATCH))
-    shared3.mutex_lock(wrapping(scratch + RT_MATH_MUTEX))
-    high: shared3.sync_load(wrapping(stream + RT_INDEX_HIGH))
-    low: if (high == I64{0}) { shared3.sync_load(wrapping(stream + RT_INDEX_LOW)) } else { I64{-1} }
+    scratch: sync_load(wrapping(stream + RT_SCRATCH))
+    sync_mutex_lock(wrapping(scratch + RT_MATH_MUTEX))
+    high: sync_load(wrapping(stream + RT_INDEX_HIGH))
+    low: if (high == I64{0}) { sync_load(wrapping(stream + RT_INDEX_LOW)) } else { I64{-1} }
     // Publish min(index,u64.MAX) as the next callback, then recompute Instant.
-    offset: jet_rt_native_realtime_deadline_offset(shared3.sync_load(wrapping(stream + RT_RATE)), shared3.sync_load(wrapping(stream + RT_FRAMES)), low, I64{0}, scratch)
-    deadline: add2(shared3.sync_load(wrapping(stream + RT_START)), offset)
-    shared3.mutex_unlock(wrapping(scratch + RT_MATH_MUTEX))
+    offset: jet_rt_native_realtime_deadline_offset(sync_load(wrapping(stream + RT_RATE)), sync_load(wrapping(stream + RT_FRAMES)), low, I64{0}, scratch)
+    deadline: realtime_add(sync_load(wrapping(stream + RT_START)), offset)
+    sync_mutex_unlock(wrapping(scratch + RT_MATH_MUTEX))
     // Owned source Instant.start_ns field, NOT an instant handle.
-    int.jet_int_owned_from_i64(deadline)
+    jet_int_owned_from_i64(deadline)
 }
 
 #Export(c) jet_rt_receipt: fn(stream: I64) -> I64 {
-    receipt: alloc.jet_rt_alloc(RT_RECEIPT_BYTES, I64{8})
-    shared3.sync_store(wrapping(receipt + RT_RECEIPT_REQUESTED_RATE_HZ), shared3.sync_load(wrapping(stream + RT_RATE)))
-    shared3.sync_store(wrapping(receipt + RT_RECEIPT_REQUESTED_FRAMES), shared3.sync_load(wrapping(stream + RT_FRAMES)))
-    shared3.sync_store(wrapping(receipt + RT_RECEIPT_COMPLETED_CALLBACKS), shared3.sync_load(wrapping(stream + RT_CALLBACKS)))
-    shared3.sync_store(wrapping(receipt + RT_RECEIPT_COMPLETED_FRAMES), shared3.sync_load(wrapping(stream + RT_COMPLETED_FRAMES)))
-    shared3.sync_store(wrapping(receipt + RT_RECEIPT_MISSED), shared3.sync_load(wrapping(stream + RT_MISSED)))
-    shared3.sync_store(wrapping(receipt + RT_RECEIPT_MAX_LATENESS_NS), shared3.sync_load(wrapping(stream + RT_MAX_LATENESS)))
-    shared3.sync_store(wrapping(receipt + RT_RECEIPT_START_IDENTITY), shared3.sync_load(wrapping(stream + RT_START_IDENTITY)))
-    shared3.sync_store(wrapping(receipt + RT_RECEIPT_END_IDENTITY), shared3.sync_load(wrapping(stream + RT_END)))
+    receipt: jet_rt_alloc(RT_RECEIPT_BYTES, I64{8})
+    sync_store(wrapping(receipt + RT_RECEIPT_REQUESTED_RATE_HZ), sync_load(wrapping(stream + RT_RATE)))
+    sync_store(wrapping(receipt + RT_RECEIPT_REQUESTED_FRAMES), sync_load(wrapping(stream + RT_FRAMES)))
+    sync_store(wrapping(receipt + RT_RECEIPT_COMPLETED_CALLBACKS), sync_load(wrapping(stream + RT_CALLBACKS)))
+    sync_store(wrapping(receipt + RT_RECEIPT_COMPLETED_FRAMES), sync_load(wrapping(stream + RT_COMPLETED_FRAMES)))
+    sync_store(wrapping(receipt + RT_RECEIPT_MISSED), sync_load(wrapping(stream + RT_MISSED)))
+    sync_store(wrapping(receipt + RT_RECEIPT_MAX_LATENESS_NS), sync_load(wrapping(stream + RT_MAX_LATENESS)))
+    sync_store(wrapping(receipt + RT_RECEIPT_START_IDENTITY), sync_load(wrapping(stream + RT_START_IDENTITY)))
+    sync_store(wrapping(receipt + RT_RECEIPT_END_IDENTITY), sync_load(wrapping(stream + RT_END)))
     receipt
 }
 
 // Moves env/invoke/release; invoke borrows List24<Float>, release owns env.
 // worker_code is checked FunctionAddress(jet_rt_native_realtime_worker).
 #Export(c) jet_rt_native_realtime_start: fn(rate_word: I64, frames_word: I64, env: I64, invoke: I64, release: I64, worker_code: I64, skip_cell: I64) -> I64 {
-    if (int.jet_int_compare(rate_word, I64{0}) <= I64{0} || !shared3.fits2(rate_word, U64{9223372036854775807})) {
-        ^_: shared3.coll_call1(release, env)
-        raise4(if (int.jet_int_compare(rate_word, I64{0}) <= I64{0}) { scheduler_messages.scheduler_msg_rt_rate() } else { scheduler_messages.scheduler_msg_rt_native_range() })
+    if (jet_int_compare(rate_word, I64{0}) <= I64{0} || !int_fits(rate_word, U64{9223372036854775807})) {
+        ^_: coll_call1(release, env)
+        realtime_raise(if (jet_int_compare(rate_word, I64{0}) <= I64{0}) { scheduler_msg_rt_rate() } else { scheduler_msg_rt_native_range() })
         return I64{0}
     }
-    rate: int.jet_int_owned_to_i64(rate_word)
-    world.jet_rt_world_reject_uncontrolled(I64{2})
-    if (scheduler.jet_scheduler_native_propagate() != I64{0}) {
-        ^_: shared3.coll_call1(release, env)
+    rate: jet_int_owned_to_i64(rate_word)
+    jet_rt_world_reject_uncontrolled(I64{2})
+    if (jet_scheduler_native_propagate() != I64{0}) {
+        ^_: coll_call1(release, env)
         return I64{0}
     }
-    if (int.jet_int_compare(frames_word, I64{0}) <= I64{0} || !shared3.fits2(frames_word, U64{9223372036854775807})) {
-        ^_: shared3.coll_call1(release, env)
-        raise4(if (int.jet_int_compare(frames_word, I64{0}) <= I64{0}) { scheduler_messages.scheduler_msg_rt_frames() } else { scheduler_messages.scheduler_msg_rt_native_range() })
+    if (jet_int_compare(frames_word, I64{0}) <= I64{0} || !int_fits(frames_word, U64{9223372036854775807})) {
+        ^_: coll_call1(release, env)
+        realtime_raise(if (jet_int_compare(frames_word, I64{0}) <= I64{0}) { scheduler_msg_rt_frames() } else { scheduler_msg_rt_native_range() })
         return I64{0}
     }
-    frames: int.jet_int_owned_to_i64(frames_word)
+    frames: jet_int_owned_to_i64(frames_word)
     if (frames > I64{1152921504606846975}) {
-        ^_: shared3.coll_call1(release, env)
-        raise4(scheduler_messages.scheduler_msg_rt_capacity())
+        ^_: coll_call1(release, env)
+        realtime_raise(scheduler_msg_rt_capacity())
         return I64{0}
     }
-    stream: alloc.jet_rt_alloc(RT_STREAM_BYTES, I64{8})
-    shared3.zero3(stream, RT_STREAM_BYTES)
-    scratch: alloc.jet_rt_alloc(RT_SCRATCH_BYTES, I64{8})
-    shared3.zero3(scratch, RT_SCRATCH_BYTES)
-    shared3.sync_store(wrapping(wrapping(scratch + RT_SLEEP_PARK) + I64{24}), I64{1})
-    data_value: alloc.jet_rt_alloc(frames * I64{8}, I64{8})
-    shared3.zero3(data_value, frames * I64{8})
-    shared3.sync_store(wrapping(stream + RT_REFS), I64{2})
-    shared3.sync_store(wrapping(stream + RT_HANDLES), I64{1})
-    shared3.sync_store(wrapping(stream + RT_CONTROL), shared3.control_new())
-    shared3.sync_store(wrapping(stream + RT_COMPLETION_PARK), shared3.park_new())
-    shared3.sync_store(wrapping(stream + RT_RATE), rate)
-    shared3.sync_store(wrapping(stream + RT_FRAMES), frames)
-    shared3.sync_store(wrapping(stream + RT_START), now_ns2())
-    shared3.sync_store(wrapping(stream + RT_START_IDENTITY), now_ns2())
-    shared3.sync_store(wrapping(stream + RT_INDEX_LOW), I64{1})
-    shared3.sync_store(wrapping(stream + RT_ENV), env)
-    shared3.sync_store(wrapping(stream + RT_INVOKE), invoke)
-    shared3.sync_store(wrapping(stream + RT_RELEASE), release)
-    shared3.sync_store(wrapping(stream + RT_BUFFER), frames)
-    shared3.sync_store(wrapping(wrapping(stream + RT_BUFFER) + I64{8}), frames)
-    shared3.sync_store(wrapping(wrapping(stream + RT_BUFFER) + I64{16}), data_value)
-    shared3.sync_store(wrapping(stream + RT_SCRATCH), scratch)
+    stream: jet_rt_alloc(RT_STREAM_BYTES, I64{8})
+    thread_zero(stream, RT_STREAM_BYTES)
+    scratch: jet_rt_alloc(RT_SCRATCH_BYTES, I64{8})
+    thread_zero(scratch, RT_SCRATCH_BYTES)
+    sync_store(wrapping(wrapping(scratch + RT_SLEEP_PARK) + I64{24}), I64{1})
+    data_value: jet_rt_alloc(frames * I64{8}, I64{8})
+    thread_zero(data_value, frames * I64{8})
+    sync_store(wrapping(stream + RT_REFS), I64{2})
+    sync_store(wrapping(stream + RT_HANDLES), I64{1})
+    sync_store(wrapping(stream + RT_CONTROL), scheduler_control_new())
+    sync_store(wrapping(stream + RT_COMPLETION_PARK), sync_park_new())
+    sync_store(wrapping(stream + RT_RATE), rate)
+    sync_store(wrapping(stream + RT_FRAMES), frames)
+    sync_store(wrapping(stream + RT_START), realtime_now_ns())
+    sync_store(wrapping(stream + RT_START_IDENTITY), realtime_now_ns())
+    sync_store(wrapping(stream + RT_INDEX_LOW), I64{1})
+    sync_store(wrapping(stream + RT_ENV), env)
+    sync_store(wrapping(stream + RT_INVOKE), invoke)
+    sync_store(wrapping(stream + RT_RELEASE), release)
+    sync_store(wrapping(stream + RT_BUFFER), frames)
+    sync_store(wrapping(wrapping(stream + RT_BUFFER) + I64{8}), frames)
+    sync_store(wrapping(wrapping(stream + RT_BUFFER) + I64{16}), data_value)
+    sync_store(wrapping(stream + RT_SCRATCH), scratch)
     skip: if (skip_cell == I64{0}) { scratch + RT_INTERNAL_SKIP } else { skip_cell }
-    shared3.sync_store(skip, I64{0})
-    shared3.sync_store(wrapping(stream + RT_SKIP), skip)
+    sync_store(skip, I64{0})
+    sync_store(wrapping(stream + RT_SKIP), skip)
     offset: jet_rt_native_realtime_deadline_offset(rate, frames, I64{1}, I64{0}, scratch)
-    shared3.sync_store(wrapping(stream + RT_DEADLINE_IDENTITY), add2(shared3.sync_load(wrapping(stream + RT_START_IDENTITY)), offset))
-    handle: shared3.spawn2(worker_code, stream)
+    sync_store(wrapping(stream + RT_DEADLINE_IDENTITY), realtime_add(sync_load(wrapping(stream + RT_START_IDENTITY)), offset))
+    handle: thread_spawn(worker_code, stream)
     if (handle < I64{0}) {
-        ^_: shared3.coll_call1(release, env)
-        shared3.sync_store(wrapping(stream + RT_REFS), I64{1})
-        release_ref(stream)
-        raise4(scheduler_messages.scheduler_msg_rt_start_failed())
+        ^_: coll_call1(release, env)
+        sync_store(wrapping(stream + RT_REFS), I64{1})
+        realtime_release_ref(stream)
+        realtime_raise(scheduler_msg_rt_start_failed())
         return I64{0}
     }
-    shared3.sync_store(wrapping(scratch + RT_THREAD), handle)
+    sync_store(wrapping(scratch + RT_THREAD), handle)
     stream
 }
 
 // Checked FunctionAddress intrinsic in the canonical RuntimeLibrary table.
 rt_realtime_worker_address: fn() -> I64 {
-    loop { trap.jet_rt_unreachable(I64{0}, I64{0}) }
+    loop { jet_rt_unreachable(I64{0}, I64{0}) }
 }
 
 // jet.runtime.rt callback: the rate and frame count cross as the exact-Int
@@ -354,86 +343,86 @@ rt_realtime_worker_address: fn() -> I64 {
 #Export(c) jet_rt_native_realtime_worker: fn(stream: I64) -> I64 {
     // Thread.jet attaches a fresh TCB. Never copy caller provider, World or
     // deadline TLS. Callback panic uses this control.
-    base: shared3.base2()
-    control: shared3.sync_load(wrapping(stream + RT_CONTROL))
-    shared3.sync_store(wrapping(base + I64{16}), control)
-    scratch: shared3.sync_load(wrapping(stream + RT_SCRATCH))
-    shared3.sync_store(wrapping(scratch + RT_WORKER_TID), shared3.tid2())
-    rate: shared3.sync_load(wrapping(stream + RT_RATE))
-    frames: shared3.sync_load(wrapping(stream + RT_FRAMES))
-    start: shared3.sync_load(wrapping(stream + RT_START))
-    shared3.mutex_lock(wrapping(scratch + RT_MATH_MUTEX))
-    ^deadline: add2(start, jet_rt_native_realtime_deadline_offset(rate, frames, I64{1}, I64{0}, scratch))
-    shared3.mutex_unlock(wrapping(scratch + RT_MATH_MUTEX))
-    loop !canceled2(stream) {
-        identity: shared3.sync_load(wrapping(stream + RT_DEADLINE_IDENTITY))
-        remaining: remaining2(deadline, now_ns2())
+    base: thread_base()
+    control: sync_load(wrapping(stream + RT_CONTROL))
+    sync_store(wrapping(base + I64{16}), control)
+    scratch: sync_load(wrapping(stream + RT_SCRATCH))
+    sync_store(wrapping(scratch + RT_WORKER_TID), thread_tid())
+    rate: sync_load(wrapping(stream + RT_RATE))
+    frames: sync_load(wrapping(stream + RT_FRAMES))
+    start: sync_load(wrapping(stream + RT_START))
+    sync_mutex_lock(wrapping(scratch + RT_MATH_MUTEX))
+    ^deadline: realtime_add(start, jet_rt_native_realtime_deadline_offset(rate, frames, I64{1}, I64{0}, scratch))
+    sync_mutex_unlock(wrapping(scratch + RT_MATH_MUTEX))
+    loop !realtime_canceled(stream) {
+        identity: sync_load(wrapping(stream + RT_DEADLINE_IDENTITY))
+        remaining: realtime_remaining(deadline, realtime_now_ns())
         // Persistent park is NOT on the control's cancel-wake list. Cancel
         // waits for sleep's deadline before the callback-boundary check.
-        if (remaining > I64{0}) { shared3.park3(wrapping(scratch + RT_SLEEP_PARK), remaining) }
-        if canceled2(stream) { break }
-        lateness: remaining2(now_ns2(), identity)
+        if (remaining > I64{0}) { sync_park(wrapping(scratch + RT_SLEEP_PARK), remaining) }
+        if realtime_canceled(stream) { break }
+        lateness: realtime_remaining(realtime_now_ns(), identity)
         if (lateness > I64{0}) {
-            counter_add(wrapping(stream + RT_MISSED), I64{1})
-            counter_max(wrapping(stream + RT_MAX_LATENESS), lateness)
+            realtime_counter_add(wrapping(stream + RT_MISSED), I64{1})
+            realtime_counter_max(wrapping(stream + RT_MAX_LATENESS), lateness)
         }
-        body: shared3.body_enter()
-        ^_: shared3.coll_call2(shared3.sync_load(wrapping(stream + RT_INVOKE)), shared3.sync_load(wrapping(stream + RT_ENV)), stream + RT_BUFFER)
-        shared3.body_leave(body)
-        if (scheduler.jet_scheduler_native_propagate() != I64{0}) {
-            shared3.control_cancel(control)
+        body: scheduler_body_enter()
+        ^_: coll_call2(sync_load(wrapping(stream + RT_INVOKE)), sync_load(wrapping(stream + RT_ENV)), stream + RT_BUFFER)
+        scheduler_body_leave(body)
+        if (jet_scheduler_native_propagate() != I64{0}) {
+            scheduler_control_cancel(control)
             break
         }
-        skipped: shared3.sync_swap(shared3.sync_load(wrapping(stream + RT_SKIP)), I64{0}) != I64{0}
+        skipped: sync_swap(sync_load(wrapping(stream + RT_SKIP)), I64{0}) != I64{0}
         if skipped {
-            if (lateness == I64{0}) { counter_add(wrapping(stream + RT_MISSED), I64{1}) }
+            if (lateness == I64{0}) { realtime_counter_add(wrapping(stream + RT_MISSED), I64{1}) }
         } else {
-            counter_add(wrapping(stream + RT_CALLBACKS), I64{1})
-            counter_add(wrapping(stream + RT_COMPLETED_FRAMES), frames)
+            realtime_counter_add(wrapping(stream + RT_CALLBACKS), I64{1})
+            realtime_counter_add(wrapping(stream + RT_COMPLETED_FRAMES), frames)
         }
-        shared3.mutex_lock(wrapping(scratch + RT_MATH_MUTEX))
-        low: shared3.sync_load(wrapping(stream + RT_INDEX_LOW))
-        high: shared3.sync_load(wrapping(stream + RT_INDEX_HIGH))
+        sync_mutex_lock(wrapping(scratch + RT_MATH_MUTEX))
+        low: sync_load(wrapping(stream + RT_INDEX_LOW))
+        high: sync_load(wrapping(stream + RT_INDEX_HIGH))
         ^next_low: low
         ^next_high: high
         if (low != I64{-1} || high != I64{-1}) {
             next_low = wrapping(low + I64{1})
             if (next_low == I64{0}) { next_high = wrapping(high + I64{1}) }
         }
-        shared3.sync_store(wrapping(stream + RT_INDEX_HIGH), next_high)
-        shared3.sync_store(wrapping(stream + RT_INDEX_LOW), next_low)
+        sync_store(wrapping(stream + RT_INDEX_HIGH), next_high)
+        sync_store(wrapping(stream + RT_INDEX_LOW), next_low)
         offset: jet_rt_native_realtime_deadline_offset(rate, frames, next_low, next_high, scratch)
-        deadline = add2(start, offset)
-        shared3.sync_store(wrapping(stream + RT_DEADLINE_IDENTITY), add2(shared3.sync_load(wrapping(stream + RT_START_IDENTITY)), offset))
-        shared3.mutex_unlock(wrapping(scratch + RT_MATH_MUTEX))
+        deadline = realtime_add(start, offset)
+        sync_store(wrapping(stream + RT_DEADLINE_IDENTITY), realtime_add(sync_load(wrapping(stream + RT_START_IDENTITY)), offset))
+        sync_mutex_unlock(wrapping(scratch + RT_MATH_MUTEX))
     }
     // Preserve BOTH clock steps: JetInstant.now() samples the provider, then
     // end_identity samples again. The discarded first value is observable to a
     // stepping clock.
-    ^_: now_ns2()
-    shared3.sync_store(wrapping(stream + RT_END), now_ns2())
-    scheduler.jet_scheduler_shield_enter()
-    release_body: shared3.body_enter()
-    ^_: shared3.coll_call1(shared3.sync_load(wrapping(stream + RT_RELEASE)), shared3.sync_load(wrapping(stream + RT_ENV)))
-    shared3.body_leave(release_body)
-    scheduler.jet_scheduler_shield_leave()
-    shared3.sync_store(wrapping(stream + RT_DONE), I64{1})
-    shared3.park_wake(shared3.sync_load(wrapping(stream + RT_COMPLETION_PARK)))
-    shared3.sync_store(wrapping(base + I64{16}), I64{0})
-    release_ref(stream)
+    ^_: realtime_now_ns()
+    sync_store(wrapping(stream + RT_END), realtime_now_ns())
+    jet_scheduler_shield_enter()
+    release_body: scheduler_body_enter()
+    ^_: coll_call1(sync_load(wrapping(stream + RT_RELEASE)), sync_load(wrapping(stream + RT_ENV)))
+    scheduler_body_leave(release_body)
+    jet_scheduler_shield_leave()
+    sync_store(wrapping(stream + RT_DONE), I64{1})
+    sync_park_wake(sync_load(wrapping(stream + RT_COMPLETION_PARK)))
+    sync_store(wrapping(base + I64{16}), I64{0})
+    realtime_release_ref(stream)
     I64{0}
 }
 
 // Raw native receipt snapshots bridge the ordinary source struct.
 #Export(c) jet_rt_handle_drop_jet_realtime_receipt: fn(receipt: I64) {
-    alloc.jet_rt_free(receipt, RT_RECEIPT_BYTES, I64{8})
+    jet_rt_free(receipt, RT_RECEIPT_BYTES, I64{8})
 }
 
 #Export(c) jet_rt_handle_clone_jet_realtime_receipt: fn(receipt: I64) -> I64 {
-    result: alloc.jet_rt_alloc(RT_RECEIPT_BYTES, I64{8})
+    result: jet_rt_alloc(RT_RECEIPT_BYTES, I64{8})
     ^offset: I64{0}
     loop offset < RT_RECEIPT_BYTES {
-        shared3.sync_store(wrapping(result + offset), shared3.sync_load(wrapping(receipt + offset)))
+        sync_store(wrapping(result + offset), sync_load(wrapping(receipt + offset)))
         offset += I64{8}
     }
     result
@@ -442,7 +431,7 @@ rt_realtime_worker_address: fn() -> I64 {
 #Export(c) jet_rt_handle_eq_jet_realtime_receipt: fn(left: I64, right: I64) -> Bool {
     ^offset: I64{0}
     loop offset < RT_RECEIPT_BYTES {
-        if (shared3.sync_load(wrapping(left + offset)) != shared3.sync_load(wrapping(right + offset))) {
+        if (sync_load(wrapping(left + offset)) != sync_load(wrapping(right + offset))) {
             return false
         }
         offset += I64{8}
@@ -453,56 +442,54 @@ rt_realtime_worker_address: fn() -> I64 {
 // parameters/results are canonical exact-Int words, but the native snapshot
 // stores eight bounded raw i64 facts in source order.
 #Export(c) jet_rt_record_new_jet_realtime_receipt: fn(rate: I64, frames: I64, callbacks: I64, completed: I64, missed: I64, lateness: I64, start: I64, end: I64) -> I64 {
-    a: int.jet_int_owned_to_i64(rate)
-    b: int.jet_int_owned_to_i64(frames)
-    c: int.jet_int_owned_to_i64(callbacks)
-    d: int.jet_int_owned_to_i64(completed)
-    e: int.jet_int_owned_to_i64(missed)
-    f: int.jet_int_owned_to_i64(lateness)
-    g: int.jet_int_owned_to_i64(start)
-    h: int.jet_int_owned_to_i64(end)
-    receipt: alloc.jet_rt_alloc(RT_RECEIPT_BYTES, I64{8})
-    shared3.sync_store(wrapping(receipt + RT_RECEIPT_REQUESTED_RATE_HZ), a)
-    shared3.sync_store(wrapping(receipt + RT_RECEIPT_REQUESTED_FRAMES), b)
-    shared3.sync_store(wrapping(receipt + RT_RECEIPT_COMPLETED_CALLBACKS), c)
-    shared3.sync_store(wrapping(receipt + RT_RECEIPT_COMPLETED_FRAMES), d)
-    shared3.sync_store(wrapping(receipt + RT_RECEIPT_MISSED), e)
-    shared3.sync_store(wrapping(receipt + RT_RECEIPT_MAX_LATENESS_NS), f)
-    shared3.sync_store(wrapping(receipt + RT_RECEIPT_START_IDENTITY), g)
-    shared3.sync_store(wrapping(receipt + RT_RECEIPT_END_IDENTITY), h)
+    a: jet_int_owned_to_i64(rate)
+    b: jet_int_owned_to_i64(frames)
+    c: jet_int_owned_to_i64(callbacks)
+    d: jet_int_owned_to_i64(completed)
+    e: jet_int_owned_to_i64(missed)
+    f: jet_int_owned_to_i64(lateness)
+    g: jet_int_owned_to_i64(start)
+    h: jet_int_owned_to_i64(end)
+    receipt: jet_rt_alloc(RT_RECEIPT_BYTES, I64{8})
+    sync_store(wrapping(receipt + RT_RECEIPT_REQUESTED_RATE_HZ), a)
+    sync_store(wrapping(receipt + RT_RECEIPT_REQUESTED_FRAMES), b)
+    sync_store(wrapping(receipt + RT_RECEIPT_COMPLETED_CALLBACKS), c)
+    sync_store(wrapping(receipt + RT_RECEIPT_COMPLETED_FRAMES), d)
+    sync_store(wrapping(receipt + RT_RECEIPT_MISSED), e)
+    sync_store(wrapping(receipt + RT_RECEIPT_MAX_LATENESS_NS), f)
+    sync_store(wrapping(receipt + RT_RECEIPT_START_IDENTITY), g)
+    sync_store(wrapping(receipt + RT_RECEIPT_END_IDENTITY), h)
     receipt
 }
 
 #Export(c) jet_rt_record_get_jet_realtime_receipt_requested_rate_hz: fn(receipt: I64) -> I64 {
-    int.jet_int_owned_from_i64(shared3.sync_load(wrapping(receipt + RT_RECEIPT_REQUESTED_RATE_HZ)))
+    jet_int_owned_from_i64(sync_load(wrapping(receipt + RT_RECEIPT_REQUESTED_RATE_HZ)))
 }
 
 #Export(c) jet_rt_record_get_jet_realtime_receipt_requested_frames: fn(receipt: I64) -> I64 {
-    int.jet_int_owned_from_i64(shared3.sync_load(wrapping(receipt + RT_RECEIPT_REQUESTED_FRAMES)))
+    jet_int_owned_from_i64(sync_load(wrapping(receipt + RT_RECEIPT_REQUESTED_FRAMES)))
 }
 
 #Export(c) jet_rt_record_get_jet_realtime_receipt_completed_callbacks: fn(receipt: I64) -> I64 {
-    int.jet_int_owned_from_i64(shared3.sync_load(wrapping(receipt + RT_RECEIPT_COMPLETED_CALLBACKS)))
+    jet_int_owned_from_i64(sync_load(wrapping(receipt + RT_RECEIPT_COMPLETED_CALLBACKS)))
 }
 
 #Export(c) jet_rt_record_get_jet_realtime_receipt_completed_frames: fn(receipt: I64) -> I64 {
-    int.jet_int_owned_from_i64(shared3.sync_load(wrapping(receipt + RT_RECEIPT_COMPLETED_FRAMES)))
+    jet_int_owned_from_i64(sync_load(wrapping(receipt + RT_RECEIPT_COMPLETED_FRAMES)))
 }
 
 #Export(c) jet_rt_record_get_jet_realtime_receipt_missed: fn(receipt: I64) -> I64 {
-    int.jet_int_owned_from_i64(shared3.sync_load(wrapping(receipt + RT_RECEIPT_MISSED)))
+    jet_int_owned_from_i64(sync_load(wrapping(receipt + RT_RECEIPT_MISSED)))
 }
 
 #Export(c) jet_rt_record_get_jet_realtime_receipt_max_lateness_ns: fn(receipt: I64) -> I64 {
-    int.jet_int_owned_from_i64(shared3.sync_load(wrapping(receipt + RT_RECEIPT_MAX_LATENESS_NS)))
+    jet_int_owned_from_i64(sync_load(wrapping(receipt + RT_RECEIPT_MAX_LATENESS_NS)))
 }
 
 #Export(c) jet_rt_record_get_jet_realtime_receipt_start_identity: fn(receipt: I64) -> I64 {
-    int.jet_int_owned_from_i64(shared3.sync_load(wrapping(receipt + RT_RECEIPT_START_IDENTITY)))
+    jet_int_owned_from_i64(sync_load(wrapping(receipt + RT_RECEIPT_START_IDENTITY)))
 }
 
 #Export(c) jet_rt_record_get_jet_realtime_receipt_end_identity: fn(receipt: I64) -> I64 {
-    int.jet_int_owned_from_i64(shared3.sync_load(wrapping(receipt + RT_RECEIPT_END_IDENTITY)))
+    jet_int_owned_from_i64(sync_load(wrapping(receipt + RT_RECEIPT_END_IDENTITY)))
 }
-
-shared3: module {}

@@ -1,52 +1,56 @@
-use alloc
-
 // Allocation fault rail owned solely by the allocator, independent of effect
 // providers. Observe every scheduled fallible allocation, inject at the
 // selected fail_nth, and retain injected until clear. State32 is
 // [failNth0, count8, active16, injected24].
-^allocation_key: I64{0}
+^fault_allocation_key: I64{0}
+
+// The allocation check (jet_rt_fault_allocation_check), installed by the first
+// arming. Normal programs never arm an allocation fault, so this word stays 0:
+// jet_rt_alloc_try and jet_fault_should_fail_allocation answer false in one
+// load without linking the TLS state or its runtime-init hook.
+^fault_allocation_check_code: I64{0}
 
 rt_fault_allocation_drop_address: fn() -> I64 {
-    loop { shared3.via_jet_rt_unreachable(I64{0}, I64{0}) }
+    loop { jet_rt_unreachable(I64{0}, I64{0}) }
 }
 
 rt_fault_allocation_check_address: fn() -> I64 {
-    loop { shared3.via_jet_rt_unreachable(I64{0}, I64{0}) }
+    loop { jet_rt_unreachable(I64{0}, I64{0}) }
 }
 
-#[Export(c), Startup(3, if_linked: [allocation_key])]
+#[Export(c), Startup(3, if_linked: [fault_allocation_key])]
 priv jet_rt_fault_allocation_init: fn() {
-    if (allocation_key != I64{0}) {
+    if (fault_allocation_key != I64{0}) {
         return
     }
-    closure: alloc.jet_rt_alloc(I64{24}, I64{8})
-    shared3.store7(closure, I64{1})
-    shared3.store7(wrapping(closure + I64{8}), rt_fault_allocation_drop_address())
-    shared3.store7(wrapping(closure + I64{16}), I64{0})
-    allocation_key = shared3.via_jet_rt_tls_key_new(closure)
+    closure: jet_rt_alloc(I64{24}, I64{8})
+    trap_store(closure, I64{1})
+    trap_store(wrapping(closure + I64{8}), rt_fault_allocation_drop_address())
+    trap_store(wrapping(closure + I64{16}), I64{0})
+    fault_allocation_key = jet_rt_tls_key_new(closure)
 }
 
 #Export(c) jet_rt_fault_allocation_drop: fn(_closure: I64, state: I64) -> I64 {
-    alloc.jet_rt_free(state, I64{32}, I64{8})
+    jet_rt_free(state, I64{32}, I64{8})
     I64{0}
 }
 
-allocation_state: fn() -> I64 {
-    if (allocation_key == I64{0}) { return I64{0} }
-    shared3.via_jet_rt_tls_get(allocation_key)
+fault_allocation_state: fn() -> I64 {
+    if (fault_allocation_key == I64{0}) { return I64{0} }
+    jet_rt_tls_get(fault_allocation_key)
 }
 
-ensure: fn() -> I64 {
-    if (shared3.check_code == I64{0}) {
+fault_allocation_ensure: fn() -> I64 {
+    if (fault_allocation_check_code == I64{0}) {
         #Raw("an idempotent install: every writer stores the same code address") {
-            shared3.check_code = rt_fault_allocation_check_address()
+            fault_allocation_check_code = rt_fault_allocation_check_address()
         }
     }
-    ^state: allocation_state()
+    ^state: fault_allocation_state()
     if (state == I64{0}) {
-        state = alloc.jet_rt_alloc(I64{32}, I64{8})
-        shared3.zero3(state, I64{32})
-        shared3.via_jet_rt_tls_set(allocation_key, state)
+        state = jet_rt_alloc(I64{32}, I64{8})
+        thread_zero(state, I64{32})
+        jet_rt_tls_set(fault_allocation_key, state)
     }
     state
 }
@@ -55,35 +59,35 @@ ensure: fn() -> I64 {
 // fallible rail. A clean pass has active=false or fail_nth=0. Machine words
 // carry the unsigned source ordinal bits, including ordinals above isize.MAX.
 #Export(c) jet_rt_fault_allocation_arm: fn(fail_nth: I64, active: Bool) {
-    state: ensure()
-    shared3.store7(state, fail_nth)
-    shared3.store7(wrapping(state + I64{8}), I64{0})
-    shared3.store7(wrapping(state + I64{16}), if active { I64{1} } else { I64{0} })
-    shared3.store7(wrapping(state + I64{24}), I64{0})
+    state: fault_allocation_ensure()
+    trap_store(state, fail_nth)
+    trap_store(wrapping(state + I64{8}), I64{0})
+    trap_store(wrapping(state + I64{16}), if active { I64{1} } else { I64{0} })
+    trap_store(wrapping(state + I64{24}), I64{0})
 }
 
 // Whether the armed allocation rail fails this allocation (0 in
 // fault_allocation_check_code means nothing ever armed one).
 #Export(c) jet_fault_should_fail_allocation: fn() -> Bool {
-    code: shared3.check_code
+    code: fault_allocation_check_code
     if (code == I64{0}) { return false }
-    shared3.coll_call1(code, I64{0}) != I64{0}
+    coll_call1(code, I64{0}) != I64{0}
 }
 
 #Export(c) jet_rt_fault_allocation_check: fn(_unused: I64) -> I64 {
-    if should_fail() { return I64{1} }
+    if fault_allocation_should_fail() { return I64{1} }
     I64{0}
 }
 
-should_fail: fn() -> Bool {
-    state: allocation_state()
+fault_allocation_should_fail: fn() -> Bool {
+    state: fault_allocation_state()
     if (state == I64{0}) { return false }
-    old: shared3.word8(wrapping(state + I64{8}))
+    old: trap_word(wrapping(state + I64{8}))
     count: if (old == I64{-1}) { old } else { wrapping(old + I64{1}) }
-    shared3.store7(wrapping(state + I64{8}), count)
-    fail_nth: shared3.word8(state)
-    inject: shared3.word8(wrapping(state + I64{16})) != I64{0} && fail_nth != I64{0} && count == fail_nth
-    if inject { shared3.store7(wrapping(state + I64{24}), I64{1}) }
+    trap_store(wrapping(state + I64{8}), count)
+    fail_nth: trap_word(state)
+    inject: trap_word(wrapping(state + I64{16})) != I64{0} && fail_nth != I64{0} && count == fail_nth
+    if inject { trap_store(wrapping(state + I64{24}), I64{1}) }
     inject
 }
 
@@ -91,27 +95,18 @@ should_fail: fn() -> Bool {
 // altogether, exactly. Thread detach invokes the same ownership destructor even when the
 // scheduler cancels the body.
 #Export(c) jet_rt_fault_allocation_fact: fn(index: I64) -> I64 {
-    state: allocation_state()
+    state: fault_allocation_state()
     if (state == I64{0}) { return I64{0} }
-    if (index == I64{0}) { return shared3.word8(wrapping(state + I64{8})) }
-    if (index == I64{1}) { return shared3.word8(wrapping(state + I64{24})) }
+    if (index == I64{0}) { return trap_word(wrapping(state + I64{8})) }
+    if (index == I64{1}) { return trap_word(wrapping(state + I64{24})) }
     I64{0}
 }
 
 #Export(c) jet_rt_fault_allocation_clear: fn() {
-    state: allocation_state()
+    state: fault_allocation_state()
     if (state == I64{0}) {
         return
     }
-    shared3.via_jet_rt_tls_set(allocation_key, I64{0})
+    jet_rt_tls_set(fault_allocation_key, I64{0})
     ^_: jet_rt_fault_allocation_drop(I64{0}, state)
-}
-
-shared3: module {
-// The allocation check (jet_rt_fault_allocation_check), installed by the first
-// arming. Normal programs never arm an allocation fault, so this word stays 0:
-// jet_rt_alloc_try and jet_fault_should_fail_allocation answer false in one
-// load without linking the TLS state or its runtime-init hook.
-^check_code: I64{0}
-via_jet_fault_should_fail_allocation: fn() -> Bool { jet_fault_should_fail_allocation() }
 }

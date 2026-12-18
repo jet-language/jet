@@ -1,11 +1,3 @@
-use {
-    alloc
-    host_files
-    host_sockets
-    int
-    scheduler
-}
-
 // Native network holders.
 // Stream64: owned FD72*0, carry8, readShutdown16, writeShutdown24,
 // readTimeoutMs32, writeTimeoutMs40, metadata mutex48, readBuffer56. Only
@@ -16,11 +8,11 @@ use {
 // Unix listener clone retains the shared fd.
 // UDP8 -> State32(refs0, mutex8, ownedFD72*16, singleTimeoutMs24).
 #Export(c) jet_socket_stream_from_fd_raw: fn(state: I64) -> I64 {
-    value: alloc.jet_rt_alloc(I64{64}, I64{8})
-    shared3.zero3(value, I64{64})
-    shared3.net_put(value, I64{0}, state)
-    shared3.net_put(value, I64{32}, I64{-1})
-    shared3.net_put(value, I64{40}, I64{-1})
+    value: jet_rt_alloc(I64{64}, I64{8})
+    thread_zero(value, I64{64})
+    net_put(value, I64{0}, state)
+    net_put(value, I64{32}, I64{-1})
+    net_put(value, I64{40}, I64{-1})
     value
 }
 
@@ -28,73 +20,73 @@ net_stream_drop: fn(value: I64) {
     if (value == I64{0}) {
         return
     }
-    host_files.jet_fd_drop_raw(shared3.net_word(value, I64{0}))
-    shared3.net_carry_drop(value)
-    shared3.net_read_buffer_drop(value)
-    alloc.jet_rt_free(value, I64{64}, I64{8})
+    jet_fd_drop_raw(net_word(value, I64{0}))
+    net_carry_drop(value)
+    net_read_buffer_drop(value)
+    jet_rt_free(value, I64{64}, I64{8})
 }
 
 #Export(c) jet_rt_handle_drop_jet_tcp_stream: fn(value: I64) { net_stream_drop(value) }
 
 #Export(c) jet_rt_handle_drop_jet_unix_stream: fn(value: I64) { net_stream_drop(value) }
 
-#Export(c) jet_socket_stream_fd_raw: fn(value: I64) -> I64 { shared3.net_word(value, I64{0}) }
+#Export(c) jet_socket_stream_fd_raw: fn(value: I64) -> I64 { net_word(value, I64{0}) }
 
 #Export(c) jet_socket_stream_flags_raw: fn(value: I64) -> I64 {
     mutex: wrapping(value + I64{48})
-    shared3.mutex_lock(mutex)
-    state: shared3.net_word(value, I64{0})
-    shared3.fd_lock(state)
-    flags: (if (shared3.fd_word(state, I64{16}) != I64{0}) { I64{1} } else { I64{0} }) | (shared3.net_word(value, I64{16}) << I64{1}) | (shared3.net_word(value, I64{24}) << I64{2})
-    shared3.fd_unlock(state)
-    shared3.mutex_unlock(mutex)
+    sync_mutex_lock(mutex)
+    state: net_word(value, I64{0})
+    fd_lock(state)
+    flags: (if (fd_word(state, I64{16}) != I64{0}) { I64{1} } else { I64{0} }) | (net_word(value, I64{16}) << I64{1}) | (net_word(value, I64{24}) << I64{2})
+    fd_unlock(state)
+    sync_mutex_unlock(mutex)
     flags
 }
 
 #Export(c) jet_socket_stream_mark_shutdown_raw: fn(value: I64, how: I64) {
     // Source calls this only after successful shutdown; it owns how validation.
     mutex: wrapping(value + I64{48})
-    shared3.mutex_lock(mutex)
-    if (how == I64{0} || how == I64{2}) { shared3.net_put(value, I64{16}, I64{1}) }
-    if (how == I64{1} || how == I64{2}) { shared3.net_put(value, I64{24}, I64{1}) }
-    shared3.mutex_unlock(mutex)
+    sync_mutex_lock(mutex)
+    if (how == I64{0} || how == I64{2}) { net_put(value, I64{16}, I64{1}) }
+    if (how == I64{1} || how == I64{2}) { net_put(value, I64{24}, I64{1}) }
+    sync_mutex_unlock(mutex)
 }
 
 #Export(c) jet_socket_stream_mark_closed_raw: fn(value: I64) {
     mutex: wrapping(value + I64{48})
-    shared3.mutex_lock(mutex)
-    host_sockets.jet_socket_mark_closed_raw(shared3.net_word(value, I64{0}))
-    shared3.net_put(value, I64{16}, I64{1})
-    shared3.net_put(value, I64{24}, I64{1})
-    shared3.mutex_unlock(mutex)
+    sync_mutex_lock(mutex)
+    jet_socket_mark_closed_raw(net_word(value, I64{0}))
+    net_put(value, I64{16}, I64{1})
+    net_put(value, I64{24}, I64{1})
+    sync_mutex_unlock(mutex)
 }
 
 #Export(c) jet_socket_stream_timeout_set_raw: fn(value: I64, directions: I64, milliseconds: I64) {
     // milliseconds is the route's borrowed exact-Int word, source validated.
-    duration: shared3.host_native_int(milliseconds)
-    if (scheduler.jet_scheduler_native_propagate() != I64{0}) {
+    duration: host_native_int(milliseconds)
+    if (jet_scheduler_native_propagate() != I64{0}) {
         return
     }
     mutex: wrapping(value + I64{48})
-    shared3.mutex_lock(mutex)
-    if ((directions & I64{1}) != I64{0}) { shared3.net_put(value, I64{32}, duration) }
-    if ((directions & I64{2}) != I64{0}) { shared3.net_put(value, I64{40}, duration) }
-    shared3.mutex_unlock(mutex)
+    sync_mutex_lock(mutex)
+    if ((directions & I64{1}) != I64{0}) { net_put(value, I64{32}, duration) }
+    if ((directions & I64{2}) != I64{0}) { net_put(value, I64{40}, duration) }
+    sync_mutex_unlock(mutex)
 }
 
 #Export(c) jet_socket_stream_timeout_get_raw: fn(value: I64, reading: Bool, output: I64) -> I64 {
     mutex: wrapping(value + I64{48})
-    shared3.mutex_lock(mutex)
-    duration: shared3.net_word(value, if reading { I64{32} } else { I64{40} })
-    shared3.mutex_unlock(mutex)
+    sync_mutex_lock(mutex)
+    duration: net_word(value, if reading { I64{32} } else { I64{40} })
+    sync_mutex_unlock(mutex)
     if (duration < I64{0}) { return I64{0} }
-    shared3.net_put(output, I64{0}, int.jet_int_owned_from_i64(duration))
+    net_put(output, I64{0}, jet_int_owned_from_i64(duration))
     I64{1}
 }
 
 #Export(c) jet_socket_listener_from_fd_raw: fn(state: I64) -> I64 {
-    value: alloc.jet_rt_alloc(I64{8}, I64{8})
-    shared3.net_put(value, I64{0}, state)
+    value: jet_rt_alloc(I64{8}, I64{8})
+    net_put(value, I64{0}, state)
     value
 }
 
@@ -102,44 +94,44 @@ net_listener_drop: fn(value: I64) {
     if (value == I64{0}) {
         return
     }
-    host_files.jet_fd_drop_raw(shared3.net_word(value, I64{0}))
-    alloc.jet_rt_free(value, I64{8}, I64{8})
+    jet_fd_drop_raw(net_word(value, I64{0}))
+    jet_rt_free(value, I64{8}, I64{8})
 }
 
 #Export(c) jet_rt_handle_drop_jet_tcp_listener: fn(value: I64) { net_listener_drop(value) }
 
 #Export(c) jet_rt_handle_drop_jet_unix_listener: fn(value: I64) { net_listener_drop(value) }
 
-#Export(c) jet_socket_listener_fd_raw: fn(value: I64) -> I64 { shared3.net_word(value, I64{0}) }
+#Export(c) jet_socket_listener_fd_raw: fn(value: I64) -> I64 { net_word(value, I64{0}) }
 
 #Export(c) jet_tcp_listener_clone_raw: fn(value: I64, error: I64) -> I64 {
-    state: host_files.jet_fd_dup_raw(shared3.net_word(value, I64{0}), error)
+    state: jet_fd_dup_raw(net_word(value, I64{0}), error)
     if (state == I64{0}) { I64{0} } else { jet_socket_listener_from_fd_raw(state) }
 }
 
 #Export(c) jet_rt_handle_clone_jet_unix_listener: fn(value: I64) -> I64 {
-    jet_socket_listener_from_fd_raw(host_files.jet_fd_retain_raw(shared3.net_word(value, I64{0})))
+    jet_socket_listener_from_fd_raw(jet_fd_retain_raw(net_word(value, I64{0})))
 }
 
 #Export(c) jet_udp_socket_from_fd_raw: fn(fd: I64) -> I64 {
-    state: alloc.jet_rt_alloc(I64{32}, I64{8})
-    shared3.net_put(state, I64{0}, I64{1})
-    shared3.net_put(state, I64{8}, I64{0})
-    shared3.net_put(state, I64{16}, fd)
-    shared3.net_put(state, I64{24}, I64{-1})
-    value: alloc.jet_rt_alloc(I64{8}, I64{8})
-    shared3.net_put(value, I64{0}, state)
+    state: jet_rt_alloc(I64{32}, I64{8})
+    net_put(state, I64{0}, I64{1})
+    net_put(state, I64{8}, I64{0})
+    net_put(state, I64{16}, fd)
+    net_put(state, I64{24}, I64{-1})
+    value: jet_rt_alloc(I64{8}, I64{8})
+    net_put(value, I64{0}, state)
     value
 }
 
 #Export(c) jet_rt_handle_clone_jet_udp_socket: fn(value: I64) -> I64 {
-    state: shared3.net_word(value, I64{0})
+    state: net_word(value, I64{0})
     mutex: wrapping(state + I64{8})
-    shared3.mutex_lock(mutex)
-    shared3.net_put(state, I64{0}, shared3.net_word(state, I64{0}) + I64{1})
-    shared3.mutex_unlock(mutex)
-    cloned: alloc.jet_rt_alloc(I64{8}, I64{8})
-    shared3.net_put(cloned, I64{0}, state)
+    sync_mutex_lock(mutex)
+    net_put(state, I64{0}, net_word(state, I64{0}) + I64{1})
+    sync_mutex_unlock(mutex)
+    cloned: jet_rt_alloc(I64{8}, I64{8})
+    net_put(cloned, I64{0}, state)
     cloned
 }
 
@@ -147,48 +139,46 @@ net_listener_drop: fn(value: I64) {
     if (value == I64{0}) {
         return
     }
-    state: shared3.net_word(value, I64{0})
+    state: net_word(value, I64{0})
     mutex: wrapping(state + I64{8})
-    shared3.mutex_lock(mutex)
-    references: shared3.net_word(state, I64{0}) - I64{1}
-    shared3.net_put(state, I64{0}, references)
-    shared3.mutex_unlock(mutex)
-    alloc.jet_rt_free(value, I64{8}, I64{8})
+    sync_mutex_lock(mutex)
+    references: net_word(state, I64{0}) - I64{1}
+    net_put(state, I64{0}, references)
+    sync_mutex_unlock(mutex)
+    jet_rt_free(value, I64{8}, I64{8})
     if (references == I64{0}) {
-        host_files.jet_fd_drop_raw(shared3.net_word(state, I64{16}))
-        alloc.jet_rt_free(state, I64{32}, I64{8})
+        jet_fd_drop_raw(net_word(state, I64{16}))
+        jet_rt_free(state, I64{32}, I64{8})
     }
 }
 
 #Export(c) jet_udp_socket_fd_raw: fn(value: I64) -> I64 {
-    shared3.net_word(shared3.net_word(value, I64{0}), I64{16})
+    net_word(net_word(value, I64{0}), I64{16})
 }
 
 #Export(c) jet_udp_socket_timeout_set_raw: fn(value: I64, milliseconds: I64) {
-    duration: shared3.host_native_int(milliseconds)
-    if (scheduler.jet_scheduler_native_propagate() != I64{0}) {
+    duration: host_native_int(milliseconds)
+    if (jet_scheduler_native_propagate() != I64{0}) {
         return
     }
-    state: shared3.net_word(value, I64{0})
+    state: net_word(value, I64{0})
     mutex: wrapping(state + I64{8})
-    shared3.mutex_lock(mutex)
-    shared3.net_put(state, I64{24}, duration)
-    shared3.mutex_unlock(mutex)
+    sync_mutex_lock(mutex)
+    net_put(state, I64{24}, duration)
+    sync_mutex_unlock(mutex)
 }
 
 #Export(c) jet_udp_socket_timeout_get_raw: fn(value: I64, output: I64) -> I64 {
-    state: shared3.net_word(value, I64{0})
+    state: net_word(value, I64{0})
     mutex: wrapping(state + I64{8})
-    shared3.mutex_lock(mutex)
-    duration: shared3.net_word(state, I64{24})
-    shared3.mutex_unlock(mutex)
+    sync_mutex_lock(mutex)
+    duration: net_word(state, I64{24})
+    sync_mutex_unlock(mutex)
     if (duration < I64{0}) { return I64{0} }
-    shared3.net_put(output, I64{0}, int.jet_int_owned_from_i64(duration))
+    net_put(output, I64{0}, jet_int_owned_from_i64(duration))
     I64{1}
 }
 
 #Export(c) jet_udp_socket_mark_closed_raw: fn(value: I64) {
-    host_sockets.jet_socket_mark_closed_raw(jet_udp_socket_fd_raw(value))
+    jet_socket_mark_closed_raw(jet_udp_socket_fd_raw(value))
 }
-
-shared3: module {}

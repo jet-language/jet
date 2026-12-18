@@ -1,11 +1,3 @@
-use {
-    age_codec
-    crypto_aead
-    crypto_hkdf
-    crypto_poly1305
-    crypto_x25519
-}
-
 // age v1 X25519 recipients, matches age0.10.1 keys/protocol/format/STREAM.
 // Internal disjoint input/output byte spans, caller workspace2048 aligned8,
 // wiped on return. Key/header decoding, like the seed, is not constant-time.
@@ -77,28 +69,28 @@ rt_age_derive: fn(ikm: I64, ikm_len: I64, salt: I64, salt_len: I64, label: I64, 
     count: if (label == I64{2}) { I64{28} } else if (label == I64{0}) { I64{6} } else { I64{7} }
     ^i: I64{0}
     loop i < count {
-        shared3.rt_text_put(wrapping(info + i), rt_age_label_byte(label, i))
+        rt_text_put(wrapping(info + i), rt_age_label_byte(label, i))
         i += I64{1}
     }
-    crypto_hkdf.rt_crypto_hkdf(ikm, ikm_len, salt, salt_len, info, count, output, I64{32}, scratch)
-    shared3.rt_wipe_bytes(info, I64{28})
+    rt_crypto_hkdf(ikm, ikm_len, salt, salt_len, info, count, output, I64{32}, scratch)
+    rt_wipe_bytes(info, I64{28})
 }
 
 rt_age_stream_nonce: fn(counter: I64, last: Bool, nonce: I64) {
-    shared3.rt_wipe_bytes(nonce, I64{3})
+    rt_wipe_bytes(nonce, I64{3})
     ^i: I64{3}
     loop {
         if (i >= I64{11}) { break }
-        shared3.rt_text_put(wrapping(nonce + i), (counter >> ((I64{10} - i) * I64{8})) & I64{255})
+        rt_text_put(wrapping(nonce + i), (counter >> ((I64{10} - i) * I64{8})) & I64{255})
         i += I64{1}
     }
-    shared3.rt_text_put(wrapping(nonce + I64{11}), if last { I64{1} } else { I64{0} })
+    rt_text_put(wrapping(nonce + I64{11}), if last { I64{1} } else { I64{0} })
 }
 
 rt_age_line_end: fn(input: I64, length: I64, at: I64) -> I64 {
     ^end: at
     loop end < length {
-        if (shared3.rt_text_byte(wrapping(input + end)) == I64{10}) { return end }
+        if (rt_text_byte(wrapping(input + end)) == I64{10}) { return end }
         end += I64{1}
     }
     I64{-1}
@@ -109,19 +101,19 @@ rt_age_line_end: fn(input: I64, length: I64, at: I64) -> I64 {
 rt_age_body_end: fn(input: I64, length: I64, start: I64) -> I64 {
     ^at: start
     loop at < length {
-        if (shared3.rt_text_byte(wrapping(input + at)) == I64{45}) { return at }
+        if (rt_text_byte(wrapping(input + at)) == I64{45}) { return at }
         end: rt_age_line_end(input, length, at)
         if (end < I64{0} || end - at > I64{64} || (end - at) % I64{4} == I64{1}) { return I64{-1} }
         ^i: at
         loop i < end {
-            if (age_codec.rt_age_b64_value(shared3.rt_text_byte(wrapping(input + i))) < I64{0}) { return I64{-1} }
+            if (rt_age_b64_value(rt_text_byte(wrapping(input + i))) < I64{0}) { return I64{-1} }
             i += I64{1}
         }
         rem: (end - at) % I64{4}
-        if (rem == I64{2} && (age_codec.rt_age_b64_value(shared3.rt_text_byte(wrapping(wrapping(input + end) - I64{1}))) & I64{15}) != I64{0}) {
+        if (rem == I64{2} && (rt_age_b64_value(rt_text_byte(wrapping(wrapping(input + end) - I64{1}))) & I64{15}) != I64{0}) {
             return I64{-1}
         }
-        if (rem == I64{3} && (age_codec.rt_age_b64_value(shared3.rt_text_byte(wrapping(wrapping(input + end) - I64{1}))) & I64{3}) != I64{0}) {
+        if (rem == I64{3} && (rt_age_b64_value(rt_text_byte(wrapping(wrapping(input + end) - I64{1}))) & I64{3}) != I64{0}) {
             return I64{-1}
         }
         width: end - at
@@ -137,7 +129,7 @@ rt_age_header_scan: fn(input: I64, length: I64) -> I64 {
     ^i: I64{0}
     loop {
         if (i >= I64{22}) { break }
-        if (shared3.rt_text_byte(wrapping(input + i)) != rt_age_magic_byte(i)) { return I64{-1} }
+        if (rt_text_byte(wrapping(input + i)) != rt_age_magic_byte(i)) { return I64{-1} }
         i += I64{1}
     }
     ^at: I64{22}
@@ -145,17 +137,17 @@ rt_age_header_scan: fn(input: I64, length: I64) -> I64 {
     loop at < length {
         end: rt_age_line_end(input, length, at)
         if (end < I64{0}) { return I64{-1} }
-        if (end - at == I64{47} && shared3.rt_text_byte(wrapping(input + at)) == I64{45} && shared3.rt_text_byte(wrapping(wrapping(input + at) + I64{1})) == I64{45} && shared3.rt_text_byte(wrapping(wrapping(input + at) + I64{2})) == I64{45} && shared3.rt_text_byte(wrapping(wrapping(input + at) + I64{3})) == I64{32}) {
+        if (end - at == I64{47} && rt_text_byte(wrapping(input + at)) == I64{45} && rt_text_byte(wrapping(wrapping(input + at) + I64{1})) == I64{45} && rt_text_byte(wrapping(wrapping(input + at) + I64{2})) == I64{45} && rt_text_byte(wrapping(wrapping(input + at) + I64{3})) == I64{32}) {
             if (stanzas == I64{0}) { return I64{-1} }
             return at
         }
-        if (end - at < I64{4} || shared3.rt_text_byte(wrapping(input + at)) != I64{45} || shared3.rt_text_byte(wrapping(wrapping(input + at) + I64{1})) != I64{62} || shared3.rt_text_byte(wrapping(wrapping(input + at) + I64{2})) != I64{32}) {
+        if (end - at < I64{4} || rt_text_byte(wrapping(input + at)) != I64{45} || rt_text_byte(wrapping(wrapping(input + at) + I64{1})) != I64{62} || rt_text_byte(wrapping(wrapping(input + at) + I64{2})) != I64{32}) {
             return I64{-1}
         }
         ^token: false
         i = at + I64{3}
         loop i < end {
-            c: shared3.rt_text_byte(wrapping(input + i))
+            c: rt_text_byte(wrapping(input + i))
             if (c == I64{32}) {
                 if (!token) { return I64{-1} }
                 token = false
@@ -180,12 +172,12 @@ rt_age_unwrap: fn(identity: I64, own_public: I64, input: I64, at: I64, line_end:
     ^xline: true
     loop {
         if (i >= I64{9}) { break }
-        if (at + i >= line_end || shared3.rt_text_byte(wrapping(wrapping(input + at) + i)) != rt_age_xline_byte(i)) {
+        if (at + i >= line_end || rt_text_byte(wrapping(wrapping(input + at) + i)) != rt_age_xline_byte(i)) {
             xline = false
         }
         i += I64{1}
     }
-    if (!xline || (line_end > at + I64{9} && shared3.rt_text_byte(wrapping(wrapping(input + at) + I64{9})) != I64{32})) {
+    if (!xline || (line_end > at + I64{9} && rt_text_byte(wrapping(wrapping(input + at) + I64{9})) != I64{32})) {
         return I64{0}
     }
     if (line_end - at != I64{53} || body_end - line_end != I64{45}) { return I64{-1} }
@@ -195,18 +187,18 @@ rt_age_unwrap: fn(identity: I64, own_public: I64, input: I64, at: I64, line_end:
     wrap_key: wrapping(scratch + I64{1728})
     nonce: wrapping(scratch + I64{1760})
     wrapped: wrapping(scratch + I64{1776})
-    if (age_codec.rt_age_b64_decode(wrapping(wrapping(input + at) + I64{10}), I64{43}, ephemeral, I64{32}) != I64{32}) {
+    if (rt_age_b64_decode(wrapping(wrapping(input + at) + I64{10}), I64{43}, ephemeral, I64{32}) != I64{32}) {
         return I64{-1}
     }
-    if (age_codec.rt_age_b64_decode(wrapping(wrapping(input + line_end) + I64{1}), I64{43}, wrapped, I64{32}) != I64{32}) {
+    if (rt_age_b64_decode(wrapping(wrapping(input + line_end) + I64{1}), I64{43}, wrapped, I64{32}) != I64{32}) {
         return I64{-1}
     }
-    if (crypto_x25519.rt_crypto_x25519(identity, ephemeral, shared, scratch) == I64{0}) { return I64{-1} }
-    shared3.rt_text_bytes_copy(salt, ephemeral, I64{32})
-    shared3.rt_text_bytes_copy(wrapping(salt + I64{32}), own_public, I64{32})
+    if (rt_crypto_x25519(identity, ephemeral, shared, scratch) == I64{0}) { return I64{-1} }
+    rt_text_bytes_copy(salt, ephemeral, I64{32})
+    rt_text_bytes_copy(wrapping(salt + I64{32}), own_public, I64{32})
     rt_age_derive(shared, I64{32}, salt, I64{64}, I64{2}, wrap_key, scratch)
-    shared3.rt_wipe_bytes(nonce, I64{12})
-    if (crypto_aead.rt_crypto_aead_open(wrap_key, nonce, I64{1}, I64{0}, wrapped, I64{32}, file_key, scratch)) {
+    rt_wipe_bytes(nonce, I64{12})
+    if (rt_crypto_aead_open(wrap_key, nonce, I64{1}, I64{0}, wrapped, I64{32}, file_key, scratch)) {
         return I64{1}
     }
     I64{0}
@@ -215,14 +207,14 @@ rt_age_unwrap: fn(identity: I64, own_public: I64, input: I64, at: I64, line_end:
 // Binary age only. Full input/header/chunks authenticated. On any failure wipe
 // emitted plaintext.
 rt_age_open: fn(identity: I64, input: I64, length: I64, output: I64, capacity: I64, scratch: I64) -> I64 {
-    shared3.rt_wipe_bytes(scratch, I64{2048})
+    rt_wipe_bytes(scratch, I64{2048})
     footer: rt_age_header_scan(input, length)
     if (footer < I64{0} || length - footer < I64{80}) { return I64{-1} }
     own_public: wrapping(scratch + I64{1568})
     file_key: wrapping(scratch + I64{1808})
     auth_tag: wrapping(scratch + I64{1824})
     payload_key: wrapping(scratch + I64{1856})
-    crypto_x25519.rt_crypto_x25519_public(identity, own_public, scratch)
+    rt_crypto_x25519_public(identity, own_public, scratch)
     ^at: I64{22}
     ^found: false
     loop at < footer {
@@ -230,32 +222,32 @@ rt_age_open: fn(identity: I64, input: I64, length: I64, output: I64, capacity: I
         body_end: rt_age_body_end(input, length, line_end + I64{1})
         // scrypt files are intentionally not accepted by the recipient provider.
         if (line_end - at >= I64{9}) {
-            scrypt: shared3.rt_text_byte(wrapping(wrapping(input + at) + I64{3})) == I64{115} && shared3.rt_text_byte(wrapping(wrapping(input + at) + I64{4})) == I64{99} && shared3.rt_text_byte(wrapping(wrapping(input + at) + I64{5})) == I64{114} && shared3.rt_text_byte(wrapping(wrapping(input + at) + I64{6})) == I64{121} && shared3.rt_text_byte(wrapping(wrapping(input + at) + I64{7})) == I64{112} && shared3.rt_text_byte(wrapping(wrapping(input + at) + I64{8})) == I64{116}
-            if (scrypt && (line_end == at + I64{9} || shared3.rt_text_byte(wrapping(wrapping(input + at) + I64{9})) == I64{32})) {
-                shared3.rt_wipe_bytes(scratch, I64{2048})
+            scrypt: rt_text_byte(wrapping(wrapping(input + at) + I64{3})) == I64{115} && rt_text_byte(wrapping(wrapping(input + at) + I64{4})) == I64{99} && rt_text_byte(wrapping(wrapping(input + at) + I64{5})) == I64{114} && rt_text_byte(wrapping(wrapping(input + at) + I64{6})) == I64{121} && rt_text_byte(wrapping(wrapping(input + at) + I64{7})) == I64{112} && rt_text_byte(wrapping(wrapping(input + at) + I64{8})) == I64{116}
+            if (scrypt && (line_end == at + I64{9} || rt_text_byte(wrapping(wrapping(input + at) + I64{9})) == I64{32})) {
+                rt_wipe_bytes(scratch, I64{2048})
                 return I64{-1}
             }
         }
         if (!found) {
             outcome: rt_age_unwrap(identity, own_public, input, at, line_end, body_end, file_key, scratch)
             if (outcome < I64{0}) {
-                shared3.rt_wipe_bytes(scratch, I64{2048})
+                rt_wipe_bytes(scratch, I64{2048})
                 return I64{-1}
             }
             found = outcome == I64{1}
         }
         at = body_end
     }
-    if (!found || age_codec.rt_age_b64_decode(wrapping(wrapping(input + footer) + I64{4}), I64{43}, auth_tag, I64{32}) != I64{32}) {
-        shared3.rt_wipe_bytes(scratch, I64{2048})
+    if (!found || rt_age_b64_decode(wrapping(wrapping(input + footer) + I64{4}), I64{43}, auth_tag, I64{32}) != I64{32}) {
+        rt_wipe_bytes(scratch, I64{2048})
         return I64{-1}
     }
     wrap_key: wrapping(scratch + I64{1728})
     calculated: wrapping(scratch + I64{1600})
     rt_age_derive(file_key, I64{16}, I64{1}, I64{0}, I64{0}, wrap_key, scratch)
-    crypto_hkdf.rt_crypto_hmac(wrap_key, I64{32}, input, footer + I64{3}, calculated, scratch)
-    if (!crypto_poly1305.rt_crypto_equal(calculated, auth_tag, I64{32})) {
-        shared3.rt_wipe_bytes(scratch, I64{2048})
+    rt_crypto_hmac(wrap_key, I64{32}, input, footer + I64{3}, calculated, scratch)
+    if (!rt_crypto_equal(calculated, auth_tag, I64{32})) {
+        rt_wipe_bytes(scratch, I64{2048})
         return I64{-1}
     }
     payload: footer + I64{48} + I64{16}
@@ -264,7 +256,7 @@ rt_age_open: fn(identity: I64, input: I64, length: I64, output: I64, capacity: I
     final_len: stream_len - (chunks - I64{1}) * I64{65552}
     plain_len: stream_len - chunks * I64{16}
     if (final_len < I64{16} || (chunks > I64{1} && final_len == I64{16}) || capacity < plain_len) {
-        shared3.rt_wipe_bytes(scratch, I64{2048})
+        rt_wipe_bytes(scratch, I64{2048})
         return I64{-1}
     }
     rt_age_derive(file_key, I64{16}, wrapping(wrapping(input + footer) + I64{48}), I64{16}, I64{1}, payload_key, scratch)
@@ -276,23 +268,23 @@ rt_age_open: fn(identity: I64, input: I64, length: I64, output: I64, capacity: I
         ^count: I64{65552}
         if (length - at < count) { count = length - at }
         rt_age_stream_nonce(counter, at + count == length, nonce)
-        if (!crypto_aead.rt_crypto_aead_open(payload_key, nonce, I64{1}, I64{0}, wrapping(input + at), count, wrapping(output + emitted), scratch)) {
-            shared3.rt_wipe_bytes(output, emitted)
-            shared3.rt_wipe_bytes(scratch, I64{2048})
+        if (!rt_crypto_aead_open(payload_key, nonce, I64{1}, I64{0}, wrapping(input + at), count, wrapping(output + emitted), scratch)) {
+            rt_wipe_bytes(output, emitted)
+            rt_wipe_bytes(scratch, I64{2048})
             return I64{-1}
         }
         emitted += count - I64{16}
         at += count
         counter += I64{1}
     }
-    shared3.rt_wipe_bytes(scratch, I64{2048})
+    rt_wipe_bytes(scratch, I64{2048})
     emitted
 }
 
 // Per-recipient scalar bytes + opaque caller-supplied valid grease stanza.
 // Caller capacity preflight occurs before output writes. Return cipher length.
 rt_age_seal: fn(recipients: I64, recipient_count: I64, ephemeral_scalars: I64, file_key: I64, file_nonce: I64, grease: I64, grease_len: I64, plain: I64, plain_len: I64, output: I64, capacity: I64, scratch: I64) -> I64 {
-    shared3.rt_wipe_bytes(scratch, I64{2048})
+    rt_wipe_bytes(scratch, I64{2048})
     if (recipient_count < I64{1} || recipient_count > I64{1048576} || grease_len < I64{0} || plain_len < I64{0} || plain_len > I64{9223372036854770000}) {
         return I64{-1}
     }
@@ -309,7 +301,7 @@ rt_age_seal: fn(recipients: I64, recipient_count: I64, ephemeral_scalars: I64, f
     ^i: I64{0}
     loop {
         if (i >= I64{22}) { break }
-        shared3.rt_text_put(wrapping(output + i), rt_age_magic_byte(i))
+        rt_text_put(wrapping(output + i), rt_age_magic_byte(i))
         i += I64{1}
     }
     ephemeral: wrapping(scratch + I64{1568})
@@ -323,43 +315,43 @@ rt_age_seal: fn(recipients: I64, recipient_count: I64, ephemeral_scalars: I64, f
     loop recipient < recipient_count {
         scalar: wrapping(ephemeral_scalars + recipient * I64{32})
         public: wrapping(recipients + recipient * I64{32})
-        crypto_x25519.rt_crypto_x25519_public(scalar, ephemeral, scratch)
-        if (crypto_x25519.rt_crypto_x25519(scalar, public, shared, scratch) == I64{0}) {
-            shared3.rt_wipe_bytes(output, at)
-            shared3.rt_wipe_bytes(scratch, I64{2048})
+        rt_crypto_x25519_public(scalar, ephemeral, scratch)
+        if (rt_crypto_x25519(scalar, public, shared, scratch) == I64{0}) {
+            rt_wipe_bytes(output, at)
+            rt_wipe_bytes(scratch, I64{2048})
             return I64{-1}
         }
-        shared3.rt_text_bytes_copy(salt, ephemeral, I64{32})
-        shared3.rt_text_bytes_copy(wrapping(salt + I64{32}), public, I64{32})
+        rt_text_bytes_copy(salt, ephemeral, I64{32})
+        rt_text_bytes_copy(wrapping(salt + I64{32}), public, I64{32})
         rt_age_derive(shared, I64{32}, salt, I64{64}, I64{2}, wrap_key, scratch)
-        shared3.rt_wipe_bytes(nonce, I64{12})
-        crypto_aead.rt_crypto_aead_seal(wrap_key, nonce, I64{1}, I64{0}, file_key, I64{16}, wrapped, scratch)
+        rt_wipe_bytes(nonce, I64{12})
+        rt_crypto_aead_seal(wrap_key, nonce, I64{1}, I64{0}, file_key, I64{16}, wrapped, scratch)
         i = I64{0}
         loop {
             if (i >= I64{10}) { break }
-            shared3.rt_text_put(wrapping(wrapping(output + at) + i), rt_age_xline_byte(i))
+            rt_text_put(wrapping(wrapping(output + at) + i), rt_age_xline_byte(i))
             i += I64{1}
         }
-        age_codec.rt_age_b64_encode(ephemeral, I64{32}, wrapping(wrapping(output + at) + I64{10}))
-        shared3.rt_text_put(wrapping(wrapping(output + at) + I64{53}), I64{10})
-        age_codec.rt_age_b64_encode(wrapped, I64{32}, wrapping(wrapping(output + at) + I64{54}))
-        shared3.rt_text_put(wrapping(wrapping(output + at) + I64{97}), I64{10})
+        rt_age_b64_encode(ephemeral, I64{32}, wrapping(wrapping(output + at) + I64{10}))
+        rt_text_put(wrapping(wrapping(output + at) + I64{53}), I64{10})
+        rt_age_b64_encode(wrapped, I64{32}, wrapping(wrapping(output + at) + I64{54}))
+        rt_text_put(wrapping(wrapping(output + at) + I64{97}), I64{10})
         at += I64{98}
         recipient += I64{1}
     }
-    shared3.rt_text_bytes_copy(wrapping(output + at), grease, grease_len)
+    rt_text_bytes_copy(wrapping(output + at), grease, grease_len)
     at += grease_len
-    shared3.rt_text_put(wrapping(output + at), I64{45})
-    shared3.rt_text_put(wrapping(wrapping(output + at) + I64{1}), I64{45})
-    shared3.rt_text_put(wrapping(wrapping(output + at) + I64{2}), I64{45})
+    rt_text_put(wrapping(output + at), I64{45})
+    rt_text_put(wrapping(wrapping(output + at) + I64{1}), I64{45})
+    rt_text_put(wrapping(wrapping(output + at) + I64{2}), I64{45})
     rt_age_derive(file_key, I64{16}, I64{1}, I64{0}, I64{0}, wrap_key, scratch)
     auth_tag: wrapping(scratch + I64{1824})
-    crypto_hkdf.rt_crypto_hmac(wrap_key, I64{32}, output, at + I64{3}, auth_tag, scratch)
-    shared3.rt_text_put(wrapping(wrapping(output + at) + I64{3}), I64{32})
-    age_codec.rt_age_b64_encode(auth_tag, I64{32}, wrapping(wrapping(output + at) + I64{4}))
-    shared3.rt_text_put(wrapping(wrapping(output + at) + I64{47}), I64{10})
+    rt_crypto_hmac(wrap_key, I64{32}, output, at + I64{3}, auth_tag, scratch)
+    rt_text_put(wrapping(wrapping(output + at) + I64{3}), I64{32})
+    rt_age_b64_encode(auth_tag, I64{32}, wrapping(wrapping(output + at) + I64{4}))
+    rt_text_put(wrapping(wrapping(output + at) + I64{47}), I64{10})
     at += I64{48}
-    shared3.rt_text_bytes_copy(wrapping(output + at), file_nonce, I64{16})
+    rt_text_bytes_copy(wrapping(output + at), file_nonce, I64{16})
     at += I64{16}
     payload_key: wrapping(scratch + I64{1856})
     rt_age_derive(file_key, I64{16}, file_nonce, I64{16}, I64{1}, payload_key, scratch)
@@ -370,14 +362,12 @@ rt_age_seal: fn(recipients: I64, recipient_count: I64, ephemeral_scalars: I64, f
         if (plain_len - position < count) { count = plain_len - position }
         last: position + count == plain_len
         rt_age_stream_nonce(counter, last, nonce)
-        crypto_aead.rt_crypto_aead_seal(payload_key, nonce, I64{1}, I64{0}, wrapping(plain + position), count, wrapping(output + at), scratch)
+        rt_crypto_aead_seal(payload_key, nonce, I64{1}, I64{0}, wrapping(plain + position), count, wrapping(output + at), scratch)
         at += count + I64{16}
         position += count
         counter += I64{1}
         if last { break }
     }
-    shared3.rt_wipe_bytes(scratch, I64{2048})
+    rt_wipe_bytes(scratch, I64{2048})
     at
 }
-
-shared3: module {}

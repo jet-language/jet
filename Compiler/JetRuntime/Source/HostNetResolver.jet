@@ -1,10 +1,9 @@
-use {
-    alloc
-    host_net
-    scheduler
-    text
-    world
-}
+// Platform resolver, not a private hosts/DNS policy: musl's getaddrinfo,
+// ported in HostNetLookup.jet, on the calling task.
+// Lookup passes zeroed hints with SOCK_STREAM and a null service, and applies
+// the requested port after ordered copying. EAI_SYSTEM preserves errno; other
+// failures prefix the gai text.
+net_i32: fn(value: I64) -> I64 { ((value & I64{4294967295}) ~ I64{2147483648}) - I64{2147483648} }
 
 net_os_kind: fn(errno: I64) -> I64 {
     if (errno == I64{22} || errno == I64{84}) { return I64{1} }
@@ -21,60 +20,27 @@ net_os_kind: fn(errno: I64) -> I64 {
 
 // `message` is a fresh text handle, which the error takes.
 net_resolve_error: fn(kind: I64, present: I64, code: I64, message: I64) -> I64 {
-    cell: shared3.rt_text_cell(message)
-    value: host_net.jet_rt_record_new_jet_resolve_error(kind, present, code, cell)
-    shared3.rt_text_cell_free(cell)
+    cell: rt_text_cell(message)
+    value: jet_rt_record_new_jet_resolve_error(kind, present, code, cell)
+    rt_text_cell_free(cell)
     value
 }
 
 // The ResolveError for a failed lookup's EAI `status` and the errno an
 // EAI_SYSTEM reports.
 net_gai_error: fn(status: I64, errno: I64) -> I64 {
-    if (status == shared3.LK_SYSTEM) {
-        return net_resolve_error(net_os_kind(errno), I64{1}, errno, shared3.host_errno_cause(errno))
+    if (status == LK_SYSTEM) {
+        return net_resolve_error(net_os_kind(errno), I64{1}, errno, host_errno_cause(errno))
     }
-    builder: shared3.host_resolver_prefix()
-    text.jet_rt_string_builder_push(builder, shared3.net_gai_text(status))
-    message: alloc.jet_rt_alloc(shared3.RT_TEXT_VALUE_BYTES, I64{8})
-    text.jet_rt_string_builder_finish_into(message, builder)
-    value: host_net.jet_rt_record_new_jet_resolve_error(I64{0}, I64{0}, I64{0}, message)
-    text.jet_rt_string_drop(message)
-    alloc.jet_rt_free(message, shared3.RT_TEXT_VALUE_BYTES, I64{8})
+    builder: host_resolver_prefix()
+    jet_rt_string_builder_push(builder, net_gai_text(status))
+    message: jet_rt_alloc(RT_TEXT_VALUE_BYTES, I64{8})
+    jet_rt_string_builder_finish_into(message, builder)
+    value: jet_rt_record_new_jet_resolve_error(I64{0}, I64{0}, I64{0}, message)
+    jet_rt_string_drop(message)
+    jet_rt_free(message, RT_TEXT_VALUE_BYTES, I64{8})
     value
 }
-
-// The `jet.runtime.net.resolve_ordered` route: `[SocketAddr]` is a native List of
-// JetSocketAddr handles, so each answer becomes its own Socket56 box behind
-// an eight-byte slot (Lower/Routes.jet stores the buffer as the List data;
-// the List drop glue drops each handle and frees count*8).
-#Export(c) jet_net_raw_resolve_ordered: fn(host: I64, port: I64, rows_out: I64, length_out: I64, error_out: I64) -> I64 {
-    // Reviewed u16 boundary (Tools/Agent/RuntimeGenerators.jet masked_word_parameters).
-    if (shared3.net_resolve_rows(host, port & I64{65535}, rows_out, length_out, error_out) == I64{0}) {
-        return I64{0}
-    }
-    rows: shared3.net_word(rows_out, I64{0})
-    count: shared3.net_word(length_out, I64{0})
-    ^handles: I64{0}
-    if (count != I64{0}) {
-        handles = alloc.jet_rt_alloc(count * I64{8}, I64{8})
-        ^at: I64{0}
-        loop at < count {
-            shared3.net_put(handles, at * I64{8}, shared3.net_copy(wrapping(rows + at * I64{56}), I64{56}))
-            at += I64{1}
-        }
-        alloc.jet_rt_free(rows, count * I64{56}, I64{8})
-    }
-    shared3.net_put(rows_out, I64{0}, handles)
-    I64{1}
-}
-
-shared3: module {
-// Platform resolver, not a private hosts/DNS policy: musl's getaddrinfo,
-// ported in HostNetLookup.jet, on the calling task.
-// Lookup passes zeroed hints with SOCK_STREAM and a null service, and applies
-// the requested port after ordered copying. EAI_SYSTEM preserves errno; other
-// failures prefix the gai text.
-net_i32: fn(value: I64) -> I64 { ((value & I64{4294967295}) ~ I64{2147483648}) - I64{2147483648} }
 
 // The ordered answers as one owned buffer of inline Socket56 rows (count*56);
 // `jet_http_build_resolve` reads it directly.
@@ -91,27 +57,27 @@ net_resolve_rows: fn(host: I64, port: I64, rows_out: I64, length_out: I64, error
         }
         at += I64{1}
     }
-    world.jet_rt_world_reject_uncontrolled(I64{1})
-    if (scheduler.jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
+    jet_rt_world_reject_uncontrolled(I64{1})
+    if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
     wait_kind: host_net_wait_kind()
-    if (wait_point_cancel_check() != I64{0} || scheduler_deadline_check(wait_kind) != I64{0}) {
-        text.jet_rt_string_drop(wait_kind)
+    if (scheduler_wait_point_cancel_check() != I64{0} || scheduler_deadline_check(wait_kind) != I64{0}) {
+        jet_rt_string_drop(wait_kind)
         return I64{0}
     }
-    name: alloc.jet_rt_alloc(length + I64{1}, I64{1})
+    name: jet_rt_alloc(length + I64{1}, I64{1})
     rt_text_bytes_copy(name, rt_text_data(host), length)
     rt_text_put(wrapping(name + length), I64{0})
-    errno: alloc.jet_rt_alloc(I64{8}, I64{8})
+    errno: jet_rt_alloc(I64{8}, I64{8})
     status: net_lookup(name, length, port & I64{65535}, false, I64{-1}, rows_out, length_out, errno)
     code: net_word(errno, I64{0})
-    alloc.jet_rt_free(errno, I64{8}, I64{8})
-    alloc.jet_rt_free(name, length + I64{1}, I64{1})
+    jet_rt_free(errno, I64{8}, I64{8})
+    jet_rt_free(name, length + I64{1}, I64{1})
     // A cancel or deadline that arrived during the lookup wins over its answer.
-    stopped: status == LK_STOP || wait_point_cancel_check() != I64{0} || scheduler_deadline_check(wait_kind) != I64{0}
-    text.jet_rt_string_drop(wait_kind)
+    stopped: status == LK_STOP || scheduler_wait_point_cancel_check() != I64{0} || scheduler_deadline_check(wait_kind) != I64{0}
+    jet_rt_string_drop(wait_kind)
     if stopped {
         if (status == I64{1}) {
-            alloc.jet_rt_free(net_word(rows_out, I64{0}), net_word(length_out, I64{0}) * I64{56}, I64{8})
+            jet_rt_free(net_word(rows_out, I64{0}), net_word(length_out, I64{0}) * I64{56}, I64{8})
         }
         return I64{0}
     }
@@ -119,4 +85,28 @@ net_resolve_rows: fn(host: I64, port: I64, rows_out: I64, length_out: I64, error
     net_put(error_out, I64{0}, net_gai_error(status, code))
     I64{0}
 }
+
+// The `jet.runtime.net.resolve_ordered` route: `[SocketAddr]` is a native List of
+// JetSocketAddr handles, so each answer becomes its own Socket56 box behind
+// an eight-byte slot (Lower/Routes.jet stores the buffer as the List data;
+// the List drop glue drops each handle and frees count*8).
+#Export(c) jet_net_raw_resolve_ordered: fn(host: I64, port: I64, rows_out: I64, length_out: I64, error_out: I64) -> I64 {
+    // Reviewed u16 boundary (Tools/Agent/RuntimeGenerators.jet masked_word_parameters).
+    if (net_resolve_rows(host, port & I64{65535}, rows_out, length_out, error_out) == I64{0}) {
+        return I64{0}
+    }
+    rows: net_word(rows_out, I64{0})
+    count: net_word(length_out, I64{0})
+    ^handles: I64{0}
+    if (count != I64{0}) {
+        handles = jet_rt_alloc(count * I64{8}, I64{8})
+        ^at: I64{0}
+        loop at < count {
+            net_put(handles, at * I64{8}, net_copy(wrapping(rows + at * I64{56}), I64{56}))
+            at += I64{1}
+        }
+        jet_rt_free(rows, count * I64{56}, I64{8})
+    }
+    net_put(rows_out, I64{0}, handles)
+    I64{1}
 }

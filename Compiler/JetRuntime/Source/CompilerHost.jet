@@ -1,230 +1,20 @@
-use {
-    alloc
-    host_files
-    int
-    scheduler
-    text_mod: text
-}
-
 // Compiler-private process receipt fact: bounded status history survives the
 // child owner, but is populated only by a successful wait.
-^root3: I64{0}
+^compiler_host_root: I64{0}
 
-#[Export(c), Startup(4, if_linked: [root3])]
+#[Export(c), Startup(4, if_linked: [compiler_host_root])]
 priv jet_rt_compiler_host_init: fn() {
-    if (root3 != I64{0}) {
+    if (compiler_host_root != I64{0}) {
         return
     }
-    root: alloc.jet_rt_alloc(I64{1048}, I64{8})
-    shared3.zero3(root, I64{1048})
-    root3 = root
+    root: jet_rt_alloc(I64{1048}, I64{8})
+    thread_zero(root, I64{1048})
+    compiler_host_root = root
 }
 
-compiler_process_signal_name: fn(signal: I64) -> I64 {
-    if {
-        (signal == I64{1}) -> shared3.rt_static_text("SIGHUP")
-        (signal == I64{2}) -> shared3.rt_static_text("SIGINT")
-        (signal == I64{3}) -> shared3.rt_static_text("SIGQUIT")
-        (signal == I64{4}) -> shared3.rt_static_text("SIGILL")
-        (signal == I64{5}) -> shared3.rt_static_text("SIGTRAP")
-        (signal == I64{6}) -> shared3.rt_static_text("SIGABRT")
-        (signal == I64{7}) -> shared3.rt_static_text("SIGBUS")
-        (signal == I64{8}) -> shared3.rt_static_text("SIGFPE")
-        (signal == I64{9}) -> shared3.rt_static_text("SIGKILL")
-        (signal == I64{10}) -> shared3.rt_static_text("SIGUSR1")
-        (signal == I64{11}) -> shared3.rt_static_text("SIGSEGV")
-        (signal == I64{12}) -> shared3.rt_static_text("SIGUSR2")
-        (signal == I64{13}) -> shared3.rt_static_text("SIGPIPE")
-        (signal == I64{14}) -> shared3.rt_static_text("SIGALRM")
-        (signal == I64{15}) -> shared3.rt_static_text("SIGTERM")
-        (signal == I64{16}) -> shared3.rt_static_text("SIGSTKFLT")
-        (signal == I64{17}) -> shared3.rt_static_text("SIGCHLD")
-        (signal == I64{18}) -> shared3.rt_static_text("SIGCONT")
-        (signal == I64{19}) -> shared3.rt_static_text("SIGSTOP")
-        (signal == I64{20}) -> shared3.rt_static_text("SIGTSTP")
-        (signal == I64{21}) -> shared3.rt_static_text("SIGTTIN")
-        (signal == I64{22}) -> shared3.rt_static_text("SIGTTOU")
-        (signal == I64{23}) -> shared3.rt_static_text("SIGURG")
-        (signal == I64{24}) -> shared3.rt_static_text("SIGXCPU")
-        (signal == I64{25}) -> shared3.rt_static_text("SIGXFSZ")
-        (signal == I64{26}) -> shared3.rt_static_text("SIGVTALRM")
-        (signal == I64{27}) -> shared3.rt_static_text("SIGPROF")
-        (signal == I64{28}) -> shared3.rt_static_text("SIGWINCH")
-        (signal == I64{29}) -> shared3.rt_static_text("SIGIO")
-        (signal == I64{30}) -> shared3.rt_static_text("SIGPWR")
-        (signal == I64{31}) -> shared3.rt_static_text("SIGSYS")
-        else -> I64{0}
-    }
-}
-
-compiler_process_status_text: fn(status: I64) -> I64 {
-    text: text_mod.jet_rt_string_builder_new()
-    low: status & I64{127}
-    if (low == I64{0}) {
-        text_mod.jet_rt_string_builder_push(text, shared3.rt_static_text("exit status: "))
-        shared3.rt_text_push_number(text, (status >> I64{8}) & I64{255})
-    } else if (status == I64{65535}) {
-        text_mod.jet_rt_string_builder_push(text, shared3.rt_static_text("continued (WIFCONTINUED)"))
-    } else {
-        stopped: (status & I64{255}) == I64{127}
-        signal: if stopped { (status >> I64{8}) & I64{255} } else { low }
-        text_mod.jet_rt_string_builder_push(text, if stopped { shared3.rt_static_text("stopped (not terminated) by signal: ") } else { shared3.rt_static_text("signal: ") })
-        shared3.rt_text_push_number(text, signal)
-        name: compiler_process_signal_name(signal)
-        if (name != I64{0}) {
-            text_mod.jet_rt_string_builder_push(text, shared3.rt_static_text(" ("))
-            text_mod.jet_rt_string_builder_push(text, name)
-            shared3.rt_text_push_word(text, I64{41}, I64{1})
-        }
-        if (!stopped && (status & I64{128}) != I64{0}) {
-            text_mod.jet_rt_string_builder_push(text, shared3.rt_static_text(" (core dumped)"))
-        }
-    }
-    text
-}
-
-#Export(c) jet_process_exit_status_raw: fn(pid: I64, some: I64) -> I64 {
-    native: shared3.host_native_int(pid)
-    if (scheduler.jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
-    root: root3
-    shared3.mutex_lock(root)
-    count: shared3.rt_text_word(wrapping(root + I64{16}))
-    next_slot: shared3.rt_text_word(wrapping(root + I64{8}))
-    ^at: I64{0}
-    ^found: false
-    ^status: I64{0}
-    loop at < count {
-        slot: wrapping(wrapping(root + I64{24}) + ((next_slot + I64{63} - at) % I64{64}) * I64{16})
-        if (shared3.rt_text_word(slot) == native) {
-            status = shared3.rt_text_word(wrapping(slot + I64{8}))
-            found = true
-            break
-        }
-        at += I64{1}
-    }
-    shared3.mutex_unlock(root)
-    if !found { return I64{0} }
-    text_mod.jet_rt_string_builder_finish_into(some, compiler_process_status_text(status))
-    I64{1}
-}
-
-// host_getauxval from /proc/self/auxv, read into a fresh page, untracked:
-// the fault report may read it on the alternate signal stack, where
-// allocating is not allowed, and only this function reads it.
-host_getauxval_kernel: fn(kind: I64) -> I64 {
-    page: shared3.map_try(I64{4096})
-    if (page == I64{0}) { return I64{0} }
-    ^found: I64{0}
-    // "/proc/self/auxv\0", little-endian, at the start of the fresh private page.
-    shared3.rt_text_store(page, I64{7310238724270485551})
-    shared3.rt_text_store(wrapping(page + I64{8}), I64{33346492788860524})
-    fd: shared3.host_sys_openat(I64{-100}, page, I64{524288}, I64{0})
-    if (fd >= I64{0}) {
-        length: shared3.host_sys_read(fd, wrapping(page + I64{16}), I64{4080})
-        ^_: shared3.host_sys_close(fd)
-        ^at: I64{16}
-        // The pair at `at` (from 16) is whole when at + 16 <= 16 + length.
-        loop at <= length {
-            entry: shared3.rt_text_word(wrapping(page + at))
-            if (entry == I64{0}) { break }
-            if (entry == kind) {
-                found = shared3.rt_text_word(wrapping(page + wrapping(at + I64{8})))
-                break
-            }
-            at = wrapping(at + I64{16})
-        }
-    }
-    shared3.unmap(page, I64{4096})
-    found
-}
-
-// jet_sys_executable_raw: std.env.current_exe on Linux reads the
-// /proc/self/exe link, decoded lossily; any failure is None. The native
-// compiler locates its jet-runtime pack beside this path. A program run from
-// memory reports the path its loader gave (HOST_AT_EXECUTABLE).
-#Export(c) jet_sys_executable_raw: fn(some: I64) -> I64 {
-    loaded: shared3.host_getauxval(shared3.HOST_AT_EXECUTABLE)
-    if (loaded != I64{0}) {
-        shared3.rt_text_lossy_into(some, loaded, shared3.byte_length(loaded))
-        return I64{1}
-    }
-    path: shared3.rt_static_text("/proc/self/exe")
-    scratch: alloc.jet_rt_alloc(I64{32}, I64{8})
-    ^capacity: I64{256}
-    loop {
-        bytes: alloc.jet_rt_alloc(capacity, I64{8})
-        count: host_files.jet_fs_readlink_raw(path, bytes, capacity, scratch)
-        if (count < I64{0}) {
-            alloc.jet_rt_free(bytes, capacity, I64{8})
-            alloc.jet_rt_free(scratch, I64{32}, I64{8})
-            return I64{0}
-        }
-        if (count < capacity) {
-            shared3.rt_text_lossy_into(some, bytes, count)
-            alloc.jet_rt_free(bytes, capacity, I64{8})
-            alloc.jet_rt_free(scratch, I64{32}, I64{8})
-            return I64{1}
-        }
-        alloc.jet_rt_free(bytes, capacity, I64{8})
-        capacity *= I64{2}
-    }
-}
-
-// The note type of a part the build added to the executable (JetBackend
-// ELF.jet ELF64_JET_PART_NOTE), and its owner "Jet\0" as a little-endian
-// word.
-HOST_NOTE_JET_PART: I64{1246056449}
-
-HOST_NOTE_JET_OWNER: I64{7628106}
-
-// jet_sys_image_part_size_raw: the byte length of the part `name` the build
-// added to this executable (host_image_part), None when it has none.
-#Export(c) jet_sys_image_part_size_raw: fn(name: I64, some: I64) -> I64 {
-    note: shared3.host_image_part(name)
-    if (note == I64{0}) { return I64{0} }
-    shared3.rt_text_store(some, int.jet_int_owned_from_i64(shared3.host_image_part_length(note, name)))
-    I64{1}
-}
-
-// jet_sys_image_part_raw: at most `limit` bytes of the part `name` from its
-// byte `offset` (fewer at its end, none past it or for a limit below 1),
-// None when the executable has no such part. The bytes are lent where the
-// kernel mapped them, never copied: the route gives them a frozen List
-// header (JetIR BuildRoutes.jet IR_ROUTES_FROZEN), which no owner frees, and
-// a page is read only when a reader touches it.
-#Export(c) jet_sys_image_part_raw: fn(name: I64, offset: I64, limit: I64, data_out: I64, length_out: I64) -> I64 {
-    start: int.jet_int_owned_to_i64(offset)
-    wanted: int.jet_int_owned_to_i64(limit)
-    if (scheduler.jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
-    note: shared3.host_image_part(name)
-    if (note == I64{0}) { return I64{0} }
-    size: shared3.host_image_part_length(note, name)
-    ^begin: start
-    if (begin < I64{0}) { begin = I64{0} }
-    if (begin > size) { begin = size }
-    ^taken: I64{0}
-    if (wanted > I64{0}) {
-        taken = wrapping(size - begin)
-        if (wanted < taken) { taken = wanted }
-    }
-    bytes: wrapping(note + wrapping(I64{16} + wrapping(shared3.host_image_part_label(name) + begin)))
-    shared3.rt_text_store(data_out, bytes)
-    shared3.rt_text_store(length_out, taken)
-    I64{1}
-}
-
-// jet_sys_current_dir_raw: std.env.current_dir is getcwd(3), decoded lossily;
-// the error is the io.Error text "<message> (os error N)". The raw syscall
-// reports an unreachable directory as a non-absolute path, which getcwd(3)
-// refuses with ENOENT.
-#Export(c) jet_sys_current_dir_raw: fn(ok: I64, error_value: I64) -> I64 {
-    shared3.sys_current_dir(ok, error_value)
-}
-
-shared3: module {
 compiler_process_record_exit_status: fn(pid: I64, status: I64) {
-    root: root3
-    mutex_lock(root)
+    root: compiler_host_root
+    sync_mutex_lock(root)
     next_slot: rt_text_word(wrapping(root + I64{8}))
     slot: wrapping(wrapping(root + I64{24}) + next_slot * I64{16})
     rt_text_store(slot, pid)
@@ -232,7 +22,95 @@ compiler_process_record_exit_status: fn(pid: I64, status: I64) {
     rt_text_store(wrapping(root + I64{8}), (next_slot + I64{1}) % I64{64})
     count: rt_text_word(wrapping(root + I64{16}))
     if (count < I64{64}) { rt_text_store(wrapping(root + I64{16}), count + I64{1}) }
-    mutex_unlock(root)
+    sync_mutex_unlock(root)
+}
+
+compiler_process_signal_name: fn(signal: I64) -> I64 {
+    if {
+        (signal == I64{1}) -> rt_static_text("SIGHUP")
+        (signal == I64{2}) -> rt_static_text("SIGINT")
+        (signal == I64{3}) -> rt_static_text("SIGQUIT")
+        (signal == I64{4}) -> rt_static_text("SIGILL")
+        (signal == I64{5}) -> rt_static_text("SIGTRAP")
+        (signal == I64{6}) -> rt_static_text("SIGABRT")
+        (signal == I64{7}) -> rt_static_text("SIGBUS")
+        (signal == I64{8}) -> rt_static_text("SIGFPE")
+        (signal == I64{9}) -> rt_static_text("SIGKILL")
+        (signal == I64{10}) -> rt_static_text("SIGUSR1")
+        (signal == I64{11}) -> rt_static_text("SIGSEGV")
+        (signal == I64{12}) -> rt_static_text("SIGUSR2")
+        (signal == I64{13}) -> rt_static_text("SIGPIPE")
+        (signal == I64{14}) -> rt_static_text("SIGALRM")
+        (signal == I64{15}) -> rt_static_text("SIGTERM")
+        (signal == I64{16}) -> rt_static_text("SIGSTKFLT")
+        (signal == I64{17}) -> rt_static_text("SIGCHLD")
+        (signal == I64{18}) -> rt_static_text("SIGCONT")
+        (signal == I64{19}) -> rt_static_text("SIGSTOP")
+        (signal == I64{20}) -> rt_static_text("SIGTSTP")
+        (signal == I64{21}) -> rt_static_text("SIGTTIN")
+        (signal == I64{22}) -> rt_static_text("SIGTTOU")
+        (signal == I64{23}) -> rt_static_text("SIGURG")
+        (signal == I64{24}) -> rt_static_text("SIGXCPU")
+        (signal == I64{25}) -> rt_static_text("SIGXFSZ")
+        (signal == I64{26}) -> rt_static_text("SIGVTALRM")
+        (signal == I64{27}) -> rt_static_text("SIGPROF")
+        (signal == I64{28}) -> rt_static_text("SIGWINCH")
+        (signal == I64{29}) -> rt_static_text("SIGIO")
+        (signal == I64{30}) -> rt_static_text("SIGPWR")
+        (signal == I64{31}) -> rt_static_text("SIGSYS")
+        else -> I64{0}
+    }
+}
+
+compiler_process_status_text: fn(status: I64) -> I64 {
+    text: jet_rt_string_builder_new()
+    low: status & I64{127}
+    if (low == I64{0}) {
+        jet_rt_string_builder_push(text, rt_static_text("exit status: "))
+        rt_text_push_number(text, (status >> I64{8}) & I64{255})
+    } else if (status == I64{65535}) {
+        jet_rt_string_builder_push(text, rt_static_text("continued (WIFCONTINUED)"))
+    } else {
+        stopped: (status & I64{255}) == I64{127}
+        signal: if stopped { (status >> I64{8}) & I64{255} } else { low }
+        jet_rt_string_builder_push(text, if stopped { rt_static_text("stopped (not terminated) by signal: ") } else { rt_static_text("signal: ") })
+        rt_text_push_number(text, signal)
+        name: compiler_process_signal_name(signal)
+        if (name != I64{0}) {
+            jet_rt_string_builder_push(text, rt_static_text(" ("))
+            jet_rt_string_builder_push(text, name)
+            rt_text_push_word(text, I64{41}, I64{1})
+        }
+        if (!stopped && (status & I64{128}) != I64{0}) {
+            jet_rt_string_builder_push(text, rt_static_text(" (core dumped)"))
+        }
+    }
+    text
+}
+
+#Export(c) jet_process_exit_status_raw: fn(pid: I64, some: I64) -> I64 {
+    native: host_native_int(pid)
+    if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
+    root: compiler_host_root
+    sync_mutex_lock(root)
+    count: rt_text_word(wrapping(root + I64{16}))
+    next_slot: rt_text_word(wrapping(root + I64{8}))
+    ^at: I64{0}
+    ^found: false
+    ^status: I64{0}
+    loop at < count {
+        slot: wrapping(wrapping(root + I64{24}) + ((next_slot + I64{63} - at) % I64{64}) * I64{16})
+        if (rt_text_word(slot) == native) {
+            status = rt_text_word(wrapping(slot + I64{8}))
+            found = true
+            break
+        }
+        at += I64{1}
+    }
+    sync_mutex_unlock(root)
+    if !found { return I64{0} }
+    jet_rt_string_builder_finish_into(some, compiler_process_status_text(status))
+    I64{1}
 }
 
 // An entry of the start stack's auxiliary vector, 0 when it has none, as
@@ -264,9 +142,78 @@ host_getauxval: fn(kind: I64) -> I64 {
     }
 }
 
+// host_getauxval from /proc/self/auxv, read into a fresh page, untracked:
+// the fault report may read it on the alternate signal stack, where
+// allocating is not allowed, and only this function reads it.
+host_getauxval_kernel: fn(kind: I64) -> I64 {
+    page: alloc_map_try(I64{4096})
+    if (page == I64{0}) { return I64{0} }
+    ^found: I64{0}
+    // "/proc/self/auxv\0", little-endian, at the start of the fresh private page.
+    rt_text_store(page, I64{7310238724270485551})
+    rt_text_store(wrapping(page + I64{8}), I64{33346492788860524})
+    fd: host_sys_openat(I64{-100}, page, I64{524288}, I64{0})
+    if (fd >= I64{0}) {
+        length: host_sys_read(fd, wrapping(page + I64{16}), I64{4080})
+        ^_: host_sys_close(fd)
+        ^at: I64{16}
+        // The pair at `at` (from 16) is whole when at + 16 <= 16 + length.
+        loop at <= length {
+            entry: rt_text_word(wrapping(page + at))
+            if (entry == I64{0}) { break }
+            if (entry == kind) {
+                found = rt_text_word(wrapping(page + wrapping(at + I64{8})))
+                break
+            }
+            at = wrapping(at + I64{16})
+        }
+    }
+    alloc_unmap(page, I64{4096})
+    found
+}
+
 HOST_AT_EXECUTABLE: I64{1246057473}
 
 HOST_AT_IMAGE: I64{1246057474}
+
+// jet_sys_executable_raw: std.env.current_exe on Linux reads the
+// /proc/self/exe link, decoded lossily; any failure is None. The native
+// compiler locates its jet-runtime pack beside this path. A program run from
+// memory reports the path its loader gave (HOST_AT_EXECUTABLE).
+#Export(c) jet_sys_executable_raw: fn(some: I64) -> I64 {
+    loaded: host_getauxval(HOST_AT_EXECUTABLE)
+    if (loaded != I64{0}) {
+        rt_text_lossy_into(some, loaded, host_startup_byte_length(loaded))
+        return I64{1}
+    }
+    path: rt_static_text("/proc/self/exe")
+    scratch: jet_rt_alloc(I64{32}, I64{8})
+    ^capacity: I64{256}
+    loop {
+        bytes: jet_rt_alloc(capacity, I64{8})
+        count: jet_fs_readlink_raw(path, bytes, capacity, scratch)
+        if (count < I64{0}) {
+            jet_rt_free(bytes, capacity, I64{8})
+            jet_rt_free(scratch, I64{32}, I64{8})
+            return I64{0}
+        }
+        if (count < capacity) {
+            rt_text_lossy_into(some, bytes, count)
+            jet_rt_free(bytes, capacity, I64{8})
+            jet_rt_free(scratch, I64{32}, I64{8})
+            return I64{1}
+        }
+        jet_rt_free(bytes, capacity, I64{8})
+        capacity *= I64{2}
+    }
+}
+
+// The note type of a part the build added to the executable (JetBackend
+// ELF.jet ELF64_JET_PART_NOTE), and its owner "Jet\0" as a little-endian
+// word.
+HOST_NOTE_JET_PART: I64{1246056449}
+
+HOST_NOTE_JET_OWNER: I64{7628106}
 
 // The bytes before a part's own bytes in its note's descriptor: the part's
 // name (a String), NUL-padded to eight bytes.
@@ -325,36 +272,79 @@ host_image_part_length: fn(note: I64, name: I64) -> I64 {
     wrapping(((rt_text_word(note) >> I64{32}) & I64{4294967295}) - host_image_part_label(name))
 }
 
+// jet_sys_image_part_size_raw: the byte length of the part `name` the build
+// added to this executable (host_image_part), None when it has none.
+#Export(c) jet_sys_image_part_size_raw: fn(name: I64, some: I64) -> I64 {
+    note: host_image_part(name)
+    if (note == I64{0}) { return I64{0} }
+    rt_text_store(some, jet_int_owned_from_i64(host_image_part_length(note, name)))
+    I64{1}
+}
+
+// jet_sys_image_part_raw: at most `limit` bytes of the part `name` from its
+// byte `offset` (fewer at its end, none past it or for a limit below 1),
+// None when the executable has no such part. The bytes are lent where the
+// kernel mapped them, never copied: the route gives them a frozen List
+// header (JetIR BuildRoutes.jet IR_ROUTES_FROZEN), which no owner frees, and
+// a page is read only when a reader touches it.
+#Export(c) jet_sys_image_part_raw: fn(name: I64, offset: I64, limit: I64, data_out: I64, length_out: I64) -> I64 {
+    start: jet_int_owned_to_i64(offset)
+    wanted: jet_int_owned_to_i64(limit)
+    if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
+    note: host_image_part(name)
+    if (note == I64{0}) { return I64{0} }
+    size: host_image_part_length(note, name)
+    ^begin: start
+    if (begin < I64{0}) { begin = I64{0} }
+    if (begin > size) { begin = size }
+    ^taken: I64{0}
+    if (wanted > I64{0}) {
+        taken = wrapping(size - begin)
+        if (wanted < taken) { taken = wanted }
+    }
+    bytes: wrapping(note + wrapping(I64{16} + wrapping(host_image_part_label(name) + begin)))
+    rt_text_store(data_out, bytes)
+    rt_text_store(length_out, taken)
+    I64{1}
+}
+
+// jet_sys_current_dir_raw: std.env.current_dir is getcwd(3), decoded lossily;
+// the error is the io.Error text "<message> (os error N)". The raw syscall
+// reports an unreachable directory as a non-absolute path, which getcwd(3)
+// refuses with ENOENT.
+#Export(c) jet_sys_current_dir_raw: fn(ok: I64, error_value: I64) -> I64 {
+    sys_current_dir(ok, error_value)
+}
+
 // jet_sys_current_dir_raw's kernel, which runtime readers call: the path as
 // a String value at `ok` and 1, or the cause as a String value at
 // `error_value` and 0.
 sys_current_dir: fn(ok: I64, error_value: I64) -> I64 {
-    cur: dir_current()
+    cur: context_dir_current()
     if (cur != I64{0}) {
-        text_mod.jet_rt_string_clone_into(ok, cur)
+        jet_rt_string_clone_into(ok, cur)
         return I64{1}
     }
     ^capacity: I64{512}
     loop {
-        bytes: alloc.jet_rt_alloc(capacity, I64{8})
+        bytes: jet_rt_alloc(capacity, I64{8})
         result: host_sys_getcwd(bytes, capacity)
         ^failure: I64{0}
         if (result > I64{0}) {
             if (rt_text_byte(bytes) == I64{47}) {
                 rt_text_settle(ok, rt_text_lossy(bytes, result - I64{1}))
-                alloc.jet_rt_free(bytes, capacity, I64{8})
+                jet_rt_free(bytes, capacity, I64{8})
                 return I64{1}
             }
             failure = I64{2}
         } else { failure = -result }
-        alloc.jet_rt_free(bytes, capacity, I64{8})
+        jet_rt_free(bytes, capacity, I64{8})
         if (failure != I64{34}) {
-            text: text_mod.jet_rt_string_builder_new()
+            text: jet_rt_string_builder_new()
             host_errno_cause_append(text, failure)
-            text_mod.jet_rt_string_builder_finish_into(error_value, text)
+            jet_rt_string_builder_finish_into(error_value, text)
             return I64{0}
         }
         capacity *= I64{2}
     }
-}
 }

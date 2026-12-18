@@ -1,12 +1,3 @@
-use {
-    alloc
-    host_files
-    host_io
-    int
-    scheduler
-    text
-}
-
 // One process table keyed by an Int that only Core's opaque Directory carries.
 // Keys start at 1 and are never reused, so a stale key reports IOError.Closed
 // instead of naming another directory. A negative key means the current
@@ -22,18 +13,18 @@ priv jet_rt_fs_held_init: fn() {
     if (fs_held_root != I64{0}) {
         return
     }
-    root: alloc.jet_rt_alloc(I64{24}, I64{8})
-    shared3.zero3(root, I64{24})
-    shared3.sync_store(wrapping(root + I64{8}), I64{1})
+    root: jet_rt_alloc(I64{24}, I64{8})
+    thread_zero(root, I64{24})
+    sync_store(wrapping(root + I64{8}), I64{1})
     fs_held_root = root
 }
 
 // Only the root lock reads the list.
 fs_held_find: fn(key: I64) -> I64 {
-    ^node: shared3.rt_text_word(wrapping(fs_held_root + I64{16}))
+    ^node: rt_text_word(wrapping(fs_held_root + I64{16}))
     loop node != (I64{0}) {
-        if (shared3.rt_text_word(wrapping(node + I64{8})) == key) { return node }
-        node = shared3.rt_text_word(node)
+        if (rt_text_word(wrapping(node + I64{8})) == key) { return node }
+        node = rt_text_word(node)
     }
     I64{0}
 }
@@ -44,38 +35,67 @@ fs_held_find: fn(key: I64) -> I64 {
 fs_held_lookup: fn(key: I64, path_out: I64) -> I64 {
     if (key < I64{0}) { return I64{0} }
     root: fs_held_root
-    shared3.mutex_lock(root)
+    sync_mutex_lock(root)
     node: fs_held_find(key)
     ^state: I64{0}
     if (node != I64{0}) {
-        state = host_files.jet_fd_retain_raw(shared3.rt_text_word(wrapping(node + I64{16})))
-        if (path_out != I64{0}) { text.jet_rt_string_clone_into(path_out, wrapping(node + I64{24})) }
+        state = jet_fd_retain_raw(rt_text_word(wrapping(node + I64{16})))
+        if (path_out != I64{0}) { jet_rt_string_clone_into(path_out, wrapping(node + I64{24})) }
     }
-    shared3.mutex_unlock(root)
+    sync_mutex_unlock(root)
     state
 }
+
+fs_held_state: fn(key: I64) -> I64 { fs_held_lookup(key, I64{0}) }
 
 // jet_fs_held_path: a fresh 24-byte cell owning the base path ("" for a
 // negative key), 0 if closed. Release it with fs_shown_drop.
 fs_held_shown: fn(key: I64) -> I64 {
-    shown: alloc.jet_rt_alloc(shared3.RT_TEXT_VALUE_BYTES, I64{8})
+    shown: jet_rt_alloc(RT_TEXT_VALUE_BYTES, I64{8})
     if (key < I64{0}) {
-        shared3.rt_text_put_inline(shown, I64{0}, I64{0})
+        rt_text_put_inline(shown, I64{0}, I64{0})
         return shown
     }
     state: fs_held_lookup(key, shown)
     if (state == I64{0}) {
-        alloc.jet_rt_free(shown, shared3.RT_TEXT_VALUE_BYTES, I64{8})
+        jet_rt_free(shown, RT_TEXT_VALUE_BYTES, I64{8})
         return I64{0}
     }
-    host_files.jet_fd_drop_raw(state)
+    jet_fd_drop_raw(state)
     shown
 }
 
 // Releases a cell fs_held_shown or fs_held_shown_name made.
 fs_shown_drop: fn(shown: I64) {
-    text.jet_rt_string_drop(shown)
-    alloc.jet_rt_free(shown, shared3.RT_TEXT_VALUE_BYTES, I64{8})
+    jet_rt_string_drop(shown)
+    jet_rt_free(shown, RT_TEXT_VALUE_BYTES, I64{8})
+}
+
+// A raw entry name (Core's Directory.create_raw, open_raw and remove_raw)
+// may hold bytes that are not UTF-8. A path or error shown for one keeps its
+// ASCII bytes and shows every other byte as U+FFFD, as Core's
+// DirectoryEntry.name does. 0 when `name` is UTF-8 and shows as it is; else
+// a fresh text the caller drops.
+fs_name_display: fn(name: I64) -> I64 {
+    data_value: rt_text_data(name)
+    length: rt_text_len(name)
+    ^at: I64{0}
+    loop at < length {
+        width: rt_text_valid_width(wrapping(data_value + at), length - at, I64{1})
+        if (width < I64{0}) { break }
+        at += width
+    }
+    if (at == length) { return I64{0} }
+    shown: jet_rt_string_builder_new()
+    at = I64{0}
+    loop at < length {
+        byte: rt_text_byte(wrapping(data_value + at))
+        if (byte < I64{128}) { rt_text_push_word(shown, byte, I64{1}) } else {
+            rt_text_push_scalar(shown, I64{65533})
+        }
+        at += I64{1}
+    }
+    shown
 }
 
 // jet_fs_shown: a fresh cell (fs_held_shown) owning the held path joined to
@@ -84,80 +104,84 @@ fs_shown_drop: fn(shown: I64) {
 fs_held_shown_name: fn(key: I64, name: I64) -> I64 {
     base: fs_held_shown(key)
     if (base == I64{0}) { return I64{0} }
-    display: shared3.fs_name_display(name)
-    length: shared3.rt_text_len(base)
+    display: fs_name_display(name)
+    length: rt_text_len(base)
     if (length == I64{0}) {
-        if (display != I64{0}) { shared3.rt_text_settle(base, display) } else { text.jet_rt_string_clone_into(base, name) }
+        if (display != I64{0}) { rt_text_settle(base, display) } else { jet_rt_string_clone_into(base, name) }
         return base
     }
     label: if (display == I64{0}) { name } else { display }
-    name_length: shared3.rt_text_len(label)
+    name_length: rt_text_len(label)
     if (name_length == I64{0}) { return base }
     // base shares the table's stored path (fs_held_lookup clones it), so the
     // join is built in a fresh unique text, never appended to base in place.
-    separator: if (shared3.rt_text_byte(wrapping(wrapping(shared3.rt_text_data(base) + length) - I64{1})) != I64{47}) { I64{1} } else { I64{0} }
-    joined: shared3.rt_text_builder_with_capacity(length + separator + name_length)
+    separator: if (rt_text_byte(wrapping(wrapping(rt_text_data(base) + length) - I64{1})) != I64{47}) { I64{1} } else { I64{0} }
+    joined: rt_text_builder_with_capacity(length + separator + name_length)
     if (joined != I64{0}) {
-        shared3.rt_text_append(joined, shared3.rt_text_data(base), length)
-        if (separator != I64{0}) { shared3.rt_text_push_word(joined, I64{47}, I64{1}) }
-        shared3.rt_text_append(joined, shared3.rt_text_data(label), name_length)
+        rt_text_append(joined, rt_text_data(base), length)
+        if (separator != I64{0}) { rt_text_push_word(joined, I64{47}, I64{1}) }
+        rt_text_append(joined, rt_text_data(label), name_length)
     }
-    if (display != I64{0}) { text.jet_rt_string_drop(display) }
-    text.jet_rt_string_drop(base)
+    if (display != I64{0}) { jet_rt_string_drop(display) }
+    jet_rt_string_drop(base)
     if (joined == I64{0}) {
-        alloc.jet_rt_free(base, shared3.RT_TEXT_VALUE_BYTES, I64{8})
+        jet_rt_free(base, RT_TEXT_VALUE_BYTES, I64{8})
         return I64{0}
     }
-    shared3.rt_text_settle(base, joined)
+    rt_text_settle(base, joined)
     base
 }
 
 // Takes ownership of the FD72 and clones the borrowed shown path; returns
 // the new key.
 fs_held_hold_state: fn(state: I64, shown: I64) -> I64 {
-    node: alloc.jet_rt_alloc(I64{48}, I64{8})
-    text.jet_rt_string_clone_into(wrapping(node + I64{24}), shown)
+    node: jet_rt_alloc(I64{48}, I64{8})
+    jet_rt_string_clone_into(wrapping(node + I64{24}), shown)
     root: fs_held_root
-    shared3.mutex_lock(root)
-    key: shared3.rt_text_word(wrapping(root + I64{8}))
-    shared3.rt_text_store(wrapping(root + I64{8}), key + I64{1})
-    shared3.rt_text_store(node, shared3.rt_text_word(wrapping(root + I64{16})))
-    shared3.rt_text_store(wrapping(node + I64{8}), key)
-    shared3.rt_text_store(wrapping(node + I64{16}), state)
-    shared3.rt_text_store(wrapping(root + I64{16}), node)
-    shared3.mutex_unlock(root)
+    sync_mutex_lock(root)
+    key: rt_text_word(wrapping(root + I64{8}))
+    rt_text_store(wrapping(root + I64{8}), key + I64{1})
+    rt_text_store(node, rt_text_word(wrapping(root + I64{16})))
+    rt_text_store(wrapping(node + I64{8}), key)
+    rt_text_store(wrapping(node + I64{16}), state)
+    rt_text_store(wrapping(root + I64{16}), node)
+    sync_mutex_unlock(root)
     key
+}
+
+fs_held_hold: fn(number: I64, shown: I64) -> I64 {
+    fs_held_hold_state(fd_new(number, I64{0}, false), shown)
 }
 
 // IOError.Closed with no resource or code: the key was already released.
 fs_held_closed: fn(operation: I64, error: I64) -> I64 {
-    shared3.compiler_fs_error(shared3.HOST_IO_KIND_CLOSED, operation, I64{0}, I64{0}, shared3.rt_static_text("the directory handle is already closed"), error)
+    compiler_fs_error(HOST_IO_KIND_CLOSED, operation, I64{0}, I64{0}, rt_static_text("the directory handle is already closed"), error)
 }
 
 fs_held_release: fn(fd: I64) {
-    if (fd >= I64{0}) { ^_: shared3.host_sys_close(fd) }
+    if (fd >= I64{0}) { ^_: host_sys_close(fd) }
 }
 
 // jet_fs_cstring for name[start..end]: a terminated copy, or 0 after writing
 // InvalidInput when the part contains NUL. Free with fs_held_cpart_drop.
 fs_held_cpart: fn(name: I64, start: I64, end: I64, operation: I64, shown: I64, error: I64) -> I64 {
-    data_value: shared3.rt_text_data(name)
+    data_value: rt_text_data(name)
     ^at: start
     loop at < end {
-        if (shared3.rt_text_byte(wrapping(data_value + at)) == I64{0}) {
-            ^_: shared3.compiler_fs_error(shared3.HOST_IO_KIND_INVALID_INPUT, operation, shown, I64{0}, shared3.rt_static_text("the name contains a NUL byte"), error)
+        if (rt_text_byte(wrapping(data_value + at)) == I64{0}) {
+            ^_: compiler_fs_error(HOST_IO_KIND_INVALID_INPUT, operation, shown, I64{0}, rt_static_text("the name contains a NUL byte"), error)
             return I64{0}
         }
         at += I64{1}
     }
-    part: alloc.jet_rt_alloc(end - start + I64{1}, I64{1})
-    shared3.rt_text_bytes_copy(part, wrapping(data_value + start), end - start)
-    shared3.rt_text_put(wrapping(wrapping(part + end) - start), I64{0})
+    part: jet_rt_alloc(end - start + I64{1}, I64{1})
+    rt_text_bytes_copy(part, wrapping(data_value + start), end - start)
+    rt_text_put(wrapping(wrapping(part + end) - start), I64{0})
     part
 }
 
 fs_held_cpart_drop: fn(part: I64, start: I64, end: I64) {
-    alloc.jet_rt_free(part, end - start + I64{1}, I64{1})
+    jet_rt_free(part, end - start + I64{1}, I64{1})
 }
 
 // openat2(2) resolve bits for a walk below a held directory. Every walk
@@ -181,612 +205,6 @@ FS_HELD_ERRNO_EXDEV: I64{OS_ERRNO_EXDEV}
 FS_HELD_ERRNO_ENOSYS: I64{OS_UNAVAILABLE_OPENAT2_ENOSYS}
 
 FS_HELD_ERRNO_ELOOP: I64{OS_ERRNO_ELOOP}
-
-// The IOError for a failed fs_held_open_beneath; returns -1.
-fs_held_beneath_error: fn(opened: I64, operation: I64, shown: I64, inside_root: Bool, error: I64) -> I64 {
-    code: -opened
-    if (code == FS_HELD_ERRNO_EXDEV) {
-        ^_: shared3.compiler_fs_error(shared3.HOST_IO_KIND_PERMISSION_DENIED, operation, shown, code, shared3.rt_static_text("a link leads outside the held root, and a held root is never left; name a path whose links stay below it"), error)
-    } else if (code == FS_HELD_ERRNO_ELOOP) {
-        cause: if inside_root { shared3.rt_static_text("the path follows a link loop or more than 40 links") } else { shared3.rt_static_text("a part of the name is a symbolic link, and a held directory never follows links; name a real directory") }
-        ^_: shared3.compiler_fs_error(shared3.HOST_IO_KIND_INVALID_INPUT, operation, shown, code, cause, error)
-    } else if (code == FS_HELD_ERRNO_ENOSYS) {
-        ^_: shared3.compiler_fs_error(shared3.HOST_IO_KIND_UNSUPPORTED, operation, shown, code, shared3.rt_static_text("openat2 is refused by this system or its syscall filter, and a held directory has no fallback walk"), error)
-    } else { ^_: shared3.fs_errno(operation, shown, code, error) }
-    I64{-1}
-}
-
-// jet_fs_parent. out+0 receives the directory holding the final part: an
-// owned descriptor, or AT_FDCWD (-100, never closed) for a negative key;
-// out+8 receives the final part's start byte. The parts before the final one
-// open in one fs_held_open_beneath (O_RDONLY|O_DIRECTORY, no link followed)
-// from the held descriptor; a name with no parent part gets a duplicate, so
-// the held descriptor stays the table's. A negative key never walks.
-fs_held_parent: fn(key: I64, name: I64, operation: I64, shown: I64, out: I64, error: I64) -> Bool {
-    shared3.rt_text_store(out, I64{-1})
-    shared3.rt_text_store(wrapping(out + I64{8}), I64{0})
-    if (key < I64{0}) {
-        shared3.rt_text_store(out, I64{-100})
-        return true
-    }
-    state: shared3.fs_held_state(key)
-    if (state == I64{0}) {
-        ^_: fs_held_closed(operation, error)
-        return false
-    }
-    data_value: shared3.rt_text_data(name)
-    length: shared3.rt_text_len(name)
-    ^last: I64{-1}
-    ^at: I64{0}
-    loop at < length {
-        if (shared3.rt_text_byte(wrapping(data_value + at)) == I64{47}) { last = at }
-        at += I64{1}
-    }
-    if (last < I64{0}) {
-        current: shared3.fd_dup_number(state)
-        host_files.jet_fd_drop_raw(state)
-        if (current < I64{0}) {
-            ^_: shared3.fs_errno(operation, shown, -current, error)
-            return false
-        }
-        shared3.rt_text_store(out, current)
-        return true
-    }
-    prefix: fs_held_cpart(name, I64{0}, last, operation, shown, error)
-    if (prefix == I64{0}) {
-        host_files.jet_fd_drop_raw(state)
-        return false
-    }
-    how: alloc.jet_rt_alloc(I64{24}, I64{8})
-    opened: shared3.fs_held_open_beneath(host_files.jet_fd_number_raw(state), prefix, I64{65536}, I64{0}, false, how)
-    alloc.jet_rt_free(how, I64{24}, I64{8})
-    fs_held_cpart_drop(prefix, I64{0}, last)
-    host_files.jet_fd_drop_raw(state)
-    if (opened < I64{0}) {
-        ^_: fs_held_beneath_error(opened, operation, shown, false, error)
-        return false
-    }
-    shared3.rt_text_store(out, opened)
-    shared3.rt_text_store(wrapping(out + I64{8}), last + I64{1})
-    true
-}
-
-// The whole of `name` opened below the held `key` with `flags` and `mode` in
-// one fs_held_open_beneath that follows a link only while it stays below the
-// held root. Returns the descriptor, or -1 after writing the IOError.
-fs_held_open_inside: fn(key: I64, name: I64, flags: I64, mode: I64, if_exists: I64, operation: I64, shown: I64, error: I64) -> I64 {
-    state: shared3.fs_held_state(key)
-    if (state == I64{0}) {
-        ^_: fs_held_closed(operation, error)
-        return I64{-1}
-    }
-    length: shared3.rt_text_len(name)
-    path: fs_held_cpart(name, I64{0}, length, operation, shown, error)
-    if (path == I64{0}) {
-        host_files.jet_fd_drop_raw(state)
-        return I64{-1}
-    }
-    how: alloc.jet_rt_alloc(I64{24}, I64{8})
-    opened: shared3.fs_held_open_beneath(host_files.jet_fd_number_raw(state), path, flags, mode, true, how)
-    alloc.jet_rt_free(how, I64{24}, I64{8})
-    fs_held_cpart_drop(path, I64{0}, length)
-    host_files.jet_fd_drop_raw(state)
-    if (opened >= I64{0}) { return opened }
-    if (if_exists == I64{1} && opened == I64{-17}) {
-        ^_: shared3.compiler_fs_error(shared3.HOST_IO_KIND_ALREADY_EXISTS, operation, shown, I64{17}, shared3.rt_static_text("this call refuses to replace it; choose a new name or pass if_exists: .Replace"), error)
-        return I64{-1}
-    }
-    fs_held_beneath_error(opened, operation, shown, true, error)
-}
-
-// jet_fs_directory_open: hold name relative to key. links 1 refuses a final
-// link; links 2 follows links while they stay below the held key.
-#Export(c) jet_fs_directory_open: fn(handle: I64, name: I64, links_int: I64, ok: I64, error: I64) -> I64 {
-    key: shared3.host_native_int(handle)
-    if (scheduler.jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
-    links: shared3.host_native_int(links_int)
-    if (scheduler.jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
-    shown: fs_held_shown_name(key, name)
-    if (shown == I64{0}) { return fs_held_closed(shared3.HOST_IO_OP_READ, error) }
-    opened: shared3.fs_open_at(key, name, I64{3}, I64{0}, I64{-1}, if (links == I64{2}) { I64{2} } else { I64{1} }, error)
-    if (opened >= I64{0}) { shared3.rt_text_store(ok, int.jet_int_owned_from_i64(shared3.fs_held_hold(opened, shown))) }
-    fs_shown_drop(shown)
-    if (opened < I64{0}) { I64{0} } else { I64{1} }
-}
-
-// jet_fs_directory_close: closing an unknown key is a no-op.
-#Export(c) jet_fs_directory_close: fn(handle: I64) {
-    key: shared3.host_native_int(handle)
-    if (scheduler.jet_scheduler_native_propagate() != I64{0}) {
-        return
-    }
-    root: fs_held_root
-    shared3.mutex_lock(root)
-    ^link: root + I64{16}
-    ^node: I64{0}
-    loop shared3.rt_text_word(link) != (I64{0}) {
-        candidate: shared3.rt_text_word(link)
-        if (shared3.rt_text_word(wrapping(candidate + I64{8})) == key) {
-            shared3.rt_text_store(link, shared3.rt_text_word(candidate))
-            node = candidate
-            break
-        }
-        link = candidate
-    }
-    shared3.mutex_unlock(root)
-    if (node == I64{0}) {
-        return
-    }
-    host_files.jet_fd_drop_raw(shared3.rt_text_word(wrapping(node + I64{16})))
-    text.jet_rt_string_drop(wrapping(node + I64{24}))
-    alloc.jet_rt_free(node, I64{48}, I64{8})
-}
-
-// jet_fs_directory_fsync: sync_all on the held descriptor (no EINTR retry).
-#Export(c) jet_fs_directory_fsync: fn(handle: I64, error: I64) -> I64 {
-    key: shared3.host_native_int(handle)
-    if (scheduler.jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
-    // Scratch56: the held path value0, ErrorOut32@24.
-    scratch: alloc.jet_rt_alloc(I64{56}, I64{8})
-    state: fs_held_lookup(key, scratch)
-    if (state == I64{0}) {
-        alloc.jet_rt_free(scratch, I64{56}, I64{8})
-        return fs_held_closed(shared3.HOST_IO_OP_FLUSH, error)
-    }
-    host_files.jet_fd_sync_raw(state, false, wrapping(scratch + I64{24}))
-    host_files.jet_fd_drop_raw(state)
-    failed: shared3.rt_text_word(wrapping(scratch + I64{24})) != I64{0}
-    code: shared3.rt_text_word(wrapping(scratch + I64{32}))
-    result: if failed { shared3.fs_errno(shared3.HOST_IO_OP_FLUSH, scratch, code, error) } else { I64{1} }
-    text.jet_rt_string_drop(scratch)
-    alloc.jet_rt_free(scratch, I64{56}, I64{8})
-    result
-}
-
-// jet_fs_directory_create: mkdirat; mode < 0 is 0o777 before the umask.
-#Export(c) jet_fs_directory_create: fn(handle: I64, name: I64, mode: I64, error: I64) -> I64 {
-    key: shared3.host_native_int(handle)
-    if (scheduler.jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
-    native_mode: shared3.host_native_int(mode)
-    if (scheduler.jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
-    shown: fs_held_shown_name(key, name)
-    if (shown == I64{0}) { return fs_held_closed(shared3.HOST_IO_OP_WRITE, error) }
-    scratch: alloc.jet_rt_alloc(I64{16}, I64{8})
-    ^result: I64{0}
-    if fs_held_parent(key, name, shared3.HOST_IO_OP_WRITE, shown, scratch, error) {
-        directory: shared3.rt_text_word(scratch)
-        start: shared3.rt_text_word(wrapping(scratch + I64{8}))
-        end: shared3.rt_text_len(name)
-        part: fs_held_cpart(name, start, end, shared3.HOST_IO_OP_WRITE, shown, error)
-        if (part != I64{0}) {
-            bits: if (native_mode >= I64{0}) { native_mode & I64{4095} } else { I64{511} }
-            made: shared3.host_sys_mkdirat(directory, part, bits)
-            fs_held_cpart_drop(part, start, end)
-            if (made == I64{0}) { result = I64{1} } else if (made == I64{-17}) {
-                ^_: shared3.compiler_fs_error(shared3.HOST_IO_KIND_ALREADY_EXISTS, shared3.HOST_IO_OP_WRITE, shown, I64{17}, shared3.rt_static_text("a directory entry with this name already exists; choose a new name or open the existing directory"), error)
-            } else { ^_: shared3.fs_errno(shared3.HOST_IO_OP_WRITE, shown, -made, error) }
-        }
-        fs_held_release(directory)
-    }
-    alloc.jet_rt_free(scratch, I64{16}, I64{8})
-    fs_shown_drop(shown)
-    result
-}
-
-// jet_fs_lock_open_at: the lock file name relative to key, opened read-write
-// and created owner-only (0o600) when missing, never truncated; a final link
-// is refused. ok receives the raw descriptor, which Core's lock guard owns.
-#Export(c) jet_fs_lock_open_at: fn(handle: I64, name: I64, ok: I64, error: I64) -> I64 {
-    key: shared3.host_native_int(handle)
-    if (scheduler.jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
-    opened: shared3.fs_open_at(key, name, I64{4}, I64{0}, I64{384}, I64{1}, error)
-    if (opened < I64{0}) { return I64{0} }
-    shared3.rt_text_store(ok, int.jet_int_owned_from_i64(opened))
-    I64{1}
-}
-
-// jet_fs_directory_fd_raw: a borrowed descriptor fact. The audited Core
-// caller retains the Directory until the process leaf duplicates it.
-#Export(c) jet_fs_directory_fd_raw: fn(handle: I64, available: I64, held: I64, fd: I64) {
-    key: shared3.host_native_int(handle)
-    if (scheduler.jet_scheduler_native_propagate() != I64{0}) {
-        return
-    }
-    state: shared3.fs_held_state(key)
-    shared3.rt_text_put(available, I64{1})
-    shared3.rt_text_put(held, if (state == I64{0}) { I64{0} } else { I64{1} })
-    shared3.rt_text_store(fd, if (state == I64{0}) { I64{0} } else { int.jet_int_owned_from_i64(host_files.jet_fd_number_raw(state)) })
-    if (state != I64{0}) { host_files.jet_fd_drop_raw(state) }
-}
-
-// A path's StatFacts128 and BirthTime24 from one statx instead of stat/lstat
-// then statx: 1 when written, -1 with errno written when the path can't be
-// stat'd, 0 when statx is missing or leaves out a basic fact (the caller
-// asks stat/lstat and statx apart).
-fs_statx_facts: fn(path: I64, follow: Bool, facts: I64, birth: I64, errno: I64) -> I64 {
-    buffer: alloc.jet_rt_alloc(I64{256}, I64{8})
-    name: shared3.fd_c_fs_path(path)
-    // The terminated borrowed path and the 256-byte statx buffer are live for
-    // the syscall: statx(AT_FDCWD, name, follow ? 0 : AT_SYMLINK_NOFOLLOW,
-    // STATX_BASIC_STATS | STATX_BTIME, buffer).
-    result: shared3.host_sys_statx(I64{-100}, name, if follow { I64{0} } else { I64{256} }, I64{4095}, buffer)
-    shared3.fd_c_fs_path_drop(name)
-    low: I64{4294967295}
-    mask: shared3.rt_text_word(buffer) & low
-    if (result == I64{0} - I64{OS_UNAVAILABLE_STATX_ENOSYS} || (result == I64{0} && mask & I64{2047} != I64{2047})) {
-        alloc.jet_rt_free(buffer, I64{256}, I64{8})
-        return I64{0}
-    }
-    if (result < I64{0}) {
-        alloc.jet_rt_free(buffer, I64{256}, I64{8})
-        ^_: shared3.fd_error(result, errno)
-        return I64{-1}
-    }
-    // struct statx: mask u32 0, blksize u32 4, nlink u32 16, uid u32 20,
-    // gid u32 24, mode u16 28, ino 32, size 40, blocks 48, atime 64, btime
-    // 80, ctime 96, mtime 112 (seconds, then u32 nanoseconds), rdev
-    // major/minor u32 128/132, dev major/minor u32 136/140.
-    shared3.rt_text_store(facts, fs_statx_device(shared3.rt_text_word(wrapping(buffer + I64{136}))))
-    shared3.rt_text_store(wrapping(facts + I64{8}), shared3.rt_text_word(wrapping(buffer + I64{32})))
-    shared3.rt_text_store(wrapping(facts + I64{16}), (shared3.rt_text_word(wrapping(buffer + I64{24})) >> I64{32}) & I64{65535})
-    shared3.rt_text_store(wrapping(facts + I64{24}), shared3.rt_text_word(wrapping(buffer + I64{16})) & low)
-    shared3.rt_text_store(wrapping(facts + I64{32}), (shared3.rt_text_word(wrapping(buffer + I64{16})) >> I64{32}) & low)
-    shared3.rt_text_store(wrapping(facts + I64{40}), shared3.rt_text_word(wrapping(buffer + I64{24})) & low)
-    shared3.rt_text_store(wrapping(facts + I64{48}), fs_statx_device(shared3.rt_text_word(wrapping(buffer + I64{128}))))
-    shared3.rt_text_store(wrapping(facts + I64{56}), shared3.rt_text_word(wrapping(buffer + I64{40})))
-    shared3.rt_text_store(wrapping(facts + I64{64}), shared3.rt_text_word(wrapping(buffer + I64{64})))
-    shared3.rt_text_store(wrapping(facts + I64{72}), shared3.rt_text_word(wrapping(buffer + I64{72})) & low)
-    shared3.rt_text_store(wrapping(facts + I64{80}), shared3.rt_text_word(wrapping(buffer + I64{112})))
-    shared3.rt_text_store(wrapping(facts + I64{88}), shared3.rt_text_word(wrapping(buffer + I64{120})) & low)
-    shared3.rt_text_store(wrapping(facts + I64{96}), shared3.rt_text_word(wrapping(buffer + I64{96})))
-    shared3.rt_text_store(wrapping(facts + I64{104}), shared3.rt_text_word(wrapping(buffer + I64{104})) & low)
-    shared3.rt_text_store(wrapping(facts + I64{112}), shared3.rt_text_word(wrapping(buffer + I64{48})))
-    shared3.rt_text_store(wrapping(facts + I64{120}), (shared3.rt_text_word(buffer) >> I64{32}) & low)
-    shared3.rt_text_store(birth, if (mask & I64{2048} != I64{0}) { I64{1} } else { I64{0} })
-    shared3.rt_text_store(wrapping(birth + I64{8}), shared3.rt_text_word(wrapping(buffer + I64{80})))
-    shared3.rt_text_store(wrapping(birth + I64{16}), shared3.rt_text_word(wrapping(buffer + I64{88})) & low)
-    ^_: shared3.fd_error(I64{0}, errno)
-    alloc.jet_rt_free(buffer, I64{256}, I64{8})
-    I64{1}
-}
-
-// The st_dev encoding (glibc makedev) of statx's major (low word) and
-// minor (high word) pair.
-fs_statx_device: fn(pair: I64) -> I64 {
-    major: pair & I64{4294967295}
-    minor: (pair >> I64{32}) & I64{4294967295}
-    ((major & I64{4095}) << I64{8}) | minor & I64{255} | (major & I64{-4096}) << I64{32} | (minor & I64{-256}) << I64{12}
-}
-
-// jet_fs_stat_at facts: a path (negative key, follow chooses stat/lstat),
-// the held directory itself (empty name), an entry opened
-// O_PATH|O_NOFOLLOW|O_CLOEXEC without read access, or, with `follow` on a
-// held key, the entry opened O_PATH through links that stay below the held
-// directory (fs_held_open_inside). Scratch184 lends StatFacts128@0,
-// BirthTime24@128 and ErrorOut32@152. False writes the IOError.
-fs_stat_facts_at: fn(key: I64, name: I64, follow: Bool, scratch: I64, error: I64) -> Bool {
-    facts: scratch
-    birth: wrapping(scratch + I64{128})
-    errno: wrapping(scratch + I64{152})
-    if (key < I64{0}) {
-        if !shared3.admit(name, shared3.HOST_IO_OP_READ, follow, error) { return false }
-        statx: fs_statx_facts(name, follow, facts, birth, errno)
-        if (statx > I64{0}) { return true }
-        if (statx == I64{0}) { host_files.jet_fs_stat_raw(name, follow, facts, errno) }
-        if (shared3.rt_text_word(errno) != I64{0}) {
-            ^_: shared3.fs_errno(shared3.HOST_IO_OP_READ, name, shared3.rt_text_word(wrapping(errno + I64{8})), error)
-            return false
-        }
-        if (statx == I64{0}) { host_files.jet_fs_created_raw(name, follow, birth, errno) }
-        return true
-    }
-    if (shared3.rt_text_len(name) == I64{0}) {
-        path: alloc.jet_rt_alloc(shared3.RT_TEXT_VALUE_BYTES, I64{8})
-        state: fs_held_lookup(key, path)
-        if (state == I64{0}) {
-            alloc.jet_rt_free(path, shared3.RT_TEXT_VALUE_BYTES, I64{8})
-            ^_: fs_held_closed(shared3.HOST_IO_OP_READ, error)
-            return false
-        }
-        host_files.jet_fd_stat_raw(state, facts, errno)
-        failed: shared3.rt_text_word(errno) != I64{0}
-        if failed {
-            ^_: shared3.fs_errno(shared3.HOST_IO_OP_READ, path, shared3.rt_text_word(wrapping(errno + I64{8})), error)
-        } else { host_files.jet_fd_created_raw(state, birth, errno) }
-        host_files.jet_fd_drop_raw(state)
-        fs_shown_drop(path)
-        return !failed
-    }
-    shown: fs_held_shown_name(key, name)
-    if (shown == I64{0}) {
-        ^_: fs_held_closed(shared3.HOST_IO_OP_READ, error)
-        return false
-    }
-    ^ok: false
-    if follow {
-        // O_PATH: describe the target without read access.
-        inside: fs_held_open_inside(key, name, I64{2097152}, I64{0}, I64{0}, shared3.HOST_IO_OP_READ, shown, error)
-        if (inside >= I64{0}) {
-            ok = fs_stat_opened(inside, shown, facts, birth, errno, error)
-            fs_held_release(inside)
-        }
-    } else if fs_held_parent(key, name, shared3.HOST_IO_OP_READ, shown, errno, error) {
-        directory: shared3.rt_text_word(errno)
-        start: shared3.rt_text_word(wrapping(errno + I64{8}))
-        end: shared3.rt_text_len(name)
-        part: fs_held_cpart(name, start, end, shared3.HOST_IO_OP_READ, shown, error)
-        if (part != I64{0}) {
-            opened: shared3.host_sys_openat(directory, part, I64{2752512}, I64{0})
-            fs_held_cpart_drop(part, start, end)
-            if (opened < I64{0}) { ^_: shared3.fs_errno(shared3.HOST_IO_OP_READ, shown, -opened, error) } else {
-                ok = fs_stat_opened(opened, shown, facts, birth, errno, error)
-                fs_held_release(opened)
-            }
-        }
-        fs_held_release(directory)
-    }
-    fs_shown_drop(shown)
-    ok
-}
-
-// The facts of the open descriptor `opened` into `facts` and `birth`; false
-// writes the IOError. The caller closes `opened`.
-fs_stat_opened: fn(opened: I64, shown: I64, facts: I64, birth: I64, errno: I64, error: I64) -> Bool {
-    cell: shared3.stat_cell()
-    result: shared3.stat_facts(cell, shared3.host_sys_fstat(opened, cell), facts)
-    if (result < I64{0}) {
-        ^_: shared3.fs_errno(shared3.HOST_IO_OP_READ, shown, -result, error)
-        return false
-    }
-    // birth's zeroed first word is statx's empty path.
-    shared3.rt_text_store(birth, I64{0})
-    shared3.fd_created_finish(shared3.fd_statx_created(opened, birth, I64{4096}, birth), birth, errno)
-    true
-}
-
-#Export(c) jet_fs_stat_at: fn(handle: I64, name: I64, follow: Bool, output: I64, len: I64, error: I64) -> I64 {
-    key: shared3.host_native_int(handle)
-    if (scheduler.jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
-    scratch: alloc.jet_rt_alloc(I64{184}, I64{8})
-    ok: fs_stat_facts_at(key, name, follow, scratch, error)
-    if ok { shared3.stat_row(scratch, wrapping(scratch + I64{128}), output, len) }
-    alloc.jet_rt_free(scratch, I64{184}, I64{8})
-    if ok { I64{1} } else { I64{0} }
-}
-
-// jet_fs_remove_at: unlinkat, AT_REMOVEDIR for an empty directory.
-#Export(c) jet_fs_remove_at: fn(handle: I64, name: I64, directory: Bool, error: I64) -> I64 {
-    key: shared3.host_native_int(handle)
-    if (scheduler.jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
-    shown: fs_held_shown_name(key, name)
-    if (shown == I64{0}) { return fs_held_closed(shared3.HOST_IO_OP_WRITE, error) }
-    scratch: alloc.jet_rt_alloc(I64{16}, I64{8})
-    ^result: I64{0}
-    if fs_held_parent(key, name, shared3.HOST_IO_OP_WRITE, shown, scratch, error) {
-        parent: shared3.rt_text_word(scratch)
-        start: shared3.rt_text_word(wrapping(scratch + I64{8}))
-        end: shared3.rt_text_len(name)
-        part: fs_held_cpart(name, start, end, shared3.HOST_IO_OP_WRITE, shown, error)
-        if (part != I64{0}) {
-            removed: shared3.host_sys_unlinkat(parent, part, if directory { I64{512} } else { I64{0} })
-            fs_held_cpart_drop(part, start, end)
-            if (removed == I64{0}) { result = I64{1} } else {
-                ^_: shared3.fs_errno(shared3.HOST_IO_OP_WRITE, shown, -removed, error)
-            }
-        }
-        fs_held_release(parent)
-    }
-    alloc.jet_rt_free(scratch, I64{16}, I64{8})
-    fs_shown_drop(shown)
-    result
-}
-
-// jet_fs_remove_at_raw (Core's Directory.remove_raw): unlinkat of the entry
-// whose name is the exact bytes at `data`, shown as fs_name_display shows it.
-#Export(c) jet_fs_remove_at_raw: fn(handle: I64, data_value: I64, length: I64, error: I64) -> I64 {
-    name: shared3.rt_raw_bytes_into_text(data_value, length)
-    result: jet_fs_remove_at(handle, name, false, error)
-    shared3.rt_text_cell_free(name)
-    result
-}
-
-// jet_fs_set_times_at: utimensat through one O_PATH descriptor on the entry
-// `name` names (a negative key: a path from the working directory), so the
-// file checked is the file changed. follow false opens with O_NOFOLLOW and
-// refuses a final link. A time whose nanoseconds are UTIME_OMIT keeps the
-// stored one.
-#Export(c) jet_fs_set_times_at: fn(handle: I64, name: I64, modified_s_int: I64, modified_ns_int: I64, accessed_s_int: I64, accessed_ns_int: I64, follow: Bool, error: I64) -> I64 {
-    key: shared3.host_native_int(handle)
-    if (scheduler.jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
-    modified_s: shared3.host_native_int(modified_s_int)
-    if (scheduler.jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
-    modified_ns: shared3.host_native_int(modified_ns_int)
-    if (scheduler.jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
-    accessed_s: shared3.host_native_int(accessed_s_int)
-    if (scheduler.jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
-    accessed_ns: shared3.host_native_int(accessed_ns_int)
-    if (scheduler.jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
-    shown: fs_held_shown_name(key, name)
-    if (shown == I64{0}) { return fs_held_closed(shared3.HOST_IO_OP_WRITE, error) }
-    if (key < I64{0} && !shared3.effect_scope_admit_path(name, follow, shared3.HOST_IO_OP_WRITE, error)) {
-        fs_shown_drop(shown)
-        return I64{0}
-    }
-    // timespec[2] {accessed, modified} at 0, then a zero word as the empty
-    // pathname AT_EMPTY_PATH names the descriptor by, then struct stat.
-    scratch: alloc.jet_rt_alloc(I64{192}, I64{8})
-    shared3.rt_text_store(scratch, accessed_s)
-    shared3.rt_text_store(wrapping(scratch + I64{8}), accessed_ns)
-    shared3.rt_text_store(wrapping(scratch + I64{16}), modified_s)
-    shared3.rt_text_store(wrapping(scratch + I64{24}), modified_ns)
-    shared3.rt_text_store(wrapping(scratch + I64{32}), I64{0})
-    ^result: I64{0}
-    if fs_held_parent(key, name, shared3.HOST_IO_OP_WRITE, shown, wrapping(scratch + I64{40}), error) {
-        parent: shared3.rt_text_word(wrapping(scratch + I64{40}))
-        start: shared3.rt_text_word(wrapping(scratch + I64{48}))
-        end: shared3.rt_text_len(name)
-        part: fs_held_cpart(name, start, end, shared3.HOST_IO_OP_WRITE, shown, error)
-        if (part != I64{0}) {
-            opened: shared3.host_sys_openat(parent, part, if follow { I64{2621440} } else { I64{2752512} }, I64{0})
-            fs_held_cpart_drop(part, start, end)
-            if (opened < I64{0}) { ^_: shared3.fs_errno(shared3.HOST_IO_OP_WRITE, shown, -opened, error) } else {
-                ^code: I64{0}
-                if !follow {
-                    // The owned O_PATH descriptor and the 144-byte struct stat
-                    // live through fstat.
-                    code = shared3.host_sys_fstat(opened, wrapping(scratch + I64{40}))
-                }
-                if (code == I64{0} && !follow && (shared3.rt_text_word(wrapping(scratch + I64{64})) & I64{61440}) == I64{40960}) {
-                    ^_: shared3.compiler_fs_error(shared3.HOST_IO_KIND_INVALID_INPUT, shared3.HOST_IO_OP_WRITE, shown, I64{40}, shared3.rt_static_text("the path ends in a symbolic link, and this call never follows one; name the link's target or pass links: .Follow"), error)
-                } else {
-                    if (code == I64{0}) {
-                        // The owned O_PATH descriptor, the empty pathname and
-                        // the two timespecs live through utimensat.
-                        code = shared3.host_sys_utimensat(opened, wrapping(scratch + I64{32}), scratch, I64{4096})
-                    }
-                    if (code == I64{0}) { result = I64{1} } else { ^_: shared3.fs_errno(shared3.HOST_IO_OP_WRITE, shown, -code, error) }
-                }
-                fs_held_release(opened)
-            }
-        }
-        fs_held_release(parent)
-    }
-    alloc.jet_rt_free(scratch, I64{192}, I64{8})
-    fs_shown_drop(shown)
-    result
-}
-
-fs_rename_refused: fn(shown: I64, error: I64) -> I64 {
-    shared3.compiler_fs_error(shared3.HOST_IO_KIND_ALREADY_EXISTS, shared3.HOST_IO_OP_WRITE, shown, I64{17}, shared3.rt_static_text("the target already exists and this rename refuses to replace it; choose a new name or pass if_exists: .Replace"), error)
-}
-
-// Whether from names a directory, without following it; any error is false.
-fs_rename_source_is_directory: fn(key: I64, name: I64) -> Bool {
-    scratch: alloc.jet_rt_alloc(I64{192}, I64{8})
-    shared3.rt_text_store(wrapping(scratch + I64{184}), I64{0})
-    found: fs_stat_facts_at(key, name, false, scratch, wrapping(scratch + I64{184}))
-    directory: found && (shared3.rt_text_word(wrapping(scratch + I64{16})) & I64{61440}) == I64{16384}
-    if !found { host_io.jet_rt_handle_drop_io_error(shared3.rt_text_word(wrapping(scratch + I64{184}))) }
-    alloc.jet_rt_free(scratch, I64{192}, I64{8})
-    directory
-}
-
-// The renameat/renameat2 call and the seed's no-replace link+unlink fallback.
-fs_rename_parts: fn(from_key: I64, from: I64, from_dir: I64, from_part: I64, from_shown: I64, to_dir: I64, to_part: I64, to_shown: I64, if_exists: I64, error: I64) -> I64 {
-    // Both walk directories and terminated final parts live through
-    // renameat/renameat2.
-    renamed: if (if_exists == I64{0}) { shared3.host_sys_renameat(from_dir, from_part, to_dir, to_part) } else { shared3.host_sys_renameat2(from_dir, from_part, to_dir, to_part, if (if_exists == I64{1}) { I64{1} } else { I64{2} }) }
-    if (renamed == I64{0}) { return I64{1} }
-    code: -renamed
-    if (code == I64{17} && if_exists == I64{1}) { return fs_rename_refused(to_shown, error) }
-    rejected: code == I64{22} || code == I64{38} || code == I64{95}
-    if (if_exists == I64{1} && rejected) {
-        // No-replace renames are unavailable: link the new name, then drop the
-        // old one. A directory cannot be hard-linked.
-        if fs_rename_source_is_directory(from_key, from) {
-            return shared3.compiler_fs_error(shared3.HOST_IO_KIND_UNSUPPORTED, shared3.HOST_IO_OP_WRITE, from_shown, code, shared3.rt_static_text("this file system cannot rename a directory without replacing the target; pass if_exists: .Replace after checking the target yourself"), error)
-        }
-        // Both walk directories and terminated final parts live through linkat.
-        linked: shared3.host_sys_linkat(from_dir, from_part, to_dir, to_part, I64{0})
-        if (linked == I64{-17}) { return fs_rename_refused(to_shown, error) }
-        if (linked < I64{0}) {
-            return shared3.fs_errno(shared3.HOST_IO_OP_WRITE, to_shown, -linked, error)
-        }
-        unlinked: shared3.host_sys_unlinkat(from_dir, from_part, I64{0})
-        if (unlinked < I64{0}) {
-            return shared3.fs_errno(shared3.HOST_IO_OP_WRITE, from_shown, -unlinked, error)
-        }
-        return I64{1}
-    }
-    if (if_exists == I64{2} && rejected) {
-        return shared3.compiler_fs_error(shared3.HOST_IO_KIND_UNSUPPORTED, shared3.HOST_IO_OP_WRITE, from_shown, code, shared3.rt_static_text("this file system cannot swap two names in one step; replace in two steps instead"), error)
-    }
-    shared3.fs_errno(shared3.HOST_IO_OP_WRITE, from_shown, code, error)
-}
-
-// jet_fs_rename_at. if_exists: 0 replace, 1 refuse an existing target,
-// anything else swaps both names.
-#Export(c) jet_fs_rename_at: fn(from_handle: I64, from: I64, to_handle: I64, to: I64, if_exists: I64, error: I64) -> I64 {
-    from_key: shared3.host_native_int(from_handle)
-    if (scheduler.jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
-    to_key: shared3.host_native_int(to_handle)
-    if (scheduler.jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
-    policy: shared3.host_native_int(if_exists)
-    if (scheduler.jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
-    from_shown: fs_held_shown_name(from_key, from)
-    if (from_shown == I64{0}) { return fs_held_closed(shared3.HOST_IO_OP_WRITE, error) }
-    // Walk32: from directory0, from start8, to directory16, to start24.
-    scratch: alloc.jet_rt_alloc(I64{32}, I64{8})
-    shared3.rt_text_store(wrapping(scratch + I64{16}), I64{-1})
-    ^to_shown: I64{0}
-    ^result: I64{0}
-    ^walked: fs_held_parent(from_key, from, shared3.HOST_IO_OP_WRITE, from_shown, scratch, error)
-    if walked {
-        to_shown = fs_held_shown_name(to_key, to)
-        if (to_shown == I64{0}) {
-            ^_: fs_held_closed(shared3.HOST_IO_OP_WRITE, error)
-            walked = false
-        }
-    }
-    if walked {
-        walked = fs_held_parent(to_key, to, shared3.HOST_IO_OP_WRITE, to_shown, wrapping(scratch + I64{16}), error)
-    }
-    if walked {
-        from_start: shared3.rt_text_word(wrapping(scratch + I64{8}))
-        from_end: shared3.rt_text_len(from)
-        to_start: shared3.rt_text_word(wrapping(scratch + I64{24}))
-        to_end: shared3.rt_text_len(to)
-        from_part: fs_held_cpart(from, from_start, from_end, shared3.HOST_IO_OP_WRITE, from_shown, error)
-        if (from_part != I64{0}) {
-            to_part: fs_held_cpart(to, to_start, to_end, shared3.HOST_IO_OP_WRITE, to_shown, error)
-            if (to_part != I64{0}) {
-                result = fs_rename_parts(from_key, from, shared3.rt_text_word(scratch), from_part, from_shown, shared3.rt_text_word(wrapping(scratch + I64{16})), to_part, to_shown, policy, error)
-                fs_held_cpart_drop(to_part, to_start, to_end)
-            }
-            fs_held_cpart_drop(from_part, from_start, from_end)
-        }
-    }
-    fs_held_release(shared3.rt_text_word(scratch))
-    fs_held_release(shared3.rt_text_word(wrapping(scratch + I64{16})))
-    alloc.jet_rt_free(scratch, I64{32}, I64{8})
-    if (to_shown != I64{0}) { fs_shown_drop(to_shown) }
-    fs_shown_drop(from_shown)
-    result
-}
-
-shared3: module {
-fs_held_state: fn(key: I64) -> I64 { fs_held_lookup(key, I64{0}) }
-
-// A raw entry name (Core's Directory.create_raw, open_raw and remove_raw)
-// may hold bytes that are not UTF-8. A path or error shown for one keeps its
-// ASCII bytes and shows every other byte as U+FFFD, as Core's
-// DirectoryEntry.name does. 0 when `name` is UTF-8 and shows as it is; else
-// a fresh text the caller drops.
-fs_name_display: fn(name: I64) -> I64 {
-    data_value: rt_text_data(name)
-    length: rt_text_len(name)
-    ^at: I64{0}
-    loop at < length {
-        width: rt_text_valid_width(wrapping(data_value + at), length - at, I64{1})
-        if (width < I64{0}) { break }
-        at += width
-    }
-    if (at == length) { return I64{0} }
-    shown: text.jet_rt_string_builder_new()
-    at = I64{0}
-    loop at < length {
-        byte: rt_text_byte(wrapping(data_value + at))
-        if (byte < I64{128}) { rt_text_push_word(shown, byte, I64{1}) } else {
-            rt_text_push_scalar(shown, I64{65533})
-        }
-        at += I64{1}
-    }
-    shown
-}
-
-fs_held_hold: fn(number: I64, shown: I64) -> I64 {
-    fs_held_hold_state(fd_new(number, I64{0}, false), shown)
-}
 
 // The one walk below a held directory: openat2(dirfd, path, how) with
 // RESOLVE_BENEATH and RESOLVE_NO_MAGICLINKS, so the kernel resolves the
@@ -814,6 +232,103 @@ fs_held_open_beneath: fn(dirfd: I64, path: I64, flags: I64, mode: I64, inside_ro
         tries += I64{1}
     }
     opened
+}
+
+// The IOError for a failed fs_held_open_beneath; returns -1.
+fs_held_beneath_error: fn(opened: I64, operation: I64, shown: I64, inside_root: Bool, error: I64) -> I64 {
+    code: -opened
+    if (code == FS_HELD_ERRNO_EXDEV) {
+        ^_: compiler_fs_error(HOST_IO_KIND_PERMISSION_DENIED, operation, shown, code, rt_static_text("a link leads outside the held root, and a held root is never left; name a path whose links stay below it"), error)
+    } else if (code == FS_HELD_ERRNO_ELOOP) {
+        cause: if inside_root { rt_static_text("the path follows a link loop or more than 40 links") } else { rt_static_text("a part of the name is a symbolic link, and a held directory never follows links; name a real directory") }
+        ^_: compiler_fs_error(HOST_IO_KIND_INVALID_INPUT, operation, shown, code, cause, error)
+    } else if (code == FS_HELD_ERRNO_ENOSYS) {
+        ^_: compiler_fs_error(HOST_IO_KIND_UNSUPPORTED, operation, shown, code, rt_static_text("openat2 is refused by this system or its syscall filter, and a held directory has no fallback walk"), error)
+    } else { ^_: compiler_fs_errno(operation, shown, code, error) }
+    I64{-1}
+}
+
+// jet_fs_parent. out+0 receives the directory holding the final part: an
+// owned descriptor, or AT_FDCWD (-100, never closed) for a negative key;
+// out+8 receives the final part's start byte. The parts before the final one
+// open in one fs_held_open_beneath (O_RDONLY|O_DIRECTORY, no link followed)
+// from the held descriptor; a name with no parent part gets a duplicate, so
+// the held descriptor stays the table's. A negative key never walks.
+fs_held_parent: fn(key: I64, name: I64, operation: I64, shown: I64, out: I64, error: I64) -> Bool {
+    rt_text_store(out, I64{-1})
+    rt_text_store(wrapping(out + I64{8}), I64{0})
+    if (key < I64{0}) {
+        rt_text_store(out, I64{-100})
+        return true
+    }
+    state: fs_held_state(key)
+    if (state == I64{0}) {
+        ^_: fs_held_closed(operation, error)
+        return false
+    }
+    data_value: rt_text_data(name)
+    length: rt_text_len(name)
+    ^last: I64{-1}
+    ^at: I64{0}
+    loop at < length {
+        if (rt_text_byte(wrapping(data_value + at)) == I64{47}) { last = at }
+        at += I64{1}
+    }
+    if (last < I64{0}) {
+        current: fd_dup_number(state)
+        jet_fd_drop_raw(state)
+        if (current < I64{0}) {
+            ^_: compiler_fs_errno(operation, shown, -current, error)
+            return false
+        }
+        rt_text_store(out, current)
+        return true
+    }
+    prefix: fs_held_cpart(name, I64{0}, last, operation, shown, error)
+    if (prefix == I64{0}) {
+        jet_fd_drop_raw(state)
+        return false
+    }
+    how: jet_rt_alloc(I64{24}, I64{8})
+    opened: fs_held_open_beneath(jet_fd_number_raw(state), prefix, I64{65536}, I64{0}, false, how)
+    jet_rt_free(how, I64{24}, I64{8})
+    fs_held_cpart_drop(prefix, I64{0}, last)
+    jet_fd_drop_raw(state)
+    if (opened < I64{0}) {
+        ^_: fs_held_beneath_error(opened, operation, shown, false, error)
+        return false
+    }
+    rt_text_store(out, opened)
+    rt_text_store(wrapping(out + I64{8}), last + I64{1})
+    true
+}
+
+// The whole of `name` opened below the held `key` with `flags` and `mode` in
+// one fs_held_open_beneath that follows a link only while it stays below the
+// held root. Returns the descriptor, or -1 after writing the IOError.
+fs_held_open_inside: fn(key: I64, name: I64, flags: I64, mode: I64, if_exists: I64, operation: I64, shown: I64, error: I64) -> I64 {
+    state: fs_held_state(key)
+    if (state == I64{0}) {
+        ^_: fs_held_closed(operation, error)
+        return I64{-1}
+    }
+    length: rt_text_len(name)
+    path: fs_held_cpart(name, I64{0}, length, operation, shown, error)
+    if (path == I64{0}) {
+        jet_fd_drop_raw(state)
+        return I64{-1}
+    }
+    how: jet_rt_alloc(I64{24}, I64{8})
+    opened: fs_held_open_beneath(jet_fd_number_raw(state), path, flags, mode, true, how)
+    jet_rt_free(how, I64{24}, I64{8})
+    fs_held_cpart_drop(path, I64{0}, length)
+    jet_fd_drop_raw(state)
+    if (opened >= I64{0}) { return opened }
+    if (if_exists == I64{1} && opened == I64{-17}) {
+        ^_: compiler_fs_error(HOST_IO_KIND_ALREADY_EXISTS, operation, shown, I64{17}, rt_static_text("this call refuses to replace it; choose a new name or pass if_exists: .Replace"), error)
+        return I64{-1}
+    }
+    fs_held_beneath_error(opened, operation, shown, true, error)
 }
 
 // jet_fs_open_at. access: 0 read, 1 write and truncate, 2 append, 3 directory,
@@ -859,7 +374,7 @@ fs_open_at: fn(key: I64, name: I64, access: I64, if_exists: I64, mode: I64, link
         return inside
     }
     if (links == I64{1}) { flags |= I64{131072} }
-    scratch: alloc.jet_rt_alloc(I64{16}, I64{8})
+    scratch: jet_rt_alloc(I64{16}, I64{8})
     ^result: I64{-1}
     if fs_held_parent(key, name, operation, shown, scratch, error) {
         directory: rt_text_word(scratch)
@@ -873,12 +388,486 @@ fs_open_at: fn(key: I64, name: I64, access: I64, if_exists: I64, mode: I64, link
                 ^_: compiler_fs_error(HOST_IO_KIND_INVALID_INPUT, operation, shown, I64{40}, rt_static_text("the path ends in a symbolic link, and this call never follows one; name the link's target instead"), error)
             } else if (if_exists == I64{1} && opened == I64{-17}) {
                 ^_: compiler_fs_error(HOST_IO_KIND_ALREADY_EXISTS, operation, shown, I64{17}, rt_static_text("this call refuses to replace it; choose a new name or pass if_exists: .Replace"), error)
-            } else { ^_: fs_errno(operation, shown, -opened, error) }
+            } else { ^_: compiler_fs_errno(operation, shown, -opened, error) }
         }
         fs_held_release(directory)
     }
-    alloc.jet_rt_free(scratch, I64{16}, I64{8})
+    jet_rt_free(scratch, I64{16}, I64{8})
     fs_shown_drop(shown)
     result
 }
+
+// jet_fs_directory_open: hold name relative to key. links 1 refuses a final
+// link; links 2 follows links while they stay below the held key.
+#Export(c) jet_fs_directory_open: fn(handle: I64, name: I64, links_int: I64, ok: I64, error: I64) -> I64 {
+    key: host_native_int(handle)
+    if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
+    links: host_native_int(links_int)
+    if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
+    shown: fs_held_shown_name(key, name)
+    if (shown == I64{0}) { return fs_held_closed(HOST_IO_OP_READ, error) }
+    opened: fs_open_at(key, name, I64{3}, I64{0}, I64{-1}, if (links == I64{2}) { I64{2} } else { I64{1} }, error)
+    if (opened >= I64{0}) { rt_text_store(ok, jet_int_owned_from_i64(fs_held_hold(opened, shown))) }
+    fs_shown_drop(shown)
+    if (opened < I64{0}) { I64{0} } else { I64{1} }
+}
+
+// jet_fs_directory_close: closing an unknown key is a no-op.
+#Export(c) jet_fs_directory_close: fn(handle: I64) {
+    key: host_native_int(handle)
+    if (jet_scheduler_native_propagate() != I64{0}) {
+        return
+    }
+    root: fs_held_root
+    sync_mutex_lock(root)
+    ^link: root + I64{16}
+    ^node: I64{0}
+    loop rt_text_word(link) != (I64{0}) {
+        candidate: rt_text_word(link)
+        if (rt_text_word(wrapping(candidate + I64{8})) == key) {
+            rt_text_store(link, rt_text_word(candidate))
+            node = candidate
+            break
+        }
+        link = candidate
+    }
+    sync_mutex_unlock(root)
+    if (node == I64{0}) {
+        return
+    }
+    jet_fd_drop_raw(rt_text_word(wrapping(node + I64{16})))
+    jet_rt_string_drop(wrapping(node + I64{24}))
+    jet_rt_free(node, I64{48}, I64{8})
+}
+
+// jet_fs_directory_fsync: sync_all on the held descriptor (no EINTR retry).
+#Export(c) jet_fs_directory_fsync: fn(handle: I64, error: I64) -> I64 {
+    key: host_native_int(handle)
+    if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
+    // Scratch56: the held path value0, ErrorOut32@24.
+    scratch: jet_rt_alloc(I64{56}, I64{8})
+    state: fs_held_lookup(key, scratch)
+    if (state == I64{0}) {
+        jet_rt_free(scratch, I64{56}, I64{8})
+        return fs_held_closed(HOST_IO_OP_FLUSH, error)
+    }
+    jet_fd_sync_raw(state, false, wrapping(scratch + I64{24}))
+    jet_fd_drop_raw(state)
+    failed: rt_text_word(wrapping(scratch + I64{24})) != I64{0}
+    code: rt_text_word(wrapping(scratch + I64{32}))
+    result: if failed { compiler_fs_errno(HOST_IO_OP_FLUSH, scratch, code, error) } else { I64{1} }
+    jet_rt_string_drop(scratch)
+    jet_rt_free(scratch, I64{56}, I64{8})
+    result
+}
+
+// jet_fs_directory_create: mkdirat; mode < 0 is 0o777 before the umask.
+#Export(c) jet_fs_directory_create: fn(handle: I64, name: I64, mode: I64, error: I64) -> I64 {
+    key: host_native_int(handle)
+    if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
+    native_mode: host_native_int(mode)
+    if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
+    shown: fs_held_shown_name(key, name)
+    if (shown == I64{0}) { return fs_held_closed(HOST_IO_OP_WRITE, error) }
+    scratch: jet_rt_alloc(I64{16}, I64{8})
+    ^result: I64{0}
+    if fs_held_parent(key, name, HOST_IO_OP_WRITE, shown, scratch, error) {
+        directory: rt_text_word(scratch)
+        start: rt_text_word(wrapping(scratch + I64{8}))
+        end: rt_text_len(name)
+        part: fs_held_cpart(name, start, end, HOST_IO_OP_WRITE, shown, error)
+        if (part != I64{0}) {
+            bits: if (native_mode >= I64{0}) { native_mode & I64{4095} } else { I64{511} }
+            made: host_sys_mkdirat(directory, part, bits)
+            fs_held_cpart_drop(part, start, end)
+            if (made == I64{0}) { result = I64{1} } else if (made == I64{-17}) {
+                ^_: compiler_fs_error(HOST_IO_KIND_ALREADY_EXISTS, HOST_IO_OP_WRITE, shown, I64{17}, rt_static_text("a directory entry with this name already exists; choose a new name or open the existing directory"), error)
+            } else { ^_: compiler_fs_errno(HOST_IO_OP_WRITE, shown, -made, error) }
+        }
+        fs_held_release(directory)
+    }
+    jet_rt_free(scratch, I64{16}, I64{8})
+    fs_shown_drop(shown)
+    result
+}
+
+// jet_fs_lock_open_at: the lock file name relative to key, opened read-write
+// and created owner-only (0o600) when missing, never truncated; a final link
+// is refused. ok receives the raw descriptor, which Core's lock guard owns.
+#Export(c) jet_fs_lock_open_at: fn(handle: I64, name: I64, ok: I64, error: I64) -> I64 {
+    key: host_native_int(handle)
+    if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
+    opened: fs_open_at(key, name, I64{4}, I64{0}, I64{384}, I64{1}, error)
+    if (opened < I64{0}) { return I64{0} }
+    rt_text_store(ok, jet_int_owned_from_i64(opened))
+    I64{1}
+}
+
+// jet_fs_directory_fd_raw: a borrowed descriptor fact. The audited Core
+// caller retains the Directory until the process leaf duplicates it.
+#Export(c) jet_fs_directory_fd_raw: fn(handle: I64, available: I64, held: I64, fd: I64) {
+    key: host_native_int(handle)
+    if (jet_scheduler_native_propagate() != I64{0}) {
+        return
+    }
+    state: fs_held_state(key)
+    rt_text_put(available, I64{1})
+    rt_text_put(held, if (state == I64{0}) { I64{0} } else { I64{1} })
+    rt_text_store(fd, if (state == I64{0}) { I64{0} } else { jet_int_owned_from_i64(jet_fd_number_raw(state)) })
+    if (state != I64{0}) { jet_fd_drop_raw(state) }
+}
+
+// A path's StatFacts128 and BirthTime24 from one statx instead of stat/lstat
+// then statx: 1 when written, -1 with errno written when the path can't be
+// stat'd, 0 when statx is missing or leaves out a basic fact (the caller
+// asks stat/lstat and statx apart).
+fs_statx_facts: fn(path: I64, follow: Bool, facts: I64, birth: I64, errno: I64) -> I64 {
+    buffer: jet_rt_alloc(I64{256}, I64{8})
+    name: fd_c_fs_path(path)
+    // The terminated borrowed path and the 256-byte statx buffer are live for
+    // the syscall: statx(AT_FDCWD, name, follow ? 0 : AT_SYMLINK_NOFOLLOW,
+    // STATX_BASIC_STATS | STATX_BTIME, buffer).
+    result: host_sys_statx(I64{-100}, name, if follow { I64{0} } else { I64{256} }, I64{4095}, buffer)
+    fd_c_fs_path_drop(name)
+    low: I64{4294967295}
+    mask: rt_text_word(buffer) & low
+    if (result == I64{0} - I64{OS_UNAVAILABLE_STATX_ENOSYS} || (result == I64{0} && mask & I64{2047} != I64{2047})) {
+        jet_rt_free(buffer, I64{256}, I64{8})
+        return I64{0}
+    }
+    if (result < I64{0}) {
+        jet_rt_free(buffer, I64{256}, I64{8})
+        ^_: fd_error(result, errno)
+        return I64{-1}
+    }
+    // struct statx: mask u32 0, blksize u32 4, nlink u32 16, uid u32 20,
+    // gid u32 24, mode u16 28, ino 32, size 40, blocks 48, atime 64, btime
+    // 80, ctime 96, mtime 112 (seconds, then u32 nanoseconds), rdev
+    // major/minor u32 128/132, dev major/minor u32 136/140.
+    rt_text_store(facts, fs_statx_device(rt_text_word(wrapping(buffer + I64{136}))))
+    rt_text_store(wrapping(facts + I64{8}), rt_text_word(wrapping(buffer + I64{32})))
+    rt_text_store(wrapping(facts + I64{16}), (rt_text_word(wrapping(buffer + I64{24})) >> I64{32}) & I64{65535})
+    rt_text_store(wrapping(facts + I64{24}), rt_text_word(wrapping(buffer + I64{16})) & low)
+    rt_text_store(wrapping(facts + I64{32}), (rt_text_word(wrapping(buffer + I64{16})) >> I64{32}) & low)
+    rt_text_store(wrapping(facts + I64{40}), rt_text_word(wrapping(buffer + I64{24})) & low)
+    rt_text_store(wrapping(facts + I64{48}), fs_statx_device(rt_text_word(wrapping(buffer + I64{128}))))
+    rt_text_store(wrapping(facts + I64{56}), rt_text_word(wrapping(buffer + I64{40})))
+    rt_text_store(wrapping(facts + I64{64}), rt_text_word(wrapping(buffer + I64{64})))
+    rt_text_store(wrapping(facts + I64{72}), rt_text_word(wrapping(buffer + I64{72})) & low)
+    rt_text_store(wrapping(facts + I64{80}), rt_text_word(wrapping(buffer + I64{112})))
+    rt_text_store(wrapping(facts + I64{88}), rt_text_word(wrapping(buffer + I64{120})) & low)
+    rt_text_store(wrapping(facts + I64{96}), rt_text_word(wrapping(buffer + I64{96})))
+    rt_text_store(wrapping(facts + I64{104}), rt_text_word(wrapping(buffer + I64{104})) & low)
+    rt_text_store(wrapping(facts + I64{112}), rt_text_word(wrapping(buffer + I64{48})))
+    rt_text_store(wrapping(facts + I64{120}), (rt_text_word(buffer) >> I64{32}) & low)
+    rt_text_store(birth, if (mask & I64{2048} != I64{0}) { I64{1} } else { I64{0} })
+    rt_text_store(wrapping(birth + I64{8}), rt_text_word(wrapping(buffer + I64{80})))
+    rt_text_store(wrapping(birth + I64{16}), rt_text_word(wrapping(buffer + I64{88})) & low)
+    ^_: fd_error(I64{0}, errno)
+    jet_rt_free(buffer, I64{256}, I64{8})
+    I64{1}
+}
+
+// The st_dev encoding (glibc makedev) of statx's major (low word) and
+// minor (high word) pair.
+fs_statx_device: fn(pair: I64) -> I64 {
+    major: pair & I64{4294967295}
+    minor: (pair >> I64{32}) & I64{4294967295}
+    ((major & I64{4095}) << I64{8}) | minor & I64{255} | (major & I64{-4096}) << I64{32} | (minor & I64{-256}) << I64{12}
+}
+
+// jet_fs_stat_at facts: a path (negative key, follow chooses stat/lstat),
+// the held directory itself (empty name), an entry opened
+// O_PATH|O_NOFOLLOW|O_CLOEXEC without read access, or, with `follow` on a
+// held key, the entry opened O_PATH through links that stay below the held
+// directory (fs_held_open_inside). Scratch184 lends StatFacts128@0,
+// BirthTime24@128 and ErrorOut32@152. False writes the IOError.
+fs_stat_facts_at: fn(key: I64, name: I64, follow: Bool, scratch: I64, error: I64) -> Bool {
+    facts: scratch
+    birth: wrapping(scratch + I64{128})
+    errno: wrapping(scratch + I64{152})
+    if (key < I64{0}) {
+        if !compiler_fs_admit(name, HOST_IO_OP_READ, follow, error) { return false }
+        statx: fs_statx_facts(name, follow, facts, birth, errno)
+        if (statx > I64{0}) { return true }
+        if (statx == I64{0}) { jet_fs_stat_raw(name, follow, facts, errno) }
+        if (rt_text_word(errno) != I64{0}) {
+            ^_: compiler_fs_errno(HOST_IO_OP_READ, name, rt_text_word(wrapping(errno + I64{8})), error)
+            return false
+        }
+        if (statx == I64{0}) { jet_fs_created_raw(name, follow, birth, errno) }
+        return true
+    }
+    if (rt_text_len(name) == I64{0}) {
+        path: jet_rt_alloc(RT_TEXT_VALUE_BYTES, I64{8})
+        state: fs_held_lookup(key, path)
+        if (state == I64{0}) {
+            jet_rt_free(path, RT_TEXT_VALUE_BYTES, I64{8})
+            ^_: fs_held_closed(HOST_IO_OP_READ, error)
+            return false
+        }
+        jet_fd_stat_raw(state, facts, errno)
+        failed: rt_text_word(errno) != I64{0}
+        if failed {
+            ^_: compiler_fs_errno(HOST_IO_OP_READ, path, rt_text_word(wrapping(errno + I64{8})), error)
+        } else { jet_fd_created_raw(state, birth, errno) }
+        jet_fd_drop_raw(state)
+        fs_shown_drop(path)
+        return !failed
+    }
+    shown: fs_held_shown_name(key, name)
+    if (shown == I64{0}) {
+        ^_: fs_held_closed(HOST_IO_OP_READ, error)
+        return false
+    }
+    ^ok: false
+    if follow {
+        // O_PATH: describe the target without read access.
+        inside: fs_held_open_inside(key, name, I64{2097152}, I64{0}, I64{0}, HOST_IO_OP_READ, shown, error)
+        if (inside >= I64{0}) {
+            ok = fs_stat_opened(inside, shown, facts, birth, errno, error)
+            fs_held_release(inside)
+        }
+    } else if fs_held_parent(key, name, HOST_IO_OP_READ, shown, errno, error) {
+        directory: rt_text_word(errno)
+        start: rt_text_word(wrapping(errno + I64{8}))
+        end: rt_text_len(name)
+        part: fs_held_cpart(name, start, end, HOST_IO_OP_READ, shown, error)
+        if (part != I64{0}) {
+            opened: host_sys_openat(directory, part, I64{2752512}, I64{0})
+            fs_held_cpart_drop(part, start, end)
+            if (opened < I64{0}) { ^_: compiler_fs_errno(HOST_IO_OP_READ, shown, -opened, error) } else {
+                ok = fs_stat_opened(opened, shown, facts, birth, errno, error)
+                fs_held_release(opened)
+            }
+        }
+        fs_held_release(directory)
+    }
+    fs_shown_drop(shown)
+    ok
+}
+
+// The facts of the open descriptor `opened` into `facts` and `birth`; false
+// writes the IOError. The caller closes `opened`.
+fs_stat_opened: fn(opened: I64, shown: I64, facts: I64, birth: I64, errno: I64, error: I64) -> Bool {
+    cell: stat_cell()
+    result: stat_facts(cell, host_sys_fstat(opened, cell), facts)
+    if (result < I64{0}) {
+        ^_: compiler_fs_errno(HOST_IO_OP_READ, shown, -result, error)
+        return false
+    }
+    // birth's zeroed first word is statx's empty path.
+    rt_text_store(birth, I64{0})
+    fd_created_finish(fd_statx_created(opened, birth, I64{4096}, birth), birth, errno)
+    true
+}
+
+#Export(c) jet_fs_stat_at: fn(handle: I64, name: I64, follow: Bool, output: I64, len: I64, error: I64) -> I64 {
+    key: host_native_int(handle)
+    if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
+    scratch: jet_rt_alloc(I64{184}, I64{8})
+    ok: fs_stat_facts_at(key, name, follow, scratch, error)
+    if ok { compiler_fs_stat_row(scratch, wrapping(scratch + I64{128}), output, len) }
+    jet_rt_free(scratch, I64{184}, I64{8})
+    if ok { I64{1} } else { I64{0} }
+}
+
+// jet_fs_remove_at: unlinkat, AT_REMOVEDIR for an empty directory.
+#Export(c) jet_fs_remove_at: fn(handle: I64, name: I64, directory: Bool, error: I64) -> I64 {
+    key: host_native_int(handle)
+    if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
+    shown: fs_held_shown_name(key, name)
+    if (shown == I64{0}) { return fs_held_closed(HOST_IO_OP_WRITE, error) }
+    scratch: jet_rt_alloc(I64{16}, I64{8})
+    ^result: I64{0}
+    if fs_held_parent(key, name, HOST_IO_OP_WRITE, shown, scratch, error) {
+        parent: rt_text_word(scratch)
+        start: rt_text_word(wrapping(scratch + I64{8}))
+        end: rt_text_len(name)
+        part: fs_held_cpart(name, start, end, HOST_IO_OP_WRITE, shown, error)
+        if (part != I64{0}) {
+            removed: host_sys_unlinkat(parent, part, if directory { I64{512} } else { I64{0} })
+            fs_held_cpart_drop(part, start, end)
+            if (removed == I64{0}) { result = I64{1} } else {
+                ^_: compiler_fs_errno(HOST_IO_OP_WRITE, shown, -removed, error)
+            }
+        }
+        fs_held_release(parent)
+    }
+    jet_rt_free(scratch, I64{16}, I64{8})
+    fs_shown_drop(shown)
+    result
+}
+
+// jet_fs_remove_at_raw (Core's Directory.remove_raw): unlinkat of the entry
+// whose name is the exact bytes at `data`, shown as fs_name_display shows it.
+#Export(c) jet_fs_remove_at_raw: fn(handle: I64, data_value: I64, length: I64, error: I64) -> I64 {
+    name: rt_raw_bytes_into_text(data_value, length)
+    result: jet_fs_remove_at(handle, name, false, error)
+    rt_text_cell_free(name)
+    result
+}
+
+// jet_fs_set_times_at: utimensat through one O_PATH descriptor on the entry
+// `name` names (a negative key: a path from the working directory), so the
+// file checked is the file changed. follow false opens with O_NOFOLLOW and
+// refuses a final link. A time whose nanoseconds are UTIME_OMIT keeps the
+// stored one.
+#Export(c) jet_fs_set_times_at: fn(handle: I64, name: I64, modified_s_int: I64, modified_ns_int: I64, accessed_s_int: I64, accessed_ns_int: I64, follow: Bool, error: I64) -> I64 {
+    key: host_native_int(handle)
+    if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
+    modified_s: host_native_int(modified_s_int)
+    if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
+    modified_ns: host_native_int(modified_ns_int)
+    if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
+    accessed_s: host_native_int(accessed_s_int)
+    if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
+    accessed_ns: host_native_int(accessed_ns_int)
+    if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
+    shown: fs_held_shown_name(key, name)
+    if (shown == I64{0}) { return fs_held_closed(HOST_IO_OP_WRITE, error) }
+    if (key < I64{0} && !effect_scope_admit_path(name, follow, HOST_IO_OP_WRITE, error)) {
+        fs_shown_drop(shown)
+        return I64{0}
+    }
+    // timespec[2] {accessed, modified} at 0, then a zero word as the empty
+    // pathname AT_EMPTY_PATH names the descriptor by, then struct stat.
+    scratch: jet_rt_alloc(I64{192}, I64{8})
+    rt_text_store(scratch, accessed_s)
+    rt_text_store(wrapping(scratch + I64{8}), accessed_ns)
+    rt_text_store(wrapping(scratch + I64{16}), modified_s)
+    rt_text_store(wrapping(scratch + I64{24}), modified_ns)
+    rt_text_store(wrapping(scratch + I64{32}), I64{0})
+    ^result: I64{0}
+    if fs_held_parent(key, name, HOST_IO_OP_WRITE, shown, wrapping(scratch + I64{40}), error) {
+        parent: rt_text_word(wrapping(scratch + I64{40}))
+        start: rt_text_word(wrapping(scratch + I64{48}))
+        end: rt_text_len(name)
+        part: fs_held_cpart(name, start, end, HOST_IO_OP_WRITE, shown, error)
+        if (part != I64{0}) {
+            opened: host_sys_openat(parent, part, if follow { I64{2621440} } else { I64{2752512} }, I64{0})
+            fs_held_cpart_drop(part, start, end)
+            if (opened < I64{0}) { ^_: compiler_fs_errno(HOST_IO_OP_WRITE, shown, -opened, error) } else {
+                ^code: I64{0}
+                if !follow {
+                    // The owned O_PATH descriptor and the 144-byte struct stat
+                    // live through fstat.
+                    code = host_sys_fstat(opened, wrapping(scratch + I64{40}))
+                }
+                if (code == I64{0} && !follow && (rt_text_word(wrapping(scratch + I64{64})) & I64{61440}) == I64{40960}) {
+                    ^_: compiler_fs_error(HOST_IO_KIND_INVALID_INPUT, HOST_IO_OP_WRITE, shown, I64{40}, rt_static_text("the path ends in a symbolic link, and this call never follows one; name the link's target or pass links: .Follow"), error)
+                } else {
+                    if (code == I64{0}) {
+                        // The owned O_PATH descriptor, the empty pathname and
+                        // the two timespecs live through utimensat.
+                        code = host_sys_utimensat(opened, wrapping(scratch + I64{32}), scratch, I64{4096})
+                    }
+                    if (code == I64{0}) { result = I64{1} } else { ^_: compiler_fs_errno(HOST_IO_OP_WRITE, shown, -code, error) }
+                }
+                fs_held_release(opened)
+            }
+        }
+        fs_held_release(parent)
+    }
+    jet_rt_free(scratch, I64{192}, I64{8})
+    fs_shown_drop(shown)
+    result
+}
+
+fs_rename_refused: fn(shown: I64, error: I64) -> I64 {
+    compiler_fs_error(HOST_IO_KIND_ALREADY_EXISTS, HOST_IO_OP_WRITE, shown, I64{17}, rt_static_text("the target already exists and this rename refuses to replace it; choose a new name or pass if_exists: .Replace"), error)
+}
+
+// Whether from names a directory, without following it; any error is false.
+fs_rename_source_is_directory: fn(key: I64, name: I64) -> Bool {
+    scratch: jet_rt_alloc(I64{192}, I64{8})
+    rt_text_store(wrapping(scratch + I64{184}), I64{0})
+    found: fs_stat_facts_at(key, name, false, scratch, wrapping(scratch + I64{184}))
+    directory: found && (rt_text_word(wrapping(scratch + I64{16})) & I64{61440}) == I64{16384}
+    if !found { jet_rt_handle_drop_io_error(rt_text_word(wrapping(scratch + I64{184}))) }
+    jet_rt_free(scratch, I64{192}, I64{8})
+    directory
+}
+
+// The renameat/renameat2 call and the seed's no-replace link+unlink fallback.
+fs_rename_parts: fn(from_key: I64, from: I64, from_dir: I64, from_part: I64, from_shown: I64, to_dir: I64, to_part: I64, to_shown: I64, if_exists: I64, error: I64) -> I64 {
+    // Both walk directories and terminated final parts live through
+    // renameat/renameat2.
+    renamed: if (if_exists == I64{0}) { host_sys_renameat(from_dir, from_part, to_dir, to_part) } else { host_sys_renameat2(from_dir, from_part, to_dir, to_part, if (if_exists == I64{1}) { I64{1} } else { I64{2} }) }
+    if (renamed == I64{0}) { return I64{1} }
+    code: -renamed
+    if (code == I64{17} && if_exists == I64{1}) { return fs_rename_refused(to_shown, error) }
+    rejected: code == I64{22} || code == I64{38} || code == I64{95}
+    if (if_exists == I64{1} && rejected) {
+        // No-replace renames are unavailable: link the new name, then drop the
+        // old one. A directory cannot be hard-linked.
+        if fs_rename_source_is_directory(from_key, from) {
+            return compiler_fs_error(HOST_IO_KIND_UNSUPPORTED, HOST_IO_OP_WRITE, from_shown, code, rt_static_text("this file system cannot rename a directory without replacing the target; pass if_exists: .Replace after checking the target yourself"), error)
+        }
+        // Both walk directories and terminated final parts live through linkat.
+        linked: host_sys_linkat(from_dir, from_part, to_dir, to_part, I64{0})
+        if (linked == I64{-17}) { return fs_rename_refused(to_shown, error) }
+        if (linked < I64{0}) {
+            return compiler_fs_errno(HOST_IO_OP_WRITE, to_shown, -linked, error)
+        }
+        unlinked: host_sys_unlinkat(from_dir, from_part, I64{0})
+        if (unlinked < I64{0}) {
+            return compiler_fs_errno(HOST_IO_OP_WRITE, from_shown, -unlinked, error)
+        }
+        return I64{1}
+    }
+    if (if_exists == I64{2} && rejected) {
+        return compiler_fs_error(HOST_IO_KIND_UNSUPPORTED, HOST_IO_OP_WRITE, from_shown, code, rt_static_text("this file system cannot swap two names in one step; replace in two steps instead"), error)
+    }
+    compiler_fs_errno(HOST_IO_OP_WRITE, from_shown, code, error)
+}
+
+// jet_fs_rename_at. if_exists: 0 replace, 1 refuse an existing target,
+// anything else swaps both names.
+#Export(c) jet_fs_rename_at: fn(from_handle: I64, from: I64, to_handle: I64, to: I64, if_exists: I64, error: I64) -> I64 {
+    from_key: host_native_int(from_handle)
+    if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
+    to_key: host_native_int(to_handle)
+    if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
+    policy: host_native_int(if_exists)
+    if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
+    from_shown: fs_held_shown_name(from_key, from)
+    if (from_shown == I64{0}) { return fs_held_closed(HOST_IO_OP_WRITE, error) }
+    // Walk32: from directory0, from start8, to directory16, to start24.
+    scratch: jet_rt_alloc(I64{32}, I64{8})
+    rt_text_store(wrapping(scratch + I64{16}), I64{-1})
+    ^to_shown: I64{0}
+    ^result: I64{0}
+    ^walked: fs_held_parent(from_key, from, HOST_IO_OP_WRITE, from_shown, scratch, error)
+    if walked {
+        to_shown = fs_held_shown_name(to_key, to)
+        if (to_shown == I64{0}) {
+            ^_: fs_held_closed(HOST_IO_OP_WRITE, error)
+            walked = false
+        }
+    }
+    if walked {
+        walked = fs_held_parent(to_key, to, HOST_IO_OP_WRITE, to_shown, wrapping(scratch + I64{16}), error)
+    }
+    if walked {
+        from_start: rt_text_word(wrapping(scratch + I64{8}))
+        from_end: rt_text_len(from)
+        to_start: rt_text_word(wrapping(scratch + I64{24}))
+        to_end: rt_text_len(to)
+        from_part: fs_held_cpart(from, from_start, from_end, HOST_IO_OP_WRITE, from_shown, error)
+        if (from_part != I64{0}) {
+            to_part: fs_held_cpart(to, to_start, to_end, HOST_IO_OP_WRITE, to_shown, error)
+            if (to_part != I64{0}) {
+                result = fs_rename_parts(from_key, from, rt_text_word(scratch), from_part, from_shown, rt_text_word(wrapping(scratch + I64{16})), to_part, to_shown, policy, error)
+                fs_held_cpart_drop(to_part, to_start, to_end)
+            }
+            fs_held_cpart_drop(from_part, from_start, from_end)
+        }
+    }
+    fs_held_release(rt_text_word(scratch))
+    fs_held_release(rt_text_word(wrapping(scratch + I64{16})))
+    jet_rt_free(scratch, I64{32}, I64{8})
+    if (to_shown != I64{0}) { fs_shown_drop(to_shown) }
+    fs_shown_drop(from_shown)
+    result
 }

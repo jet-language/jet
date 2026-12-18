@@ -4,8 +4,6 @@
 // Core/Text/Runtime/KernelUnicodeString.jet port, with fixed-word storage
 // and L3a's audited byte helpers instead of Core lists or exact Int indexing.
 
-use text
-
 // Every generated lookup (UnicodeTables.jet, UnicodeText<n>.jet,
 // UnicodeNormalizeTables.jet) answers a scalar below 128 from its dense ASCII
 // block and searches a table of sorted, disjoint [lo, hi, value] records in
@@ -14,12 +12,12 @@ use text
 // is the byte 35 + d below 57 and 36 + d from 57 (Tools/Agent/UnicodeTables.jet
 // table_digits), so a four-digit field read as a little-endian word orders
 // as its value does.
-table_field: fn(address: I64, digits: I64) -> I64 {
+unicode_table_field: fn(address: I64, digits: I64) -> I64 {
     ^value: I64{0}
     ^scale: I64{1}
     ^at: I64{0}
     loop at < digits {
-        byte: shared3.rt_text_byte(wrapping(address + at))
+        byte: rt_text_byte(wrapping(address + at))
         digit: if (byte < I64{92}) { wrapping(byte - I64{35}) } else { wrapping(byte - I64{36}) }
         value = wrapping(value + wrapping(digit * scale))
         scale = wrapping(scale * I64{64})
@@ -28,9 +26,14 @@ table_field: fn(address: I64, digits: I64) -> I64 {
     value
 }
 
+// The `digits`-digit value of scalar `cp` (below 128) in a dense ASCII block.
+unicode_table_dense: fn(ascii: I64, cp: I64, digits: I64) -> I64 {
+    unicode_table_field(wrapping(rt_text_data(ascii) + wrapping(cp * digits)), digits)
+}
+
 // `key` (0 to 2^24 - 1) as its four digit bytes, low digit first, in one
 // little-endian word.
-table_code: fn(key: I64) -> I64 {
+unicode_table_code: fn(key: I64) -> I64 {
     ^code: I64{0}
     ^rest: key
     ^scale: I64{1}
@@ -46,203 +49,10 @@ table_code: fn(key: I64) -> I64 {
     code
 }
 
-// The value of the record of `table` holding `key`, or `missing`.
-table_value: fn(table: I64, count: I64, key_digits: I64, value_digits: I64, key: I64, missing: I64) -> I64 {
-    index: shared3.table_find(table, count, key_digits, value_digits, key)
-    if (index < I64{0}) { return missing }
-    stride: wrapping(wrapping(key_digits * I64{2}) + value_digits)
-    table_field(wrapping(shared3.rt_text_data(table) + wrapping(index * stride) + wrapping(key_digits * I64{2})), value_digits)
-}
-
-// Emit every scalar of a full mapping into the caller's one text builder.
-// The generator validates <=3 nonzero scalar lanes. Unmapped NUL occupies
-// the first lane and is still emitted; zero only terminates later lanes.
-append_mapping: fn(builder: I64, mapping: I64) {
-    shared3.rt_text_push_scalar(builder, mapping & I64{2097151})
-    second: (mapping >> I64{21}) & I64{2097151}
-    if (second != I64{0}) { shared3.rt_text_push_scalar(builder, second) }
-    third: (mapping >> I64{42}) & I64{2097151}
-    if (third != I64{0}) { shared3.rt_text_push_scalar(builder, third) }
-}
-
-// Nearest non-Case_Ignorable successor, exactly. The predecessor's cased status
-// is maintained by the streaming caller. No scalar vector, suffix copy, or
-// per-scalar allocation is necessary.
-final_sigma_after: fn(data_value: I64, length: I64, start: I64) -> Bool {
-    ^at: start
-    loop at < length {
-        address: wrapping(data_value + at)
-        cp: shared3.rt_text_decode(address)
-        if !shared3.unicode_is_case_ignorable(cp) { return !shared3.unicode_is_cased(cp) }
-        at = wrapping(at + shared3.rt_text_width(address))
-    }
-    true
-}
-
-// Lowercase scalars [start, length) into builder. Final_Sigma's predecessor
-// state starts uncased at start, exactly like lowering that suffix alone; the
-// successor search still reads to length (the suffix's own end).
-lower_append: fn(builder: I64, data_value: I64, start: I64, length: I64) {
-    ^at: start
-    ^before_cased: false
-    loop at < length {
-        address: wrapping(data_value + at)
-        cp: shared3.rt_text_decode(address)
-        next_at: wrapping(at + shared3.rt_text_width(address))
-        if (cp == I64{931} && before_cased && final_sigma_after(data_value, length, next_at)) {
-            shared3.rt_text_push_scalar(builder, I64{962})
-        } else { append_mapping(builder, shared3.unicode_lower_mapping(cp)) }
-        // Cased and Case_Ignorable overlap: ignorable takes priority in the
-        // context search, so it must not replace predecessor state.
-        if !shared3.unicode_is_case_ignorable(cp) { before_cased = shared3.unicode_is_cased(cp) }
-        at = next_at
-    }
-}
-
-// The A-Z bytes among eight ASCII bytes, each as its 0x80 bit: a byte b
-// below 0x80 sets it in b + 0x3F once b >= 0x41 ('A') and in b + 0x25 once
-// b >= 0x5B (past 'Z'); neither sum carries into the next byte.
-ascii_upper_bits: fn(word: I64) -> I64 {
-    wrapping(word + I64{4557430888798830399}) &~ wrapping(word + I64{2676586395008836901}) & I64{-9187201950435737472}
-}
-
-ascii_upper: fn(byte: I64) -> Bool { byte >= I64{65} && byte <= I64{90} }
-
-// The lowercase of an ASCII text as the value at `out`: A-Z gain 32, every
-// other byte stays (the Unicode mapping of an ASCII scalar is exactly that).
-// A text without A-Z is its own lowercase and is shared, not copied; the
-// lowered bytes are rewritten in place in a fresh copy (rt_text_copy_into),
-// which owns its buffer alone. False, with `out` untouched, when a byte is
-// not ASCII.
-ascii_lower_into: fn(out: I64, value: I64, data_value: I64, length: I64) -> Bool {
-    words: wrapping(length - (length & I64{7}))
-    ^upper: false
-    ^at: I64{0}
-    loop at < words {
-        word: shared3.rt_text_word(wrapping(data_value + at))
-        if (word & I64{-9187201950435737472} != I64{0}) { return false }
-        if (ascii_upper_bits(word) != I64{0}) { upper = true }
-        at = wrapping(at + I64{8})
-    }
-    loop at < length {
-        byte: shared3.rt_text_byte(wrapping(data_value + at))
-        if (byte >= I64{128}) { return false }
-        if ascii_upper(byte) { upper = true }
-        at = wrapping(at + I64{1})
-    }
-    if !upper {
-        text.jet_rt_string_clone_into(out, value)
-        return true
-    }
-    shared3.rt_text_copy_into(out, data_value, length)
-    // A failed allocation left the empty text there.
-    if (shared3.rt_text_len(out) != length) { return true }
-    target: shared3.rt_text_data(out)
-    at = I64{0}
-    loop at < words {
-        word: shared3.rt_text_word(wrapping(target + at))
-        shared3.rt_text_store(wrapping(target + at), word | (ascii_upper_bits(word) >> I64{2}) & I64{2314885530818453536})
-        at = wrapping(at + I64{8})
-    }
-    loop at < length {
-        byte: shared3.rt_text_byte(wrapping(target + at))
-        if ascii_upper(byte) { shared3.rt_text_put(wrapping(target + at), byte + I64{32}) }
-        at = wrapping(at + I64{1})
-    }
-    true
-}
-
-// Uppercase scalars of the `length` bytes at `data_value` into builder.
-upper_append: fn(builder: I64, data_value: I64, length: I64) {
-    ^at: I64{0}
-    loop at < length {
-        address: wrapping(data_value + at)
-        append_mapping(builder, shared3.unicode_upper_mapping(shared3.rt_text_decode(address)))
-        at = wrapping(at + shared3.rt_text_width(address))
-    }
-}
-
-scalar_offset: fn(value: I64, byte: I64) -> I64 {
-    data_value: shared3.rt_text_data(value)
-    ^at: I64{0}
-    ^count: I64{0}
-    loop at < byte {
-        at = wrapping(at + shared3.rt_text_width(wrapping(data_value + at)))
-        count = wrapping(count + I64{1})
-    }
-    count
-}
-
-// Inline Int carrier: |v| < 2^62 by construction. Linux x86-64 user-space
-// addresses (including five-level paging) have fewer than 62 address bits;
-// a scalar index/count cannot exceed the byte extent of a live text buffer.
-index2: fn(value: I64, needle: I64, some: I64, last: Bool) -> I64 {
-    byte: shared3.rt_text_find(value, needle, I64{0}, last)
-    if (byte < I64{0}) { return I64{0} }
-    index: scalar_offset(value, byte)
-    // `some` is the caller's writable aligned Option<Int> payload slot, written
-    // only on success.
-    shared3.rt_text_store(some, index)
-    I64{1}
-}
-
-// Inline Int carrier: |v| < 2^62 by construction (bounded by live text bytes).
-#Export(c) jet_unicode_index_of: fn(value: I64, needle: I64, some: I64) -> I64 {
-    index2(value, needle, some, false)
-}
-
-// Inline Int carrier: |v| < 2^62 by construction (bounded by live text bytes).
-#Export(c) jet_unicode_last_index_of: fn(value: I64, needle: I64, some: I64) -> I64 {
-    index2(value, needle, some, true)
-}
-
-// Inline Int carrier: |v| < 2^62 by construction (bounded by live text bytes).
-#Export(c) jet_unicode_count: fn(value: I64, needle: I64) -> I64 {
-    size: shared3.rt_text_len(needle)
-    if (size == I64{0}) { return I64{0} }
-    ^from: I64{0}
-    ^count: I64{0}
-    loop {
-        at: shared3.rt_text_find(value, needle, from, false)
-        if (at < I64{0}) { break }
-        count = wrapping(count + I64{1})
-        from = wrapping(at + size)
-    }
-    count
-}
-
-// Layout A twins (Text.jet "Layout A entries"): the text is the value at `out`.
-#Export(c) jet_unicode_lower_into: fn(out: I64, value: I64) {
-    length: shared3.rt_text_len(value)
-    data_value: shared3.rt_text_data(value)
-    if ascii_lower_into(out, value, data_value, length) { return }
-    builder: shared3.rt_text_builder_with_capacity(length)
-    lower_append(builder, data_value, I64{0}, length)
-    text.jet_rt_string_builder_finish_into(out, builder)
-}
-
-#Export(c) jet_unicode_upper_into: fn(out: I64, value: I64) {
-    length: shared3.rt_text_len(value)
-    builder: shared3.rt_text_builder_with_capacity(length)
-    upper_append(builder, shared3.rt_text_data(value), length)
-    text.jet_rt_string_builder_finish_into(out, builder)
-}
-
-#Export(c) jet_unicode_trim_into: fn(out: I64, value: I64) {
-    start: shared3.rt_text_trim_start(value)
-    shared3.rt_text_slice_into(out, value, start, shared3.rt_text_trim_end(value, start))
-}
-
-shared3: module {
-// The `digits`-digit value of scalar `cp` (below 128) in a dense ASCII block.
-table_dense: fn(ascii: I64, cp: I64, digits: I64) -> I64 {
-    table_field(wrapping(rt_text_data(ascii) + wrapping(cp * digits)), digits)
-}
-
 // The index of the record of `table` (`count` records) whose [lo, hi] holds
 // `key`, or -1 when none does. Four-digit keys compare as words: one load
 // reads a record's lo and hi.
-table_find: fn(table: I64, count: I64, key_digits: I64, value_digits: I64, key: I64) -> I64 {
+unicode_table_find: fn(table: I64, count: I64, key_digits: I64, value_digits: I64, key: I64) -> I64 {
     if (key < I64{0}) { return I64{-1} }
     data_value: rt_text_data(table)
     stride: wrapping(wrapping(key_digits * I64{2}) + value_digits)
@@ -250,7 +60,7 @@ table_find: fn(table: I64, count: I64, key_digits: I64, value_digits: I64, key: 
     ^high: count
     if (key_digits == I64{4}) {
         if (key >= I64{16777216}) { return I64{-1} }
-        code: table_code(key)
+        code: unicode_table_code(key)
         loop low < high {
             middle: wrapping(low + high) >> I64{1}
             word: rt_text_word(wrapping(data_value + wrapping(middle * stride)))
@@ -264,8 +74,8 @@ table_find: fn(table: I64, count: I64, key_digits: I64, value_digits: I64, key: 
     loop low < high {
         middle: wrapping(low + high) >> I64{1}
         record: wrapping(data_value + wrapping(middle * stride))
-        if (key < table_field(record, key_digits)) { high = middle } else {
-            if (key <= table_field(wrapping(record + key_digits), key_digits)) {
+        if (key < unicode_table_field(record, key_digits)) { high = middle } else {
+            if (key <= unicode_table_field(wrapping(record + key_digits), key_digits)) {
                 return middle
             }
             low = wrapping(middle + I64{1})
@@ -274,14 +84,200 @@ table_find: fn(table: I64, count: I64, key_digits: I64, value_digits: I64, key: 
     I64{-1}
 }
 
+// The value of the record of `table` holding `key`, or `missing`.
+unicode_table_value: fn(table: I64, count: I64, key_digits: I64, value_digits: I64, key: I64, missing: I64) -> I64 {
+    index: unicode_table_find(table, count, key_digits, value_digits, key)
+    if (index < I64{0}) { return missing }
+    stride: wrapping(wrapping(key_digits * I64{2}) + value_digits)
+    unicode_table_field(wrapping(rt_text_data(table) + wrapping(index * stride) + wrapping(key_digits * I64{2})), value_digits)
+}
+
 // A scalar's mapping from a table of scalar records (four-digit fields): a
 // value below 8388608 is the scalar delta plus 4194304, any other is 8388608
 // plus the index of an eleven-digit full mapping in `pool`. A scalar outside
 // every record maps to itself.
-table_mapping: fn(table: I64, count: I64, pool: I64, cp: I64) -> I64 {
-    value: table_value(table, count, I64{4}, I64{4}, cp, I64{-1})
+unicode_table_mapping: fn(table: I64, count: I64, pool: I64, cp: I64) -> I64 {
+    value: unicode_table_value(table, count, I64{4}, I64{4}, cp, I64{-1})
     if (value < I64{0}) { return cp }
     if (value < I64{8388608}) { return wrapping(cp + wrapping(value - I64{4194304})) }
-    table_field(wrapping(rt_text_data(pool) + wrapping(wrapping(value - I64{8388608}) * I64{11})), I64{11})
+    unicode_table_field(wrapping(rt_text_data(pool) + wrapping(wrapping(value - I64{8388608}) * I64{11})), I64{11})
 }
+
+// Emit every scalar of a full mapping into the caller's one text builder.
+// The generator validates <=3 nonzero scalar lanes. Unmapped NUL occupies
+// the first lane and is still emitted; zero only terminates later lanes.
+unicode_append_mapping: fn(builder: I64, mapping: I64) {
+    rt_text_push_scalar(builder, mapping & I64{2097151})
+    second: (mapping >> I64{21}) & I64{2097151}
+    if (second != I64{0}) { rt_text_push_scalar(builder, second) }
+    third: (mapping >> I64{42}) & I64{2097151}
+    if (third != I64{0}) { rt_text_push_scalar(builder, third) }
+}
+
+// Nearest non-Case_Ignorable successor, exactly. The predecessor's cased status
+// is maintained by the streaming caller. No scalar vector, suffix copy, or
+// per-scalar allocation is necessary.
+unicode_final_sigma_after: fn(data_value: I64, length: I64, start: I64) -> Bool {
+    ^at: start
+    loop at < length {
+        address: wrapping(data_value + at)
+        cp: rt_text_decode(address)
+        if !unicode_is_case_ignorable(cp) { return !unicode_is_cased(cp) }
+        at = wrapping(at + rt_text_width(address))
+    }
+    true
+}
+
+// Lowercase scalars [start, length) into builder. Final_Sigma's predecessor
+// state starts uncased at start, exactly like lowering that suffix alone; the
+// successor search still reads to length (the suffix's own end).
+unicode_lower_append: fn(builder: I64, data_value: I64, start: I64, length: I64) {
+    ^at: start
+    ^before_cased: false
+    loop at < length {
+        address: wrapping(data_value + at)
+        cp: rt_text_decode(address)
+        next_at: wrapping(at + rt_text_width(address))
+        if (cp == I64{931} && before_cased && unicode_final_sigma_after(data_value, length, next_at)) {
+            rt_text_push_scalar(builder, I64{962})
+        } else { unicode_append_mapping(builder, unicode_lower_mapping(cp)) }
+        // Cased and Case_Ignorable overlap: ignorable takes priority in the
+        // context search, so it must not replace predecessor state.
+        if !unicode_is_case_ignorable(cp) { before_cased = unicode_is_cased(cp) }
+        at = next_at
+    }
+}
+
+// The A-Z bytes among eight ASCII bytes, each as its 0x80 bit: a byte b
+// below 0x80 sets it in b + 0x3F once b >= 0x41 ('A') and in b + 0x25 once
+// b >= 0x5B (past 'Z'); neither sum carries into the next byte.
+unicode_ascii_upper_bits: fn(word: I64) -> I64 {
+    wrapping(word + I64{4557430888798830399}) &~ wrapping(word + I64{2676586395008836901}) & I64{-9187201950435737472}
+}
+
+unicode_ascii_upper: fn(byte: I64) -> Bool { byte >= I64{65} && byte <= I64{90} }
+
+// The lowercase of an ASCII text as the value at `out`: A-Z gain 32, every
+// other byte stays (the Unicode mapping of an ASCII scalar is exactly that).
+// A text without A-Z is its own lowercase and is shared, not copied; the
+// lowered bytes are rewritten in place in a fresh copy (rt_text_copy_into),
+// which owns its buffer alone. False, with `out` untouched, when a byte is
+// not ASCII.
+unicode_ascii_lower_into: fn(out: I64, value: I64, data_value: I64, length: I64) -> Bool {
+    words: wrapping(length - (length & I64{7}))
+    ^upper: false
+    ^at: I64{0}
+    loop at < words {
+        word: rt_text_word(wrapping(data_value + at))
+        if (word & I64{-9187201950435737472} != I64{0}) { return false }
+        if (unicode_ascii_upper_bits(word) != I64{0}) { upper = true }
+        at = wrapping(at + I64{8})
+    }
+    loop at < length {
+        byte: rt_text_byte(wrapping(data_value + at))
+        if (byte >= I64{128}) { return false }
+        if unicode_ascii_upper(byte) { upper = true }
+        at = wrapping(at + I64{1})
+    }
+    if !upper {
+        jet_rt_string_clone_into(out, value)
+        return true
+    }
+    rt_text_copy_into(out, data_value, length)
+    // A failed allocation left the empty text there.
+    if (rt_text_len(out) != length) { return true }
+    target: rt_text_data(out)
+    at = I64{0}
+    loop at < words {
+        word: rt_text_word(wrapping(target + at))
+        rt_text_store(wrapping(target + at), word | (unicode_ascii_upper_bits(word) >> I64{2}) & I64{2314885530818453536})
+        at = wrapping(at + I64{8})
+    }
+    loop at < length {
+        byte: rt_text_byte(wrapping(target + at))
+        if unicode_ascii_upper(byte) { rt_text_put(wrapping(target + at), byte + I64{32}) }
+        at = wrapping(at + I64{1})
+    }
+    true
+}
+
+// Uppercase scalars of the `length` bytes at `data_value` into builder.
+unicode_upper_append: fn(builder: I64, data_value: I64, length: I64) {
+    ^at: I64{0}
+    loop at < length {
+        address: wrapping(data_value + at)
+        unicode_append_mapping(builder, unicode_upper_mapping(rt_text_decode(address)))
+        at = wrapping(at + rt_text_width(address))
+    }
+}
+
+unicode_scalar_offset: fn(value: I64, byte: I64) -> I64 {
+    data_value: rt_text_data(value)
+    ^at: I64{0}
+    ^count: I64{0}
+    loop at < byte {
+        at = wrapping(at + rt_text_width(wrapping(data_value + at)))
+        count = wrapping(count + I64{1})
+    }
+    count
+}
+
+// Inline Int carrier: |v| < 2^62 by construction. Linux x86-64 user-space
+// addresses (including five-level paging) have fewer than 62 address bits;
+// a scalar index/count cannot exceed the byte extent of a live text buffer.
+unicode_index: fn(value: I64, needle: I64, some: I64, last: Bool) -> I64 {
+    byte: rt_text_find(value, needle, I64{0}, last)
+    if (byte < I64{0}) { return I64{0} }
+    index: unicode_scalar_offset(value, byte)
+    // `some` is the caller's writable aligned Option<Int> payload slot, written
+    // only on success.
+    rt_text_store(some, index)
+    I64{1}
+}
+
+// Inline Int carrier: |v| < 2^62 by construction (bounded by live text bytes).
+#Export(c) jet_unicode_index_of: fn(value: I64, needle: I64, some: I64) -> I64 {
+    unicode_index(value, needle, some, false)
+}
+
+// Inline Int carrier: |v| < 2^62 by construction (bounded by live text bytes).
+#Export(c) jet_unicode_last_index_of: fn(value: I64, needle: I64, some: I64) -> I64 {
+    unicode_index(value, needle, some, true)
+}
+
+// Inline Int carrier: |v| < 2^62 by construction (bounded by live text bytes).
+#Export(c) jet_unicode_count: fn(value: I64, needle: I64) -> I64 {
+    size: rt_text_len(needle)
+    if (size == I64{0}) { return I64{0} }
+    ^from: I64{0}
+    ^count: I64{0}
+    loop {
+        at: rt_text_find(value, needle, from, false)
+        if (at < I64{0}) { break }
+        count = wrapping(count + I64{1})
+        from = wrapping(at + size)
+    }
+    count
+}
+
+// Layout A twins (Text.jet "Layout A entries"): the text is the value at `out`.
+#Export(c) jet_unicode_lower_into: fn(out: I64, value: I64) {
+    length: rt_text_len(value)
+    data_value: rt_text_data(value)
+    if unicode_ascii_lower_into(out, value, data_value, length) { return }
+    builder: rt_text_builder_with_capacity(length)
+    unicode_lower_append(builder, data_value, I64{0}, length)
+    jet_rt_string_builder_finish_into(out, builder)
+}
+
+#Export(c) jet_unicode_upper_into: fn(out: I64, value: I64) {
+    length: rt_text_len(value)
+    builder: rt_text_builder_with_capacity(length)
+    unicode_upper_append(builder, rt_text_data(value), length)
+    jet_rt_string_builder_finish_into(out, builder)
+}
+
+#Export(c) jet_unicode_trim_into: fn(out: I64, value: I64) {
+    start: rt_text_trim_start(value)
+    rt_text_slice_into(out, value, start, rt_text_trim_end(value, start))
 }

@@ -1,52 +1,47 @@
-use {
-    alloc
-    text_mod: text
-}
-
 // Linux parent observations reproduce typed memory/open-file exhaustion
 // classification. Kernel rlimits are installed by HostSpawn. Reading the
 // started child's /proc entry is part of the Exec call that started it, not an
 // FS.Read (host-reads.md H22).
 process_execution_proc_path: fn(pid: I64, suffix: I64) -> I64 {
-    text: text_mod.jet_rt_string_builder_new()
-    text_mod.jet_rt_string_builder_push(text, shared3.rt_static_text("/proc/"))
-    shared3.rt_text_push_number(text, pid)
-    text_mod.jet_rt_string_builder_push(text, suffix)
+    text: jet_rt_string_builder_new()
+    jet_rt_string_builder_push(text, rt_static_text("/proc/"))
+    rt_text_push_number(text, pid)
+    jet_rt_string_builder_push(text, suffix)
     text
 }
 
 process_execution_memory_used: fn(pid: I64, scratch: I64) -> I64 {
-    path: process_execution_proc_path(pid, shared3.rt_static_text("/status"))
-    name: shared3.fd_c_path(path)
-    file: shared3.host_sys_open(name, I64{524288}, I64{0})
-    alloc.jet_rt_free(name, shared3.rt_text_len(path) + I64{1}, I64{1})
-    text_mod.jet_rt_string_drop(path)
+    path: process_execution_proc_path(pid, rt_static_text("/status"))
+    name: fd_c_path(path)
+    file: host_sys_open(name, I64{524288}, I64{0})
+    jet_rt_free(name, rt_text_len(path) + I64{1}, I64{1})
+    jet_rt_string_drop(path)
     if (file < I64{0}) { return I64{-1} }
-    text: text_mod.jet_rt_string_builder_new()
+    text: jet_rt_string_builder_new()
     ^good: true
     loop {
-        count: shared3.host_sys_read(file, scratch, I64{8192})
+        count: host_sys_read(file, scratch, I64{8192})
         if (count == I64{-4}) { skip }
         if (count <= I64{0}) {
             good = count == I64{0}
             break
         }
-        shared3.rt_text_append(text, scratch, count)
+        rt_text_append(text, scratch, count)
     }
-    shared3.spawn_close(file)
+    spawn_close(file)
     ^used: I64{-1}
     if good {
-        prefix: shared3.rt_static_text("VmSize:")
-        ^at: shared3.rt_text_find(text, prefix, I64{0}, false)
+        prefix: rt_static_text("VmSize:")
+        ^at: rt_text_find(text, prefix, I64{0}, false)
         if (at >= I64{0}) {
-            at += shared3.rt_text_len(prefix)
-            loop at < shared3.rt_text_len(text) && (shared3.rt_text_byte(wrapping(shared3.rt_text_data(text) + at)) == I64{32} || shared3.rt_text_byte(wrapping(shared3.rt_text_data(text) + at)) == I64{9}) {
+            at += rt_text_len(prefix)
+            loop at < rt_text_len(text) && (rt_text_byte(wrapping(rt_text_data(text) + at)) == I64{32} || rt_text_byte(wrapping(rt_text_data(text) + at)) == I64{9}) {
                 at += I64{1}
             }
             ^value: I64{0}
             ^digits: I64{0}
-            loop at < shared3.rt_text_len(text) {
-                byte: shared3.rt_text_byte(wrapping(shared3.rt_text_data(text) + at))
+            loop at < rt_text_len(text) {
+                byte: rt_text_byte(wrapping(rt_text_data(text) + at))
                 if (byte < I64{48} || byte > I64{57}) { break }
                 if (value > (I64{9223372036854775807} - (byte - I64{48})) /% I64{10}) {
                     value = I64{9223372036854775807}
@@ -65,20 +60,20 @@ process_execution_memory_used: fn(pid: I64, scratch: I64) -> I64 {
             }
         }
     }
-    text_mod.jet_rt_string_drop(text)
+    jet_rt_string_drop(text)
     used
 }
 
 process_execution_files_used: fn(pid: I64, scratch: I64) -> I64 {
-    path: process_execution_proc_path(pid, shared3.rt_static_text("/fd"))
-    name: shared3.fd_c_path(path)
-    file: shared3.host_sys_open(name, I64{589824}, I64{0})
-    alloc.jet_rt_free(name, shared3.rt_text_len(path) + I64{1}, I64{1})
-    text_mod.jet_rt_string_drop(path)
+    path: process_execution_proc_path(pid, rt_static_text("/fd"))
+    name: fd_c_path(path)
+    file: host_sys_open(name, I64{589824}, I64{0})
+    jet_rt_free(name, rt_text_len(path) + I64{1}, I64{1})
+    jet_rt_string_drop(path)
     if (file < I64{0}) { return I64{-1} }
     ^used: I64{0}
     loop {
-        count: shared3.host_sys_getdents64(file, scratch, I64{8192})
+        count: host_sys_getdents64(file, scratch, I64{8192})
         if (count == I64{-4}) { skip }
         if (count < I64{0}) {
             used = I64{-1}
@@ -88,22 +83,26 @@ process_execution_files_used: fn(pid: I64, scratch: I64) -> I64 {
         ^at: I64{0}
         loop at < count {
             row: wrapping(scratch + at)
-            length: shared3.rt_text_byte(wrapping(row + I64{16})) | shared3.rt_text_byte(wrapping(row + I64{17})) << I64{8}
+            length: rt_text_byte(wrapping(row + I64{16})) | rt_text_byte(wrapping(row + I64{17})) << I64{8}
             if (length < I64{20} || length > count - at) {
                 used = I64{-1}
                 break
             }
-            a: shared3.rt_text_byte(wrapping(row + I64{19}))
-            b: shared3.rt_text_byte(wrapping(row + I64{20}))
-            if !(a == I64{46} && (b == I64{0} || (b == I64{46} && shared3.rt_text_byte(wrapping(row + I64{21})) == I64{0}))) {
+            a: rt_text_byte(wrapping(row + I64{19}))
+            b: rt_text_byte(wrapping(row + I64{20}))
+            if !(a == I64{46} && (b == I64{0} || (b == I64{46} && rt_text_byte(wrapping(row + I64{21})) == I64{0}))) {
                 used += I64{1}
             }
             at += length
         }
         if (used < I64{0}) { break }
     }
-    shared3.spawn_close(file)
+    spawn_close(file)
     used
+}
+
+process_execution_live_limit: fn(child: I64, scratch: I64) -> I64 {
+    process_spec_live_limit(fd_word(process_execution_native(child), I64{8}), fd_word(child, I64{24}), scratch)
 }
 
 // A spawned child runs on this process's address space until its execve
@@ -113,7 +112,7 @@ process_execution_files_used: fn(pid: I64, scratch: I64) -> I64 {
 // KCMP_VM) is 0 while both share one address space; a kernel without kcmp
 // answers an error and counts as switched.
 process_spec_left_image: fn(pid: I64) -> Bool {
-    shared3.host_sys_kcmp(shared3.host_pid(), pid, I64{1}, I64{0}, I64{0}) != I64{0}
+    host_sys_kcmp(host_pid(), pid, I64{1}, I64{0}, I64{0}) != I64{0}
 }
 
 process_spec_memory_reached: fn(pid: I64, threshold: I64, scratch: I64) -> Bool {
@@ -130,26 +129,20 @@ process_spec_files_reached: fn(pid: I64, limit: I64, scratch: I64) -> Bool {
 // once the child has left this process's image, and is then taken again,
 // since the first one may predate the switch.
 process_spec_live_limit: fn(pid: I64, spec: I64, scratch: I64) -> I64 {
-    memory: shared3.fd_word(spec, shared3.MEMORY_LIMIT)
+    memory: fd_word(spec, PROCESS_SPEC_MEMORY_LIMIT)
     if (memory != I64{0}) {
-        limit: shared3.fd_word(memory, I64{0})
+        limit: fd_word(memory, I64{0})
         threshold: if (limit <= I64{1048576}) { I64{0} } else { limit - I64{1048576} }
         if (process_spec_memory_reached(pid, threshold, scratch) && process_spec_left_image(pid) && process_spec_memory_reached(pid, threshold, scratch)) {
             return PROCESS_RESOURCE_MEMORY
         }
     }
-    files_value: shared3.fd_word(spec, shared3.OPEN_FILE_LIMIT)
+    files_value: fd_word(spec, PROCESS_SPEC_OPEN_FILE_LIMIT)
     if (files_value != I64{0}) {
-        limit: shared3.fd_word(files_value, I64{0})
+        limit: fd_word(files_value, I64{0})
         if (process_spec_files_reached(pid, limit, scratch) && process_spec_left_image(pid) && process_spec_files_reached(pid, limit, scratch)) {
             return PROCESS_RESOURCE_OPEN_FILES
         }
     }
     I64{-1}
-}
-
-shared3: module {
-process_execution_live_limit: fn(child: I64, scratch: I64) -> I64 {
-    process_spec_live_limit(fd_word(process_execution_native(child), I64{8}), fd_word(child, I64{24}), scratch)
-}
 }

@@ -1,9 +1,3 @@
-use {
-    alloc
-    exit_codes
-    raw_words
-}
-
 // . Gate/fence/frame stack are per-thread at TCB128..184.
 // Process208: mutex0 hardened8 release16 nextFrame24 nextSeq32 heapList40
 // expiredStackList64 liveFrameList88 shadowList112 lendList136
@@ -36,157 +30,159 @@ use {
 // Released raw blocks (jet_rt_sentry_park) wait in a ring of
 // SENTRY_PARK_SLOTS rows3 (pointer,size,align) before the allocator may
 // hand their addresses out again.
-EXIT_CODE: exit_codes.EXIT_RUNTIME_PANIC
+SENTRY_RUNTIME_EXIT_CODE: EXIT_RUNTIME_PANIC
 
 // Process208..272: appended live-heap Treap index and lock-free revoke epoch:
 // revokeEpoch208 liveRoot216 liveFree224 liveOverlap232 indexedData240
 // indexedLen248 prng256 liveCount264. SentryTests resets 40..168 directly;
 // sentry_index_sync detects that reset from heapList len/data and clears
 // the index while bumping revokeEpoch.
-ROOT_BYTES4: I64{272}
+SENTRY_ROOT_BYTES: I64{272}
 
-REVOKE_EPOCH: I64{208}
+SENTRY_REVOKE_EPOCH: I64{208}
 
-LIVE_ROOT: I64{216}
+SENTRY_LIVE_ROOT: I64{216}
 
-LIVE_FREE: I64{224}
+SENTRY_LIVE_FREE: I64{224}
 
-LIVE_OVERLAP: I64{232}
+SENTRY_LIVE_OVERLAP: I64{232}
 
-INDEXED_HEAP_DATA: I64{240}
+SENTRY_INDEXED_HEAP_DATA: I64{240}
 
-INDEXED_HEAP_LEN: I64{248}
+SENTRY_INDEXED_HEAP_LEN: I64{248}
 
-PRNG_STATE: I64{256}
+SENTRY_PRNG_STATE: I64{256}
 
-LIVE_COUNT: I64{264}
+SENTRY_LIVE_COUNT: I64{264}
 
 // Live Treap node (48 bytes, fits in 64-byte slab class):
 // [begin 0][limit 8][heap_row_at 16][left 24][right 32][prio 40].
-NODE_BYTES2: I64{48}
+SENTRY_NODE_BYTES: I64{48}
 
 // Per-thread/fiber 4-slot lock-free MRU live-range cache in unused TCB slots
 // @864..@967 (before STACK_TCB_LIMIT @1024): 4 rows of [epoch 0][begin 8]
 // [limit 16], then round-robin victim cursor at @960.
-TCB_CACHE: I64{864}
+SENTRY_TCB_CACHE: I64{864}
 
-TCB_CACHE_NEXT: I64{960}
+SENTRY_TCB_CACHE_NEXT: I64{960}
 
 // The events an actor row keeps (a power of two), and the row's words.
-SYNC_KEPT: I64{16}
+SENTRY_SYNC_KEPT: I64{16}
 
-ACTOR_WORDS: I64{20}
+SENTRY_ACTOR_WORDS: I64{20}
 
 // The released raw blocks the hardened profile holds back from reuse.
-PARK_SLOTS: I64{256}
+SENTRY_PARK_SLOTS: I64{256}
 
 // Raw access modes: a read checks that its bytes were written, a write
 // marks them written, a release ends the storage, a copy source moves
 // bytes whether or not they were written, and a read-write foreign edge
 // checks that bytes were written while also enforcing exclusive-lend and
 // write-race checks.
-MODE_READ: I64{0}
+SENTRY_MODE_READ: I64{0}
 
-MODE_WRITE: I64{1}
+SENTRY_MODE_WRITE: I64{1}
 
-MODE_RELEASE: I64{2}
+SENTRY_MODE_RELEASE: I64{2}
 
-MODE_COPY: I64{3}
+SENTRY_MODE_COPY: I64{3}
 
-MODE_READ_WRITE: I64{4}
+SENTRY_MODE_READ_WRITE: I64{4}
+
+^sentry_root: I64{0}
 
 // Nonzero under the hardened profile; read without the lock by every
 // synchronization hook, so a build without it pays one load and branch.
-^watch2: I64{0}
+^sentry_watch: I64{0}
 
-#[Export(c), Startup(4, if_linked: [shared3.root10])]
+#[Export(c), Startup(4, if_linked: [sentry_root])]
 priv jet_rt_sentry_init: fn() {
-    if (shared3.root10 != I64{0}) {
+    if (sentry_root != I64{0}) {
         return
     }
-    shared3.check_own_enter()
-    root: alloc.jet_rt_alloc(ROOT_BYTES4, I64{8})
-    shared3.check_own_leave()
-    #Raw("runtime-init runs before any other thread exists") { shared3.root10 = root }
-    shared3.zero3(shared3.root10, ROOT_BYTES4)
-    shared3.sync_store(wrapping(shared3.root10 + I64{24}), I64{1})
-    shared3.sync_store(wrapping(shared3.root10 + REVOKE_EPOCH), I64{1})
-    shared3.sync_store(wrapping(shared3.root10 + PRNG_STATE), I64{-7046029254386353131})
+    alloc_check_own_enter()
+    root: jet_rt_alloc(SENTRY_ROOT_BYTES, I64{8})
+    alloc_check_own_leave()
+    #Raw("runtime-init runs before any other thread exists") { sentry_root = root }
+    thread_zero(sentry_root, SENTRY_ROOT_BYTES)
+    sync_store(wrapping(sentry_root + I64{24}), I64{1})
+    sync_store(wrapping(sentry_root + SENTRY_REVOKE_EPOCH), I64{1})
+    sync_store(wrapping(sentry_root + SENTRY_PRNG_STATE), I64{-7046029254386353131})
 }
 
 // Publishes a new revocation epoch with a full atomic barrier so no thread's
 // lock-free TCB cache can validate a range after it was quarantined, unmapped,
 // or expired. Runs under sentry_root mutex.
 priv sentry_bump_epoch: fn() {
-    ^_: shared3.sync_add(wrapping(shared3.root10 + REVOKE_EPOCH), I64{1})
+    ^_: sync_add(wrapping(sentry_root + SENTRY_REVOKE_EPOCH), I64{1})
 }
 
 priv sentry_next_prio: fn() -> I64 {
-    ^x: shared3.sync_load(wrapping(shared3.root10 + PRNG_STATE))
+    ^x: sync_load(wrapping(sentry_root + SENTRY_PRNG_STATE))
     if (x == I64{0}) { x = I64{-7046029254386353131} }
     x = x ~ (x << I64{13})
     x = x ~ ((x >> I64{7}) & I64{144115188075855871})
     x = x ~ (x << I64{17})
-    shared3.sync_store(wrapping(shared3.root10 + PRNG_STATE), x)
+    sync_store(wrapping(sentry_root + SENTRY_PRNG_STATE), x)
     x
 }
 
 priv sentry_node_alloc: fn(begin: I64, limit: I64, row_at: I64) -> I64 {
-    free_head: wrapping(shared3.root10 + LIVE_FREE)
-    ^node: shared3.sync_load(free_head)
+    free_head: wrapping(sentry_root + SENTRY_LIVE_FREE)
+    ^node: sync_load(free_head)
     if (node != I64{0}) {
-        shared3.sync_store(free_head, shared3.sync_load(node))
+        sync_store(free_head, sync_load(node))
     } else {
-        shared3.check_own_enter()
-        node = alloc.jet_rt_alloc_try(NODE_BYTES2, I64{8})
-        shared3.check_own_leave()
+        alloc_check_own_enter()
+        node = jet_rt_alloc_try(SENTRY_NODE_BYTES, I64{8})
+        alloc_check_own_leave()
         if (node == I64{0}) { return I64{0} }
     }
-    shared3.sync_store(node, begin)
-    shared3.sync_store(wrapping(node + I64{8}), limit)
-    shared3.sync_store(wrapping(node + I64{16}), row_at)
-    shared3.sync_store(wrapping(node + I64{24}), I64{0})
-    shared3.sync_store(wrapping(node + I64{32}), I64{0})
-    shared3.sync_store(wrapping(node + I64{40}), sentry_next_prio())
+    sync_store(node, begin)
+    sync_store(wrapping(node + I64{8}), limit)
+    sync_store(wrapping(node + I64{16}), row_at)
+    sync_store(wrapping(node + I64{24}), I64{0})
+    sync_store(wrapping(node + I64{32}), I64{0})
+    sync_store(wrapping(node + I64{40}), sentry_next_prio())
     node
 }
 
 priv sentry_node_recycle: fn(node: I64) {
     if (node == I64{0}) { return }
-    free_head: wrapping(shared3.root10 + LIVE_FREE)
-    shared3.sync_store(node, shared3.sync_load(free_head))
-    shared3.sync_store(free_head, node)
+    free_head: wrapping(sentry_root + SENTRY_LIVE_FREE)
+    sync_store(node, sync_load(free_head))
+    sync_store(free_head, node)
 }
 
 priv sentry_treap_recycle_all: fn(node: I64) {
     if (node == I64{0}) { return }
-    left: shared3.sync_load(wrapping(node + I64{24}))
-    right: shared3.sync_load(wrapping(node + I64{32}))
+    left: sync_load(wrapping(node + I64{24}))
+    right: sync_load(wrapping(node + I64{32}))
     sentry_treap_recycle_all(left)
     sentry_treap_recycle_all(right)
     sentry_node_recycle(node)
 }
 
 priv sentry_live_clear: fn() {
-    root: shared3.sync_load(wrapping(shared3.root10 + LIVE_ROOT))
+    root: sync_load(wrapping(sentry_root + SENTRY_LIVE_ROOT))
     if (root != I64{0}) {
         sentry_treap_recycle_all(root)
-        shared3.sync_store(wrapping(shared3.root10 + LIVE_ROOT), I64{0})
+        sync_store(wrapping(sentry_root + SENTRY_LIVE_ROOT), I64{0})
     }
-    shared3.sync_store(wrapping(shared3.root10 + LIVE_OVERLAP), I64{0})
-    shared3.sync_store(wrapping(shared3.root10 + LIVE_COUNT), I64{0})
-    shared3.sync_store(wrapping(shared3.root10 + INDEXED_HEAP_DATA), I64{0})
-    shared3.sync_store(wrapping(shared3.root10 + INDEXED_HEAP_LEN), I64{0})
+    sync_store(wrapping(sentry_root + SENTRY_LIVE_OVERLAP), I64{0})
+    sync_store(wrapping(sentry_root + SENTRY_LIVE_COUNT), I64{0})
+    sync_store(wrapping(sentry_root + SENTRY_INDEXED_HEAP_DATA), I64{0})
+    sync_store(wrapping(sentry_root + SENTRY_INDEXED_HEAP_LEN), I64{0})
 }
 
 // Detects external heapList resets (SentryTests sentry_test_reset).
 // Runs under sentry_root mutex.
 priv sentry_index_sync: fn() {
-    heap: wrapping(shared3.root10 + I64{40})
-    h_len: shared3.sync_load(heap)
-    h_data: shared3.sync_load(wrapping(heap + I64{16}))
-    idx_len: shared3.sync_load(wrapping(shared3.root10 + INDEXED_HEAP_LEN))
-    idx_data: shared3.sync_load(wrapping(shared3.root10 + INDEXED_HEAP_DATA))
+    heap: wrapping(sentry_root + I64{40})
+    h_len: sync_load(heap)
+    h_data: sync_load(wrapping(heap + I64{16}))
+    idx_len: sync_load(wrapping(sentry_root + SENTRY_INDEXED_HEAP_LEN))
+    idx_data: sync_load(wrapping(sentry_root + SENTRY_INDEXED_HEAP_DATA))
     if (h_len < idx_len || (h_len == I64{0} && idx_len != I64{0}) || (idx_len != I64{0} && h_len == idx_len && h_data != idx_data)) {
         sentry_live_clear()
         sentry_bump_epoch()
@@ -194,20 +190,20 @@ priv sentry_index_sync: fn() {
 }
 
 priv sentry_index_record_heap: fn() {
-    heap: wrapping(shared3.root10 + I64{40})
-    shared3.sync_store(wrapping(shared3.root10 + INDEXED_HEAP_LEN), shared3.sync_load(heap))
-    shared3.sync_store(wrapping(shared3.root10 + INDEXED_HEAP_DATA), shared3.sync_load(wrapping(heap + I64{16})))
+    heap: wrapping(sentry_root + I64{40})
+    sync_store(wrapping(sentry_root + SENTRY_INDEXED_HEAP_LEN), sync_load(heap))
+    sync_store(wrapping(sentry_root + SENTRY_INDEXED_HEAP_DATA), sync_load(wrapping(heap + I64{16})))
 }
 
 // Merges two treaps where every begin in `a` is unsigned-before every begin in `b`.
 priv sentry_treap_merge: fn(a: I64, b: I64) -> I64 {
     if (a == I64{0}) { return b }
     if (b == I64{0}) { return a }
-    if (shared3.sync_load(wrapping(a + I64{40})) > shared3.sync_load(wrapping(b + I64{40}))) {
-        shared3.sync_store(wrapping(a + I64{32}), sentry_treap_merge(shared3.sync_load(wrapping(a + I64{32})), b))
+    if (sync_load(wrapping(a + I64{40})) > sync_load(wrapping(b + I64{40}))) {
+        sync_store(wrapping(a + I64{32}), sentry_treap_merge(sync_load(wrapping(a + I64{32})), b))
         return a
     }
-    shared3.sync_store(wrapping(b + I64{24}), sentry_treap_merge(a, shared3.sync_load(wrapping(b + I64{24}))))
+    sync_store(wrapping(b + I64{24}), sentry_treap_merge(a, sync_load(wrapping(b + I64{24}))))
     b
 }
 
@@ -215,37 +211,37 @@ priv sentry_treap_merge: fn(a: I64, b: I64) -> I64 {
 // into `root`, returning the new root.
 priv sentry_treap_insert: fn(root: I64, node: I64) -> I64 {
     if (root == I64{0}) { return node }
-    if (shared3.sync_load(wrapping(node + I64{40})) > shared3.sync_load(wrapping(root + I64{40}))) {
+    if (sync_load(wrapping(node + I64{40})) > sync_load(wrapping(root + I64{40}))) {
         // Split `root` at `node.begin` into left (< begin) and right (>= begin).
-        key: shared3.sync_load(node)
+        key: sync_load(node)
         ^left_root: I64{0}
         ^right_root: I64{0}
         ^left_tail: I64{0}
         ^right_tail: I64{0}
         ^cur: root
         loop cur != I64{0} {
-            if shared3.unsigned_before(shared3.sync_load(cur), key) {
-                next: shared3.sync_load(wrapping(cur + I64{32}))
-                shared3.sync_store(wrapping(cur + I64{32}), I64{0})
-                if (left_tail == I64{0}) { left_root = cur } else { shared3.sync_store(wrapping(left_tail + I64{32}), cur) }
+            if world_unsigned_before(sync_load(cur), key) {
+                next: sync_load(wrapping(cur + I64{32}))
+                sync_store(wrapping(cur + I64{32}), I64{0})
+                if (left_tail == I64{0}) { left_root = cur } else { sync_store(wrapping(left_tail + I64{32}), cur) }
                 left_tail = cur
                 cur = next
             } else {
-                next: shared3.sync_load(wrapping(cur + I64{24}))
-                shared3.sync_store(wrapping(cur + I64{24}), I64{0})
-                if (right_tail == I64{0}) { right_root = cur } else { shared3.sync_store(wrapping(right_tail + I64{24}), cur) }
+                next: sync_load(wrapping(cur + I64{24}))
+                sync_store(wrapping(cur + I64{24}), I64{0})
+                if (right_tail == I64{0}) { right_root = cur } else { sync_store(wrapping(right_tail + I64{24}), cur) }
                 right_tail = cur
                 cur = next
             }
         }
-        shared3.sync_store(wrapping(node + I64{24}), left_root)
-        shared3.sync_store(wrapping(node + I64{32}), right_root)
+        sync_store(wrapping(node + I64{24}), left_root)
+        sync_store(wrapping(node + I64{32}), right_root)
         return node
     }
-    if shared3.unsigned_before(shared3.sync_load(node), shared3.sync_load(root)) {
-        shared3.sync_store(wrapping(root + I64{24}), sentry_treap_insert(shared3.sync_load(wrapping(root + I64{24})), node))
+    if world_unsigned_before(sync_load(node), sync_load(root)) {
+        sync_store(wrapping(root + I64{24}), sentry_treap_insert(sync_load(wrapping(root + I64{24})), node))
     } else {
-        shared3.sync_store(wrapping(root + I64{32}), sentry_treap_insert(shared3.sync_load(wrapping(root + I64{32})), node))
+        sync_store(wrapping(root + I64{32}), sentry_treap_insert(sync_load(wrapping(root + I64{32})), node))
     }
     root
 }
@@ -254,55 +250,55 @@ priv sentry_treap_insert: fn(root: I64, node: I64) -> I64 {
 // Treap; flips SENTRY_LIVE_OVERLAP to 1 if it overlaps an existing live range
 // or if node allocation fails. Runs under sentry_root mutex.
 priv sentry_live_insert: fn(begin: I64, limit: I64, row_at: I64) {
-    if (shared3.sync_load(wrapping(shared3.root10 + LIVE_OVERLAP)) != I64{0}) {
+    if (sync_load(wrapping(sentry_root + SENTRY_LIVE_OVERLAP)) != I64{0}) {
         return
     }
     // Find predecessor (largest node.begin <= begin) and successor (smallest node.begin > begin).
-    ^cur: shared3.sync_load(wrapping(shared3.root10 + LIVE_ROOT))
+    ^cur: sync_load(wrapping(sentry_root + SENTRY_LIVE_ROOT))
     ^pred: I64{0}
     ^succ: I64{0}
     loop cur != I64{0} {
-        cb: shared3.sync_load(cur)
-        if !shared3.unsigned_before(begin, cb) {
+        cb: sync_load(cur)
+        if !world_unsigned_before(begin, cb) {
             pred = cur
-            cur = shared3.sync_load(wrapping(cur + I64{32}))
+            cur = sync_load(wrapping(cur + I64{32}))
         } else {
             succ = cur
-            cur = shared3.sync_load(wrapping(cur + I64{24}))
+            cur = sync_load(wrapping(cur + I64{24}))
         }
     }
-    if (pred != I64{0} && (shared3.sync_load(pred) == begin || shared3.unsigned_before(begin, shared3.sync_load(wrapping(pred + I64{8}))))) {
-        shared3.sync_store(wrapping(shared3.root10 + LIVE_OVERLAP), I64{1})
+    if (pred != I64{0} && (sync_load(pred) == begin || world_unsigned_before(begin, sync_load(wrapping(pred + I64{8}))))) {
+        sync_store(wrapping(sentry_root + SENTRY_LIVE_OVERLAP), I64{1})
         return
     }
-    if (succ != I64{0} && shared3.unsigned_before(shared3.sync_load(succ), limit)) {
-        shared3.sync_store(wrapping(shared3.root10 + LIVE_OVERLAP), I64{1})
+    if (succ != I64{0} && world_unsigned_before(sync_load(succ), limit)) {
+        sync_store(wrapping(sentry_root + SENTRY_LIVE_OVERLAP), I64{1})
         return
     }
     node: sentry_node_alloc(begin, limit, row_at)
     if (node == I64{0}) {
-        shared3.sync_store(wrapping(shared3.root10 + LIVE_OVERLAP), I64{1})
+        sync_store(wrapping(sentry_root + SENTRY_LIVE_OVERLAP), I64{1})
         return
     }
-    new_root: sentry_treap_insert(shared3.sync_load(wrapping(shared3.root10 + LIVE_ROOT)), node)
-    shared3.sync_store(wrapping(shared3.root10 + LIVE_ROOT), new_root)
-    shared3.sync_store(wrapping(shared3.root10 + LIVE_COUNT), wrapping(shared3.sync_load(wrapping(shared3.root10 + LIVE_COUNT)) + I64{1}))
+    new_root: sentry_treap_insert(sync_load(wrapping(sentry_root + SENTRY_LIVE_ROOT)), node)
+    sync_store(wrapping(sentry_root + SENTRY_LIVE_ROOT), new_root)
+    sync_store(wrapping(sentry_root + SENTRY_LIVE_COUNT), wrapping(sync_load(wrapping(sentry_root + SENTRY_LIVE_COUNT)) + I64{1}))
 }
 
 // Iterative O(log N) lookup: returns the live Treap node covering [start, end)
 // (when !overflow and SENTRY_LIVE_OVERLAP == 0), or 0. Runs under mutex.
 priv sentry_live_covers: fn(start: I64, end: I64) -> I64 {
-    ^node: shared3.sync_load(wrapping(shared3.root10 + LIVE_ROOT))
+    ^node: sync_load(wrapping(sentry_root + SENTRY_LIVE_ROOT))
     ^best: I64{0}
     loop node != I64{0} {
-        if !shared3.unsigned_before(start, shared3.sync_load(node)) {
+        if !world_unsigned_before(start, sync_load(node)) {
             best = node
-            node = shared3.sync_load(wrapping(node + I64{32}))
+            node = sync_load(wrapping(node + I64{32}))
         } else {
-            node = shared3.sync_load(wrapping(node + I64{24}))
+            node = sync_load(wrapping(node + I64{24}))
         }
     }
-    if (best != I64{0} && !shared3.unsigned_before(shared3.sync_load(wrapping(best + I64{8})), end)) {
+    if (best != I64{0} && !world_unsigned_before(sync_load(wrapping(best + I64{8})), end)) {
         return best
     }
     I64{0}
@@ -313,30 +309,30 @@ priv sentry_live_covers: fn(start: I64, end: I64) -> I64 {
 priv sentry_live_remove: fn(start: I64) -> I64 {
     ^parent: I64{0}
     ^is_right: false
-    ^cur: shared3.sync_load(wrapping(shared3.root10 + LIVE_ROOT))
+    ^cur: sync_load(wrapping(sentry_root + SENTRY_LIVE_ROOT))
     loop cur != I64{0} {
-        cb: shared3.sync_load(cur)
+        cb: sync_load(cur)
         if (cb == start) {
-            row_at: shared3.sync_load(wrapping(cur + I64{16}))
-            merged: sentry_treap_merge(shared3.sync_load(wrapping(cur + I64{24})), shared3.sync_load(wrapping(cur + I64{32})))
+            row_at: sync_load(wrapping(cur + I64{16}))
+            merged: sentry_treap_merge(sync_load(wrapping(cur + I64{24})), sync_load(wrapping(cur + I64{32})))
             if (parent == I64{0}) {
-                shared3.sync_store(wrapping(shared3.root10 + LIVE_ROOT), merged)
+                sync_store(wrapping(sentry_root + SENTRY_LIVE_ROOT), merged)
             } else if is_right {
-                shared3.sync_store(wrapping(parent + I64{32}), merged)
+                sync_store(wrapping(parent + I64{32}), merged)
             } else {
-                shared3.sync_store(wrapping(parent + I64{24}), merged)
+                sync_store(wrapping(parent + I64{24}), merged)
             }
             sentry_node_recycle(cur)
-            shared3.sync_store(wrapping(shared3.root10 + LIVE_COUNT), wrapping(shared3.sync_load(wrapping(shared3.root10 + LIVE_COUNT)) - I64{1}))
+            sync_store(wrapping(sentry_root + SENTRY_LIVE_COUNT), wrapping(sync_load(wrapping(sentry_root + SENTRY_LIVE_COUNT)) - I64{1}))
             return row_at
         }
         parent = cur
-        if shared3.unsigned_before(start, cb) {
+        if world_unsigned_before(start, cb) {
             is_right = false
-            cur = shared3.sync_load(wrapping(cur + I64{24}))
+            cur = sync_load(wrapping(cur + I64{24}))
         } else {
             is_right = true
-            cur = shared3.sync_load(wrapping(cur + I64{32}))
+            cur = sync_load(wrapping(cur + I64{32}))
         }
     }
     I64{-1}
@@ -346,14 +342,14 @@ priv sentry_live_remove: fn(start: I64) -> I64 {
 // quarantine_owner). Runs under sentry_root mutex.
 priv sentry_live_rebuild: fn() {
     sentry_live_clear()
-    heap: wrapping(shared3.root10 + I64{40})
-    data_value: shared3.sync_load(wrapping(heap + I64{16}))
+    heap: wrapping(sentry_root + I64{40})
+    data_value: sync_load(wrapping(heap + I64{16}))
     ^at: I64{0}
-    loop at < shared3.sync_load(heap) {
+    loop at < sync_load(heap) {
         row: wrapping(data_value + at * I64{8})
-        if (shared3.sync_load(wrapping(row + I64{16})) != I64{0}) {
-            begin: shared3.sync_load(row)
-            limit: range_end(begin, shared3.sync_load(wrapping(row + I64{8})))
+        if (sync_load(wrapping(row + I64{16})) != I64{0}) {
+            begin: sync_load(row)
+            limit: sentry_range_end(begin, sync_load(wrapping(row + I64{8})))
             sentry_live_insert(begin, limit, at)
         }
         at += I64{5}
@@ -364,66 +360,91 @@ priv sentry_live_rebuild: fn() {
 // Checks this thread/fiber's 4-slot lock-free TCB cache for a live range
 // stamped with `epoch` covering [start, end).
 priv sentry_tcb_cache_hit: fn(base: I64, epoch: I64, start: I64, end: I64) -> Bool {
-    s0: wrapping(base + TCB_CACHE)
-    if (shared3.sync_load(s0) == epoch && !shared3.unsigned_before(start, shared3.sync_load(wrapping(s0 + I64{8}))) && !shared3.unsigned_before(shared3.sync_load(wrapping(s0 + I64{16})), end)) {
+    s0: wrapping(base + SENTRY_TCB_CACHE)
+    if (sync_load(s0) == epoch && !world_unsigned_before(start, sync_load(wrapping(s0 + I64{8}))) && !world_unsigned_before(sync_load(wrapping(s0 + I64{16})), end)) {
         return true
     }
-    s1: wrapping(base + wrapping(TCB_CACHE + I64{24}))
-    if (shared3.sync_load(s1) == epoch && !shared3.unsigned_before(start, shared3.sync_load(wrapping(s1 + I64{8}))) && !shared3.unsigned_before(shared3.sync_load(wrapping(s1 + I64{16})), end)) {
+    s1: wrapping(base + wrapping(SENTRY_TCB_CACHE + I64{24}))
+    if (sync_load(s1) == epoch && !world_unsigned_before(start, sync_load(wrapping(s1 + I64{8}))) && !world_unsigned_before(sync_load(wrapping(s1 + I64{16})), end)) {
         return true
     }
-    s2: wrapping(base + wrapping(TCB_CACHE + I64{48}))
-    if (shared3.sync_load(s2) == epoch && !shared3.unsigned_before(start, shared3.sync_load(wrapping(s2 + I64{8}))) && !shared3.unsigned_before(shared3.sync_load(wrapping(s2 + I64{16})), end)) {
+    s2: wrapping(base + wrapping(SENTRY_TCB_CACHE + I64{48}))
+    if (sync_load(s2) == epoch && !world_unsigned_before(start, sync_load(wrapping(s2 + I64{8}))) && !world_unsigned_before(sync_load(wrapping(s2 + I64{16})), end)) {
         return true
     }
-    s3: wrapping(base + wrapping(TCB_CACHE + I64{72}))
-    shared3.sync_load(s3) == epoch && !shared3.unsigned_before(start, shared3.sync_load(wrapping(s3 + I64{8}))) && !shared3.unsigned_before(shared3.sync_load(wrapping(s3 + I64{16})), end)
+    s3: wrapping(base + wrapping(SENTRY_TCB_CACHE + I64{72}))
+    sync_load(s3) == epoch && !world_unsigned_before(start, sync_load(wrapping(s3 + I64{8}))) && !world_unsigned_before(sync_load(wrapping(s3 + I64{16})), end)
 }
 
 priv sentry_tcb_cache_put: fn(base: I64, epoch: I64, begin: I64, limit: I64) {
-    next_cell: wrapping(base + TCB_CACHE_NEXT)
-    idx: shared3.sync_load(next_cell) & I64{3}
-    shared3.sync_store(next_cell, wrapping(idx + I64{1}) & I64{3})
-    slot: wrapping(base + wrapping(TCB_CACHE + wrapping(idx * I64{24})))
-    shared3.sync_store(slot, epoch)
-    shared3.sync_store(wrapping(slot + I64{8}), begin)
-    shared3.sync_store(wrapping(slot + I64{16}), limit)
+    next_cell: wrapping(base + SENTRY_TCB_CACHE_NEXT)
+    idx: sync_load(next_cell) & I64{3}
+    sync_store(next_cell, wrapping(idx + I64{1}) & I64{3})
+    slot: wrapping(base + wrapping(SENTRY_TCB_CACHE + wrapping(idx * I64{24})))
+    sync_store(slot, epoch)
+    sync_store(wrapping(slot + I64{8}), begin)
+    sync_store(wrapping(slot + I64{16}), limit)
 }
 
-available2: fn() -> Bool {
-    shared3.sync_load(wrapping(shared3.root10 + I64{16})) == I64{0} || shared3.sync_load(wrapping(shared3.root10 + I64{8})) != I64{0} || shared3.sync_load(wrapping(shared3.base2() + I64{176})) != I64{0}
+// The leak witness (Alloc.jet alloc_check_witness_walk) hides sentry_root
+// while scanning writable segments so sentry's bookkeeping tables do not
+// keep leaked user allocations reachable.
+sentry_witness_hide: fn() -> I64 {
+    saved: sentry_root
+    #Raw("the leak witness runs once every task has ended and puts sentry_root back right after the segment scan") {
+        sentry_root = I64{0}
+    }
+    saved
+}
+
+sentry_witness_restore: fn(saved: I64) {
+    #Raw("restores sentry_root taken by sentry_witness_hide") {
+        sentry_root = saved
+    }
+}
+
+sentry_available: fn() -> Bool {
+    sync_load(wrapping(sentry_root + I64{16})) == I64{0} || sync_load(wrapping(sentry_root + I64{8})) != I64{0} || sync_load(wrapping(thread_base() + I64{176})) != I64{0}
 }
 
 #Export(c) jet_rt_sentry_set_hardened: fn(enabled: I64) {
-    ^_: shared3.sync_swap(wrapping(shared3.root10 + I64{8}), enabled)
-    #Raw("the entry sets it before the program starts any task; every later access only reads it") { watch2 = enabled }
+    ^_: sync_swap(wrapping(sentry_root + I64{8}), enabled)
+    #Raw("the entry sets it before the program starts any task; every later access only reads it") { sentry_watch = enabled }
 }
 
-#Export(c) jet_rt_sentry_sync: fn() { shared3.sync2() }
+// A synchronization event the running task takes part in (a spawn, a task's
+// start and end, a join, a channel transfer, a guard taken or given back, a
+// condition notified, an atomic operation) under the hardened profile: the
+// next event of the global order, and the task's newest.
+sentry_sync: fn() {
+    if (sentry_watch != I64{0}) { sentry_sync_as(sentry_actor()) }
+}
 
-sync_as: fn(actor: I64) {
-    shared3.mutex_lock(shared3.root10)
-    event_id: wrapping(shared3.sync_load(wrapping(shared3.root10 + I64{160})) + I64{1})
-    shared3.sync_store(wrapping(shared3.root10 + I64{160}), event_id)
-    row: actor_row(actor)
-    count: shared3.sync_load(wrapping(row + I64{24}))
-    slot: wrapping(row + wrapping(I64{32} + (count & wrapping(SYNC_KEPT - I64{1})) * I64{8}))
-    if (count >= SYNC_KEPT) { shared3.sync_store(wrapping(row + I64{16}), shared3.sync_load(slot)) }
-    shared3.sync_store(slot, event_id)
-    shared3.sync_store(wrapping(row + I64{24}), wrapping(count + I64{1}))
-    shared3.sync_store(wrapping(row + I64{8}), event_id)
-    shared3.mutex_unlock(shared3.root10)
+#Export(c) jet_rt_sentry_sync: fn() { sentry_sync() }
+
+sentry_sync_as: fn(actor: I64) {
+    sync_mutex_lock(sentry_root)
+    event_id: wrapping(sync_load(wrapping(sentry_root + I64{160})) + I64{1})
+    sync_store(wrapping(sentry_root + I64{160}), event_id)
+    row: sentry_actor_row(actor)
+    count: sync_load(wrapping(row + I64{24}))
+    slot: wrapping(row + wrapping(I64{32} + (count & wrapping(SENTRY_SYNC_KEPT - I64{1})) * I64{8}))
+    if (count >= SENTRY_SYNC_KEPT) { sync_store(wrapping(row + I64{16}), sync_load(slot)) }
+    sync_store(slot, event_id)
+    sync_store(wrapping(row + I64{24}), wrapping(count + I64{1}))
+    sync_store(wrapping(row + I64{8}), event_id)
+    sync_mutex_unlock(sentry_root)
 }
 
 // The actor row of `actor`, 0 when it has none. Runs under the lock.
-actor_find: fn(actor: I64) -> I64 {
-    table: wrapping(shared3.root10 + I64{168})
-    data_value: shared3.sync_load(wrapping(table + I64{16}))
+sentry_actor_find: fn(actor: I64) -> I64 {
+    table: wrapping(sentry_root + I64{168})
+    data_value: sync_load(wrapping(table + I64{16}))
     ^at: I64{0}
-    loop at < shared3.sync_load(table) {
+    loop at < sync_load(table) {
         row: wrapping(data_value + at * I64{8})
-        if (shared3.sync_load(row) == actor) { return row }
-        at += ACTOR_WORDS
+        if (sync_load(row) == actor) { return row }
+        at += SENTRY_ACTOR_WORDS
     }
     I64{0}
 }
@@ -432,20 +453,20 @@ actor_find: fn(actor: I64) -> I64 {
 // no event of its own counts as having taken part in the newest one, so
 // nothing it did before is called a race. Runs under the lock; a later
 // row's making moves the rows.
-actor_row: fn(actor: I64) -> I64 {
-    found: actor_find(actor)
+sentry_actor_row: fn(actor: I64) -> I64 {
+    found: sentry_actor_find(actor)
     if (found != I64{0}) { return found }
-    table: wrapping(shared3.root10 + I64{168})
-    shared3.check_own_enter()
-    shared3.words_push(table, actor)
-    shared3.words_push(table, shared3.sync_load(wrapping(shared3.root10 + I64{160})))
+    table: wrapping(sentry_root + I64{168})
+    alloc_check_own_enter()
+    scheduler_words_push(table, actor)
+    scheduler_words_push(table, sync_load(wrapping(sentry_root + I64{160})))
     ^at: I64{2}
-    loop at < ACTOR_WORDS {
-        shared3.words_push(table, I64{0})
+    loop at < SENTRY_ACTOR_WORDS {
+        scheduler_words_push(table, I64{0})
         at += I64{1}
     }
-    shared3.check_own_leave()
-    wrapping(shared3.sync_load(wrapping(table + I64{16})) + wrapping(shared3.sync_load(table) - ACTOR_WORDS) * I64{8})
+    alloc_check_own_leave()
+    wrapping(sync_load(wrapping(table + I64{16})) + wrapping(sync_load(table) - SENTRY_ACTOR_WORDS) * I64{8})
 }
 
 // Whether the access task `other` made at event count `at` is ordered
@@ -453,231 +474,262 @@ actor_row: fn(actor: I64) -> I64 {
 // part in an event after `at` and no later than `last`. An event the ring
 // let go after `at` counts as one, so a dropped event never makes a race.
 // Runs under the lock.
-ordered2: fn(other: I64, at: I64, last: I64) -> Bool {
+sentry_ordered: fn(other: I64, at: I64, last: I64) -> Bool {
     if (at >= last) { return false }
-    row: actor_find(other)
+    row: sentry_actor_find(other)
     if (row == I64{0}) { return false }
-    if (at < shared3.sync_load(wrapping(row + I64{16}))) { return true }
-    count: shared3.sync_load(wrapping(row + I64{24}))
-    kept: if (count < SYNC_KEPT) { count } else { SYNC_KEPT }
+    if (at < sync_load(wrapping(row + I64{16}))) { return true }
+    count: sync_load(wrapping(row + I64{24}))
+    kept: if (count < SENTRY_SYNC_KEPT) { count } else { SENTRY_SYNC_KEPT }
     ^slot: I64{0}
     loop slot < kept {
-        event_id: shared3.sync_load(wrapping(row + wrapping(I64{32} + slot * I64{8})))
+        event_id: sync_load(wrapping(row + wrapping(I64{32} + slot * I64{8})))
         if (at < event_id && event_id <= last) { return true }
         slot += I64{1}
     }
     false
 }
 
+// A task runs under the gate in force where it was spawned, though each
+// fiber has its own TCB: the spawn copies the spawning task's gate (its
+// seven words at TCB128) into the task's state, and the run swaps them with
+// the running TCB's around the body, so the run's TCB gets its own back.
+sentry_gate_capture: fn(into: I64) {
+    base: thread_base()
+    if (base != I64{0} && base != thread_detached_base()) { coll_copy(wrapping(base + I64{128}), into, I64{56}) }
+}
+
+sentry_gate_swap: fn(slot: I64) {
+    base: thread_base()
+    if (base == I64{0} || base == thread_detached_base()) { return }
+    ^at: I64{0}
+    loop at < I64{56} {
+        word: sync_load(wrapping(base + I64{128} + at))
+        sync_store(wrapping(base + I64{128} + at), sync_load(wrapping(slot + at)))
+        sync_store(wrapping(slot + at), word)
+        at += I64{8}
+    }
+}
+
 // The running task's identity (Fiber.jet jet_rt_task_identity): its fiber's
 // identity word, else the thread's kernel id.
-actor2: fn() -> I64 {
-    fiber: shared3.current3()
-    if (fiber == I64{0}) { shared3.tid2() } else { shared3.sync_load(wrapping(fiber + I64{24})) }
+sentry_actor: fn() -> I64 {
+    fiber: fiber_current()
+    if (fiber == I64{0}) { thread_tid() } else { sync_load(wrapping(fiber + I64{24})) }
 }
 
 #Export(c) jet_rt_sentry_set_release: fn(enabled: I64) {
-    ^_: shared3.sync_swap(wrapping(shared3.root10 + I64{16}), enabled)
+    ^_: sync_swap(wrapping(sentry_root + I64{16}), enabled)
 }
 
-save4: fn(save: I64) { shared3.coll_copy(wrapping(shared3.base2() + I64{128}), save, I64{56}) }
+sentry_save: fn(save: I64) { coll_copy(wrapping(thread_base() + I64{128}), save, I64{56}) }
 
 #Export(c) jet_rt_sentry_scope_enter: fn(save: I64, enabled: I64, fenced: I64, file: I64, file_len: I64, line: I64, reason: I64, reason_len: I64) {
-    save4(save)
-    base: shared3.base2()
+    sentry_save(save)
+    base: thread_base()
     if (fenced != I64{0}) {
-        depth: shared3.sync_load(wrapping(base + I64{176}))
-        if (depth != I64{-1}) { shared3.sync_store(wrapping(base + I64{176}), wrapping(depth + I64{1})) }
+        depth: sync_load(wrapping(base + I64{176}))
+        if (depth != I64{-1}) { sync_store(wrapping(base + I64{176}), wrapping(depth + I64{1})) }
     }
-    shared3.sync_store(wrapping(base + I64{128}), if (enabled != I64{0} && available2()) { I64{1} } else { I64{0} })
-    shared3.sync_store(wrapping(base + I64{136}), file)
-    shared3.sync_store(wrapping(base + I64{144}), file_len)
-    shared3.sync_store(wrapping(base + I64{152}), line & I64{4294967295})
-    shared3.sync_store(wrapping(base + I64{160}), reason)
-    shared3.sync_store(wrapping(base + I64{168}), reason_len)
+    sync_store(wrapping(base + I64{128}), if (enabled != I64{0} && sentry_available()) { I64{1} } else { I64{0} })
+    sync_store(wrapping(base + I64{136}), file)
+    sync_store(wrapping(base + I64{144}), file_len)
+    sync_store(wrapping(base + I64{152}), line & I64{4294967295})
+    sync_store(wrapping(base + I64{160}), reason)
+    sync_store(wrapping(base + I64{168}), reason_len)
 }
 
 #Export(c) jet_rt_sentry_scope_leave: fn(save: I64) {
-    shared3.coll_copy(save, wrapping(shared3.base2() + I64{128}), I64{56})
+    coll_copy(save, wrapping(thread_base() + I64{128}), I64{56})
 }
 
-sequence2: fn() -> I64 {
-    sequence: wrapping(shared3.sync_load(wrapping(shared3.root10 + I64{32})) + I64{1})
-    shared3.sync_store(wrapping(shared3.root10 + I64{32}), sequence)
+sentry_sequence: fn() -> I64 {
+    sequence: wrapping(sync_load(wrapping(sentry_root + I64{32})) + I64{1})
+    sync_store(wrapping(sentry_root + I64{32}), sequence)
     sequence
 }
 
-stack2: fn() -> I64 {
-    ^stack: shared3.sync_load(wrapping(shared3.base2() + I64{184}))
+sentry_stack: fn() -> I64 {
+    ^stack: sync_load(wrapping(thread_base() + I64{184}))
     if (stack == I64{0}) {
-        shared3.check_own_enter()
-        stack = alloc.jet_rt_alloc(I64{24}, I64{8})
-        shared3.check_own_leave()
-        shared3.zero3(stack, I64{24})
-        shared3.sync_store(wrapping(shared3.base2() + I64{184}), stack)
+        alloc_check_own_enter()
+        stack = jet_rt_alloc(I64{24}, I64{8})
+        alloc_check_own_leave()
+        thread_zero(stack, I64{24})
+        sync_store(wrapping(thread_base() + I64{184}), stack)
     }
     stack
 }
 
 #Export(c) jet_rt_sentry_frame_enter: fn() -> I64 {
-    if !available2() { return I64{0} }
-    shared3.check_own_enter()
-    frame: alloc.jet_rt_alloc(I64{32}, I64{8})
-    shared3.zero3(frame, I64{32})
-    shared3.mutex_lock(shared3.root10)
-    shared3.sync_store(frame, shared3.sync_load(wrapping(shared3.root10 + I64{24})))
-    shared3.sync_store(wrapping(shared3.root10 + I64{24}), wrapping(shared3.sync_load(frame) + I64{1}))
-    shared3.words_push(wrapping(shared3.root10 + I64{88}), frame)
-    shared3.mutex_unlock(shared3.root10)
-    shared3.words_push(stack2(), frame)
-    shared3.check_own_leave()
+    if !sentry_available() { return I64{0} }
+    alloc_check_own_enter()
+    frame: jet_rt_alloc(I64{32}, I64{8})
+    thread_zero(frame, I64{32})
+    sync_mutex_lock(sentry_root)
+    sync_store(frame, sync_load(wrapping(sentry_root + I64{24})))
+    sync_store(wrapping(sentry_root + I64{24}), wrapping(sync_load(frame) + I64{1}))
+    scheduler_words_push(wrapping(sentry_root + I64{88}), frame)
+    sync_mutex_unlock(sentry_root)
+    scheduler_words_push(sentry_stack(), frame)
+    alloc_check_own_leave()
     frame
 }
 
-current_frame: fn() -> I64 {
-    stack: shared3.sync_load(wrapping(shared3.base2() + I64{184}))
-    if (stack == I64{0} || shared3.sync_load(stack) == I64{0}) { return I64{0} }
-    shared3.sync_load(wrapping(shared3.sync_load(wrapping(stack + I64{16})) + (shared3.sync_load(stack) - I64{1}) * I64{8}))
+sentry_current_frame: fn() -> I64 {
+    stack: sync_load(wrapping(thread_base() + I64{184}))
+    if (stack == I64{0} || sync_load(stack) == I64{0}) { return I64{0} }
+    sync_load(wrapping(sync_load(wrapping(stack + I64{16})) + (sync_load(stack) - I64{1}) * I64{8}))
 }
 
-words_remove: fn(header: I64, at: I64, width: I64) {
-    count: shared3.sync_load(header) - width
-    data_value: shared3.sync_load(wrapping(header + I64{16}))
+sentry_words_remove: fn(header: I64, at: I64, width: I64) {
+    count: sync_load(header) - width
+    data_value: sync_load(wrapping(header + I64{16}))
     if at < count {
-        shared3.coll_copy(wrapping(data_value + count * I64{8}), wrapping(data_value + at * I64{8}), width * I64{8})
+        coll_copy(wrapping(data_value + count * I64{8}), wrapping(data_value + at * I64{8}), width * I64{8})
     }
-    shared3.sync_store(header, count)
+    sync_store(header, count)
 }
 
-expire: fn(start: I64, length: I64, sequence: I64) {
-    header: wrapping(shared3.root10 + I64{64})
-    data_value: shared3.sync_load(wrapping(header + I64{16}))
+sentry_expire: fn(start: I64, length: I64, sequence: I64) {
+    header: wrapping(sentry_root + I64{64})
+    data_value: sync_load(wrapping(header + I64{16}))
     ^at: I64{0}
-    loop at < shared3.sync_load(header) {
+    loop at < sync_load(header) {
         row: wrapping(data_value + at * I64{8})
-        if (shared3.sync_load(row) == start && shared3.sync_load(wrapping(row + I64{8})) == length) {
-            if shared3.unsigned_before(shared3.sync_load(wrapping(row + I64{16})), sequence) {
-                shared3.sync_store(wrapping(row + I64{16}), sequence)
+        if (sync_load(row) == start && sync_load(wrapping(row + I64{8})) == length) {
+            if world_unsigned_before(sync_load(wrapping(row + I64{16})), sequence) {
+                sync_store(wrapping(row + I64{16}), sequence)
             }
             return
         }
         at += I64{3}
     }
-    shared3.check_own_enter()
-    shared3.words_push(header, start)
-    shared3.words_push(header, length)
-    shared3.words_push(header, sequence)
-    shared3.check_own_leave()
+    alloc_check_own_enter()
+    scheduler_words_push(header, start)
+    scheduler_words_push(header, length)
+    scheduler_words_push(header, sequence)
+    alloc_check_own_leave()
 }
 
 #Export(c) jet_rt_sentry_frame_leave: fn(frame: I64) {
     if (frame == I64{0}) {
         return
     }
-    stack: shared3.sync_load(wrapping(shared3.base2() + I64{184}))
-    count: shared3.sync_load(stack)
-    data_value: shared3.sync_load(wrapping(stack + I64{16}))
+    stack: sync_load(wrapping(thread_base() + I64{184}))
+    count: sync_load(stack)
+    data_value: sync_load(wrapping(stack + I64{16}))
     ^at: I64{0}
     // Stable removal also supports an explicit out-of-order guard drop.
     loop at < count {
-        if (shared3.sync_load(wrapping(data_value + at * I64{8})) == frame) {
+        if (sync_load(wrapping(data_value + at * I64{8})) == frame) {
             ^index: at
             loop index + (I64{1}) < count {
-                shared3.sync_store(wrapping(data_value + index * I64{8}), shared3.sync_load(wrapping(data_value + (index + I64{1}) * I64{8})))
+                sync_store(wrapping(data_value + index * I64{8}), sync_load(wrapping(data_value + (index + I64{1}) * I64{8})))
                 index += I64{1}
             }
-            shared3.sync_store(stack, count - I64{1})
+            sync_store(stack, count - I64{1})
             break
         }
         at += I64{1}
     }
-    shared3.mutex_lock(shared3.root10)
+    sync_mutex_lock(sentry_root)
     header: wrapping(frame + I64{8})
-    rows: shared3.sync_load(wrapping(header + I64{16}))
+    rows: sync_load(wrapping(header + I64{16}))
     at = I64{0}
-    loop at < shared3.sync_load(header) {
+    loop at < sync_load(header) {
         row: wrapping(rows + at * I64{8})
-        expire(shared3.sync_load(row), shared3.sync_load(wrapping(row + I64{8})), shared3.sync_load(wrapping(row + I64{16})))
+        sentry_expire(sync_load(row), sync_load(wrapping(row + I64{8})), sync_load(wrapping(row + I64{16})))
         at += I64{3}
     }
-    live: wrapping(shared3.root10 + I64{88})
-    entries: shared3.sync_load(wrapping(live + I64{16}))
+    live: wrapping(sentry_root + I64{88})
+    entries: sync_load(wrapping(live + I64{16}))
     at = I64{0}
-    loop at < shared3.sync_load(live) {
-        if (shared3.sync_load(wrapping(entries + at * I64{8})) == frame) {
-            words_remove(live, at, I64{1})
+    loop at < sync_load(live) {
+        if (sync_load(wrapping(entries + at * I64{8})) == frame) {
+            sentry_words_remove(live, at, I64{1})
             break
         }
         at += I64{1}
     }
-    lends_end(shared3.sync_load(frame), I64{0}, I64{0})
+    sentry_lends_end(sync_load(frame), I64{0}, I64{0})
     sentry_bump_epoch()
-    shared3.mutex_unlock(shared3.root10)
-    capacity: shared3.sync_load(wrapping(header + I64{8}))
-    if (capacity != I64{0}) { alloc.jet_rt_free(rows, capacity * I64{8}, I64{8}) }
-    alloc.jet_rt_free(frame, I64{32}, I64{8})
+    sync_mutex_unlock(sentry_root)
+    capacity: sync_load(wrapping(header + I64{8}))
+    if (capacity != I64{0}) { jet_rt_free(rows, capacity * I64{8}, I64{8}) }
+    jet_rt_free(frame, I64{32}, I64{8})
 }
 
 // Ends the lends taken in the frame with unique id `id` at a statement
 // depth of at least `depth`; with `actor` nonzero, only that task's. Runs
 // under the lock.
-lends_end: fn(id: I64, actor: I64, depth: I64) {
-    lends: wrapping(shared3.root10 + I64{136})
+sentry_lends_end: fn(id: I64, actor: I64, depth: I64) {
+    lends: wrapping(sentry_root + I64{136})
     ^at: I64{0}
-    loop at < shared3.sync_load(lends) {
-        row: wrapping(shared3.sync_load(wrapping(lends + I64{16})) + at * I64{8})
-        ends: shared3.sync_load(wrapping(row + I64{24})) == id && (actor == I64{0} || shared3.sync_load(wrapping(row + I64{16})) == actor) && shared3.sync_load(wrapping(row + I64{32})) >= depth
+    loop at < sync_load(lends) {
+        row: wrapping(sync_load(wrapping(lends + I64{16})) + at * I64{8})
+        ends: sync_load(wrapping(row + I64{24})) == id && (actor == I64{0} || sync_load(wrapping(row + I64{16})) == actor) && sync_load(wrapping(row + I64{32})) >= depth
         if {
-            ends -> words_remove(lends, at, I64{5})
+            ends -> sentry_words_remove(lends, at, I64{5})
             else -> at += I64{5}
         }
     }
 }
 
-register4: fn(owner: I64, frame: I64, start: I64, bytes: I64) {
-    if (!available2() || start == I64{0}) {
+sentry_thread_detach: fn() {
+    stack: sync_load(wrapping(thread_base() + I64{184}))
+    if (stack == I64{0}) {
+        return
+    }
+    loop sync_load(stack) != (I64{0}) { jet_rt_sentry_frame_leave(sentry_current_frame()) }
+    scheduler_words_drop(stack)
+    sync_store(wrapping(thread_base() + I64{184}), I64{0})
+}
+
+sentry_register: fn(owner: I64, frame: I64, start: I64, bytes: I64) {
+    if (!sentry_available() || start == I64{0}) {
         return
     }
     length: if (bytes == I64{0}) { I64{1} } else { bytes }
-    shared3.mutex_lock(shared3.root10)
+    sync_mutex_lock(sentry_root)
     sentry_index_sync()
-    sequence: sequence2()
+    sequence: sentry_sequence()
     if (frame == I64{0}) {
-        heap: wrapping(shared3.root10 + I64{40})
-        row_at: shared3.sync_load(heap)
-        shared3.check_own_enter()
-        shared3.words_push(heap, start)
-        shared3.words_push(heap, length)
-        shared3.words_push(heap, I64{1})
-        shared3.words_push(heap, owner)
-        shared3.words_push(heap, sequence)
-        shared3.check_own_leave()
-        sentry_live_insert(start, range_end(start, length), row_at)
+        heap: wrapping(sentry_root + I64{40})
+        row_at: sync_load(heap)
+        alloc_check_own_enter()
+        scheduler_words_push(heap, start)
+        scheduler_words_push(heap, length)
+        scheduler_words_push(heap, I64{1})
+        scheduler_words_push(heap, owner)
+        scheduler_words_push(heap, sequence)
+        alloc_check_own_leave()
+        sentry_live_insert(start, sentry_range_end(start, length), row_at)
         sentry_index_record_heap()
     } else {
         header: wrapping(frame + I64{8})
-        buf_data: shared3.sync_load(wrapping(header + I64{16}))
+        buf_data: sync_load(wrapping(header + I64{16}))
         ^at: I64{0}
-        loop at < shared3.sync_load(header) {
+        loop at < sync_load(header) {
             row: wrapping(buf_data + at * I64{8})
-            if (shared3.sync_load(row) == start && shared3.sync_load(wrapping(row + I64{8})) == length) {
-                shared3.sync_store(wrapping(row + I64{16}), sequence)
-                shared3.mutex_unlock(shared3.root10)
+            if (sync_load(row) == start && sync_load(wrapping(row + I64{8})) == length) {
+                sync_store(wrapping(row + I64{16}), sequence)
+                sync_mutex_unlock(sentry_root)
                 return
             }
             at += I64{3}
         }
-        shared3.check_own_enter()
-        shared3.words_push(header, start)
-        shared3.words_push(header, length)
-        shared3.words_push(header, sequence)
-        shared3.check_own_leave()
+        alloc_check_own_enter()
+        scheduler_words_push(header, start)
+        scheduler_words_push(header, length)
+        scheduler_words_push(header, sequence)
+        alloc_check_own_leave()
     }
-    shared3.mutex_unlock(shared3.root10)
+    sync_mutex_unlock(sentry_root)
 }
 
 #Export(c) jet_rt_sentry_register_allocation: fn(start: I64, bytes: I64) {
-    register4(I64{0}, I64{0}, start, bytes)
+    sentry_register(I64{0}, I64{0}, start, bytes)
 }
 
 // `core.mem.alloc_raw`'s route under the hardened profile: the heap row of
@@ -685,56 +737,56 @@ register4: fn(owner: I64, frame: I64, start: I64, bytes: I64) {
 // storage's written bytes and its last writer and reader per granule. Too
 // little memory for the shadow leaves the storage unwatched.
 #Export(c) jet_rt_sentry_register_raw: fn(start: I64, bytes: I64) {
-    register4(I64{0}, I64{0}, start, bytes)
-    if (watch2 == I64{0} || !available2() || start == I64{0} || bytes <= I64{0}) {
+    sentry_register(I64{0}, I64{0}, start, bytes)
+    if (sentry_watch == I64{0} || !sentry_available() || start == I64{0} || bytes <= I64{0}) {
         return
     }
     granules: wrapping(bytes + I64{7}) >> I64{3}
     size: granules * I64{40}
-    shared3.check_own_enter()
-    shadow: alloc.jet_rt_alloc_try(size, I64{8})
-    shared3.check_own_leave()
+    alloc_check_own_enter()
+    shadow: jet_rt_alloc_try(size, I64{8})
+    alloc_check_own_leave()
     if (shadow == I64{0}) {
         return
     }
-    shared3.zero3(shadow, size)
-    shared3.mutex_lock(shared3.root10)
-    rows: wrapping(shared3.root10 + I64{112})
-    shared3.check_own_enter()
-    shared3.words_push(rows, start)
-    shared3.words_push(rows, bytes)
-    shared3.words_push(rows, shadow)
-    shared3.words_push(rows, size)
-    shared3.check_own_leave()
-    shared3.mutex_unlock(shared3.root10)
+    thread_zero(shadow, size)
+    sync_mutex_lock(sentry_root)
+    rows: wrapping(sentry_root + I64{112})
+    alloc_check_own_enter()
+    scheduler_words_push(rows, start)
+    scheduler_words_push(rows, bytes)
+    scheduler_words_push(rows, shadow)
+    scheduler_words_push(rows, size)
+    alloc_check_own_leave()
+    sync_mutex_unlock(sentry_root)
 }
 
 // Drops the shadow rows of storage that starts in `start ..< end`, which is
 // released or unmapped. Each shadow block is freed outside the lock.
-shadow_drop: fn(start: I64, end: I64) {
-    if (watch2 == I64{0}) {
+sentry_shadow_drop: fn(start: I64, end: I64) {
+    if (sentry_watch == I64{0}) {
         return
     }
     loop {
         ^shadow: I64{0}
         ^size: I64{0}
-        shared3.mutex_lock(shared3.root10)
-        rows: wrapping(shared3.root10 + I64{112})
+        sync_mutex_lock(sentry_root)
+        rows: wrapping(sentry_root + I64{112})
         ^at: I64{0}
-        loop at < shared3.sync_load(rows) {
-            row: wrapping(shared3.sync_load(wrapping(rows + I64{16})) + at * I64{8})
-            begin: shared3.sync_load(row)
-            if !shared3.unsigned_before(begin, start) && shared3.unsigned_before(begin, end) {
-                shadow = shared3.sync_load(wrapping(row + I64{16}))
-                size = shared3.sync_load(wrapping(row + I64{24}))
-                words_remove(rows, at, I64{4})
+        loop at < sync_load(rows) {
+            row: wrapping(sync_load(wrapping(rows + I64{16})) + at * I64{8})
+            begin: sync_load(row)
+            if !world_unsigned_before(begin, start) && world_unsigned_before(begin, end) {
+                shadow = sync_load(wrapping(row + I64{16}))
+                size = sync_load(wrapping(row + I64{24}))
+                sentry_words_remove(rows, at, I64{4})
                 break
             }
             at += I64{4}
         }
-        shared3.mutex_unlock(shared3.root10)
+        sync_mutex_unlock(sentry_root)
         if (shadow == I64{0}) { break }
-        alloc.jet_rt_free(shadow, size, I64{8})
+        jet_rt_free(shadow, size, I64{8})
     }
 }
 
@@ -742,50 +794,50 @@ shadow_drop: fn(start: I64, end: I64) {
 // in: a view made over raw storage (`mem.window`) and a foreign call's
 // pointer may write it where no raw access is seen.
 #Export(c) jet_rt_sentry_initialize: fn(start: I64, bytes: I64) {
-    if (watch2 == I64{0} || start == I64{0} || bytes <= I64{0}) {
+    if (sentry_watch == I64{0} || start == I64{0} || bytes <= I64{0}) {
         return
     }
-    end: range_end(start, bytes)
-    shared3.mutex_lock(shared3.root10)
-    rows: wrapping(shared3.root10 + I64{112})
+    end: sentry_range_end(start, bytes)
+    sync_mutex_lock(sentry_root)
+    rows: wrapping(sentry_root + I64{112})
     ^at: I64{0}
-    loop at < shared3.sync_load(rows) {
-        row: wrapping(shared3.sync_load(wrapping(rows + I64{16})) + at * I64{8})
-        shadow_mark(row, start, end)
+    loop at < sync_load(rows) {
+        row: wrapping(sync_load(wrapping(rows + I64{16})) + at * I64{8})
+        sentry_shadow_mark(row, start, end)
         at += I64{4}
     }
-    shared3.mutex_unlock(shared3.root10)
+    sync_mutex_unlock(sentry_root)
 }
 
 // The part of `start ..< end` inside the shadow row's storage, as the
 // offsets `from ..< upto` from its start; `upto` is 0 when they do not
 // overlap.
-shadow_from: fn(row: I64, start: I64) -> I64 {
-    begin: shared3.sync_load(row)
-    if shared3.unsigned_before(start, begin) { I64{0} } else { wrapping(start - begin) }
+sentry_shadow_from: fn(row: I64, start: I64) -> I64 {
+    begin: sync_load(row)
+    if world_unsigned_before(start, begin) { I64{0} } else { wrapping(start - begin) }
 }
 
-shadow_upto: fn(row: I64, start: I64, end: I64) -> I64 {
-    begin: shared3.sync_load(row)
-    length: shared3.sync_load(wrapping(row + I64{8}))
-    limit: range_end(begin, length)
-    if (!shared3.unsigned_before(start, limit) || !shared3.unsigned_before(begin, end)) { return I64{0} }
-    if shared3.unsigned_before(limit, end) { length } else { wrapping(end - begin) }
+sentry_shadow_upto: fn(row: I64, start: I64, end: I64) -> I64 {
+    begin: sync_load(row)
+    length: sync_load(wrapping(row + I64{8}))
+    limit: sentry_range_end(begin, length)
+    if (!world_unsigned_before(start, limit) || !world_unsigned_before(begin, end)) { return I64{0} }
+    if world_unsigned_before(limit, end) { length } else { wrapping(end - begin) }
 }
 
-shadow_mark: fn(row: I64, start: I64, end: I64) {
-    from: shadow_from(row, start)
-    upto: shadow_upto(row, start, end)
-    if (upto > from) { raw_words.jet_rt_mem_fill_bytes(wrapping(shared3.sync_load(wrapping(row + I64{16})) + from), I64{1}, upto - from) }
+sentry_shadow_mark: fn(row: I64, start: I64, end: I64) {
+    from: sentry_shadow_from(row, start)
+    upto: sentry_shadow_upto(row, start, end)
+    if (upto > from) { jet_rt_mem_fill_bytes(wrapping(sync_load(wrapping(row + I64{16})) + from), I64{1}, upto - from) }
 }
 
 #Export(c) jet_rt_sentry_register_owned_allocation: fn(owner: I64, start: I64, bytes: I64) {
-    register4(owner, I64{0}, start, bytes)
+    sentry_register(owner, I64{0}, start, bytes)
 }
 
 #Export(c) jet_rt_sentry_register_stack_allocation: fn(start: I64, bytes: I64) {
-    frame: current_frame()
-    if (frame != I64{0}) { register4(I64{0}, frame, start, bytes) }
+    frame: sentry_current_frame()
+    if (frame != I64{0}) { sentry_register(I64{0}, frame, start, bytes) }
 }
 
 #Export(c) jet_rt_sentry_stack_address_of: fn(start: I64, bytes: I64) -> I64 {
@@ -794,19 +846,19 @@ shadow_mark: fn(row: I64, start: I64, end: I64) {
 }
 
 #Export(c) jet_rt_sentry_quarantine_owner: fn(owner: I64) {
-    if !available2() {
+    if !sentry_available() {
         return
     }
-    shared3.mutex_lock(shared3.root10)
+    sync_mutex_lock(sentry_root)
     sentry_index_sync()
-    header: wrapping(shared3.root10 + I64{40})
-    data_value: shared3.sync_load(wrapping(header + I64{16}))
+    header: wrapping(sentry_root + I64{40})
+    data_value: sync_load(wrapping(header + I64{16}))
     ^changed: false
     ^at: I64{0}
-    loop at < shared3.sync_load(header) {
+    loop at < sync_load(header) {
         row: wrapping(data_value + at * I64{8})
-        if (shared3.sync_load(wrapping(row + I64{24})) == owner && shared3.sync_load(wrapping(row + I64{16})) != I64{0}) {
-            shared3.sync_store(wrapping(row + I64{16}), I64{0})
+        if (sync_load(wrapping(row + I64{24})) == owner && sync_load(wrapping(row + I64{16})) != I64{0}) {
+            sync_store(wrapping(row + I64{16}), I64{0})
             changed = true
         }
         at += I64{5}
@@ -815,51 +867,51 @@ shadow_mark: fn(row: I64, start: I64, end: I64) {
         sentry_live_rebuild()
         sentry_bump_epoch()
     }
-    shared3.mutex_unlock(shared3.root10)
+    sync_mutex_unlock(sentry_root)
 }
 
 #Export(c) jet_rt_sentry_quarantine: fn(start: I64, bytes: I64) {
-    if (!available2() || start == I64{0}) {
+    if (!sentry_available() || start == I64{0}) {
         return
     }
-    shadow_drop(start, range_end(start, I64{1}))
-    shared3.mutex_lock(shared3.root10)
+    sentry_shadow_drop(start, sentry_range_end(start, I64{1}))
+    sync_mutex_lock(sentry_root)
     sentry_index_sync()
-    heap: wrapping(shared3.root10 + I64{40})
-    data_value: shared3.sync_load(wrapping(heap + I64{16}))
+    heap: wrapping(sentry_root + I64{40})
+    data_value: sync_load(wrapping(heap + I64{16}))
     ^poisoned: false
-    if (shared3.sync_load(wrapping(shared3.root10 + LIVE_OVERLAP)) == I64{0}) {
+    if (sync_load(wrapping(sentry_root + SENTRY_LIVE_OVERLAP)) == I64{0}) {
         row_at: sentry_live_remove(start)
         if (row_at >= I64{0}) {
             row: wrapping(data_value + row_at * I64{8})
-            if (shared3.sync_load(row) == start && shared3.sync_load(wrapping(row + I64{16})) != I64{0}) {
-                shared3.sync_store(wrapping(row + I64{16}), I64{0})
+            if (sync_load(row) == start && sync_load(wrapping(row + I64{16})) != I64{0}) {
+                sync_store(wrapping(row + I64{16}), I64{0})
                 poisoned = true
             }
         }
     } else {
         ^at: I64{0}
-        loop at < shared3.sync_load(heap) {
+        loop at < sync_load(heap) {
             row: data_value + at * I64{8}
-            if (shared3.sync_load(row) == start && shared3.sync_load(wrapping(row + I64{16})) != I64{0}) {
-                shared3.sync_store(wrapping(row + I64{16}), I64{0})
+            if (sync_load(row) == start && sync_load(wrapping(row + I64{16})) != I64{0}) {
+                sync_store(wrapping(row + I64{16}), I64{0})
                 poisoned = true
             }
             at += I64{5}
         }
     }
-    live: wrapping(shared3.root10 + I64{88})
-    frames: shared3.sync_load(wrapping(live + I64{16}))
+    live: wrapping(sentry_root + I64{88})
+    frames: sync_load(wrapping(live + I64{16}))
     ^index: I64{0}
-    loop index < shared3.sync_load(live) {
-        header: wrapping(shared3.sync_load(wrapping(frames + index * I64{8})) + I64{8})
-        rows: shared3.sync_load(wrapping(header + I64{16}))
+    loop index < sync_load(live) {
+        header: wrapping(sync_load(wrapping(frames + index * I64{8})) + I64{8})
+        rows: sync_load(wrapping(header + I64{16}))
         ^at: I64{0}
-        loop at < shared3.sync_load(header) {
+        loop at < sync_load(header) {
             row: rows + at * I64{8}
-            if (shared3.sync_load(row) == start) {
-                expire(start, shared3.sync_load(wrapping(row + I64{8})), shared3.sync_load(wrapping(row + I64{16})))
-                words_remove(header, at, I64{3})
+            if (sync_load(row) == start) {
+                sentry_expire(start, sync_load(wrapping(row + I64{8})), sync_load(wrapping(row + I64{16})))
+                sentry_words_remove(header, at, I64{3})
                 poisoned = true
             } else { at += I64{3} }
         }
@@ -869,11 +921,11 @@ shadow_mark: fn(row: I64, start: I64, end: I64) {
         sentry_bump_epoch()
         ^at: I64{0}
         loop at < bytes {
-            shared3.put3(wrapping(start + at), I64{221})
+            trap_put(wrapping(start + at), I64{221})
             at += I64{1}
         }
     }
-    shared3.mutex_unlock(shared3.root10)
+    sync_mutex_unlock(sentry_root)
 }
 
 // `core.mem.free_raw`'s release of the block at `pointer` (`size` bytes at
@@ -886,45 +938,45 @@ shadow_mark: fn(row: I64, start: I64, end: I64) {
 // hardened profile, or with no memory for the ring, the block is released
 // at once.
 #Export(c) jet_rt_sentry_park: fn(pointer: I64, size: I64, align: I64) {
-    if (watch2 == I64{0} || pointer == I64{0}) {
-        alloc.jet_rt_free(pointer, size, align)
+    if (sentry_watch == I64{0} || pointer == I64{0}) {
+        jet_rt_free(pointer, size, align)
         return
     }
-    ^ring: shared3.sync_load(wrapping(shared3.root10 + I64{192}))
+    ^ring: sync_load(wrapping(sentry_root + I64{192}))
     if (ring == I64{0}) {
-        shared3.check_own_enter()
-        made: alloc.jet_rt_alloc_try(PARK_SLOTS * I64{24}, I64{8})
-        shared3.check_own_leave()
-        if (made != I64{0}) { shared3.zero3(made, PARK_SLOTS * I64{24}) }
-        shared3.mutex_lock(shared3.root10)
-        ring = shared3.sync_load(wrapping(shared3.root10 + I64{192}))
-        if (ring == I64{0}) { shared3.sync_store(wrapping(shared3.root10 + I64{192}), made) }
-        shared3.mutex_unlock(shared3.root10)
+        alloc_check_own_enter()
+        made: jet_rt_alloc_try(SENTRY_PARK_SLOTS * I64{24}, I64{8})
+        alloc_check_own_leave()
+        if (made != I64{0}) { thread_zero(made, SENTRY_PARK_SLOTS * I64{24}) }
+        sync_mutex_lock(sentry_root)
+        ring = sync_load(wrapping(sentry_root + I64{192}))
+        if (ring == I64{0}) { sync_store(wrapping(sentry_root + I64{192}), made) }
+        sync_mutex_unlock(sentry_root)
         // A ring another release stored first wins; this one goes back.
-        if (ring != I64{0} && made != I64{0}) { alloc.jet_rt_free(made, PARK_SLOTS * I64{24}, I64{8}) }
+        if (ring != I64{0} && made != I64{0}) { jet_rt_free(made, SENTRY_PARK_SLOTS * I64{24}, I64{8}) }
         if (ring == I64{0}) { ring = made }
     }
     if (ring == I64{0}) {
-        alloc.jet_rt_free(pointer, size, align)
+        jet_rt_free(pointer, size, align)
         return
     }
     ^evicted: I64{0}
     ^evicted_size: I64{0}
     ^evicted_align: I64{0}
-    shared3.mutex_lock(shared3.root10)
-    count: shared3.sync_load(wrapping(shared3.root10 + I64{200}))
-    row: wrapping(ring + (count & wrapping(PARK_SLOTS - I64{1})) * I64{24})
-    if (count >= PARK_SLOTS) {
-        evicted = shared3.sync_load(row)
-        evicted_size = shared3.sync_load(wrapping(row + I64{8}))
-        evicted_align = shared3.sync_load(wrapping(row + I64{16}))
+    sync_mutex_lock(sentry_root)
+    count: sync_load(wrapping(sentry_root + I64{200}))
+    row: wrapping(ring + (count & wrapping(SENTRY_PARK_SLOTS - I64{1})) * I64{24})
+    if (count >= SENTRY_PARK_SLOTS) {
+        evicted = sync_load(row)
+        evicted_size = sync_load(wrapping(row + I64{8}))
+        evicted_align = sync_load(wrapping(row + I64{16}))
     }
-    shared3.sync_store(row, pointer)
-    shared3.sync_store(wrapping(row + I64{8}), size)
-    shared3.sync_store(wrapping(row + I64{16}), align)
-    shared3.sync_store(wrapping(shared3.root10 + I64{200}), wrapping(count + I64{1}))
-    shared3.mutex_unlock(shared3.root10)
-    if (evicted != I64{0}) { alloc.jet_rt_free(evicted, evicted_size, evicted_align) }
+    sync_store(row, pointer)
+    sync_store(wrapping(row + I64{8}), size)
+    sync_store(wrapping(row + I64{16}), align)
+    sync_store(wrapping(sentry_root + I64{200}), wrapping(count + I64{1}))
+    sync_mutex_unlock(sentry_root)
+    if (evicted != I64{0}) { jet_rt_free(evicted, evicted_size, evicted_align) }
 }
 
 // `core.mem.unmapping`'s route: the pages `start ..< start + bytes` of a
@@ -936,48 +988,48 @@ shadow_mark: fn(row: I64, start: I64, end: I64) {
 // therefore a provenance fault (R0801), and the kernel may map the
 // addresses again.
 #Export(c) jet_rt_sentry_unmap: fn(start: I64, bytes: I64) {
-    if (!available2() || start == I64{0} || bytes <= I64{0}) {
+    if (!sentry_available() || start == I64{0} || bytes <= I64{0}) {
         return
     }
-    end: range_end(start, bytes)
-    shadow_drop(start, end)
-    shared3.mutex_lock(shared3.root10)
+    end: sentry_range_end(start, bytes)
+    sentry_shadow_drop(start, end)
+    sync_mutex_lock(sentry_root)
     sentry_index_sync()
-    heap: wrapping(shared3.root10 + I64{40})
+    heap: wrapping(sentry_root + I64{40})
     ^changed: false
     ^at: I64{0}
-    loop at < shared3.sync_load(heap) {
-        row: wrapping(shared3.sync_load(wrapping(heap + I64{16})) + at * I64{8})
-        begin: shared3.sync_load(row)
-        limit: range_end(begin, shared3.sync_load(wrapping(row + I64{8})))
-        live: shared3.sync_load(wrapping(row + I64{16})) != I64{0}
-        if !live || !shared3.unsigned_before(begin, end) || !shared3.unsigned_before(start, limit) {
+    loop at < sync_load(heap) {
+        row: wrapping(sync_load(wrapping(heap + I64{16})) + at * I64{8})
+        begin: sync_load(row)
+        limit: sentry_range_end(begin, sync_load(wrapping(row + I64{8})))
+        live: sync_load(wrapping(row + I64{16})) != I64{0}
+        if !live || !world_unsigned_before(begin, end) || !world_unsigned_before(start, limit) {
             at += I64{5}
             skip
         }
         changed = true
-        head: shared3.unsigned_before(begin, start)
-        tail: shared3.unsigned_before(end, limit)
+        head: world_unsigned_before(begin, start)
+        tail: world_unsigned_before(end, limit)
         if !head && !tail {
-            words_remove(heap, at, I64{5})
+            sentry_words_remove(heap, at, I64{5})
             skip
         }
         if head {
-            shared3.sync_store(wrapping(row + I64{8}), wrapping(start - begin))
+            sync_store(wrapping(row + I64{8}), wrapping(start - begin))
             if tail {
-                owner: shared3.sync_load(wrapping(row + I64{24}))
-                sequence: shared3.sync_load(wrapping(row + I64{32}))
-                shared3.check_own_enter()
-                shared3.words_push(heap, end)
-                shared3.words_push(heap, wrapping(limit - end))
-                shared3.words_push(heap, I64{1})
-                shared3.words_push(heap, owner)
-                shared3.words_push(heap, sequence)
-                shared3.check_own_leave()
+                owner: sync_load(wrapping(row + I64{24}))
+                sequence: sync_load(wrapping(row + I64{32}))
+                alloc_check_own_enter()
+                scheduler_words_push(heap, end)
+                scheduler_words_push(heap, wrapping(limit - end))
+                scheduler_words_push(heap, I64{1})
+                scheduler_words_push(heap, owner)
+                scheduler_words_push(heap, sequence)
+                alloc_check_own_leave()
             }
         } else {
-            shared3.sync_store(row, end)
-            shared3.sync_store(wrapping(row + I64{8}), wrapping(limit - end))
+            sync_store(row, end)
+            sync_store(wrapping(row + I64{8}), wrapping(limit - end))
         }
         at += I64{5}
     }
@@ -985,12 +1037,12 @@ shadow_mark: fn(row: I64, start: I64, end: I64) {
         sentry_live_rebuild()
         sentry_bump_epoch()
     }
-    shared3.mutex_unlock(shared3.root10)
+    sync_mutex_unlock(sentry_root)
 }
 
-range_end: fn(start: I64, length: I64) -> I64 {
+sentry_range_end: fn(start: I64, length: I64) -> I64 {
     end: wrapping(start + length)
-    if shared3.unsigned_before(end, start) { I64{-1} } else { end }
+    if world_unsigned_before(end, start) { I64{-1} } else { end }
 }
 
 // Return raw facts: 0 valid, 1 provenance, 2 heap expired, 3 alignment,
@@ -1001,24 +1053,24 @@ range_end: fn(start: I64, length: I64) -> I64 {
 // The hardened checks (sentry_guard) add 6 double release, 7 data race,
 // 8 uninitialized read and 9 write through an alias of a lent view.
 #Export(c) jet_rt_sentry_check: fn(start: I64, bytes: I64, alignment: I64, strict: I64) -> I64 {
-    checked_fault(classify(start, bytes, alignment, strict), start, alignment)
+    sentry_checked_fault(sentry_classify(start, bytes, alignment, strict), start, alignment)
 }
 
-classify: fn(start: I64, bytes: I64, alignment: I64, strict: I64) -> I64 {
-    base: shared3.base2()
-    if (shared3.sync_load(wrapping(base + I64{128})) == I64{0}) { return I64{0} }
+sentry_classify: fn(start: I64, bytes: I64, alignment: I64, strict: I64) -> I64 {
+    base: thread_base()
+    if (sync_load(wrapping(base + I64{128})) == I64{0}) { return I64{0} }
     length: if (bytes == I64{0}) { I64{1} } else { bytes }
     align: if (alignment == I64{0}) { I64{1} } else { alignment }
     end: wrapping(start + length)
-    overflow: shared3.unsigned_before(end, start)
+    overflow: world_unsigned_before(end, start)
     // Lock-free O(1) fast path: if this thread's 4-slot MRU cache holds a live
     // range stamped with the current revoke epoch covering [start, end), the
     // access is live without taking sentry_root's mutex.
     if !overflow {
-        epoch: shared3.sync_load(wrapping(shared3.root10 + REVOKE_EPOCH))
-        if (epoch != I64{0} && (shared3.sync_load(wrapping(shared3.root10 + I64{40})) != I64{0} || shared3.sync_load(wrapping(shared3.root10 + I64{88})) != I64{0})) {
+        epoch: sync_load(wrapping(sentry_root + SENTRY_REVOKE_EPOCH))
+        if (epoch != I64{0} && (sync_load(wrapping(sentry_root + I64{40})) != I64{0} || sync_load(wrapping(sentry_root + I64{88})) != I64{0})) {
             if sentry_tcb_cache_hit(base, epoch, start, end) {
-                return if (remainder2(start, align) != I64{0}) { I64{3} } else { I64{0} }
+                return if (sentry_remainder(start, align) != I64{0}) { I64{3} } else { I64{0} }
             }
         }
     }
@@ -1027,38 +1079,38 @@ classify: fn(start: I64, bytes: I64, alignment: I64, strict: I64) -> I64 {
     ^expired: I64{0}
     ^newest: I64{0}
     ^live_newest: I64{0}
-    shared3.mutex_lock(shared3.root10)
+    sync_mutex_lock(sentry_root)
     sentry_index_sync()
     // O(log N) live-heap fast path (when live heap ranges are pairwise disjoint).
-    if (!overflow && shared3.sync_load(wrapping(shared3.root10 + LIVE_OVERLAP)) == I64{0}) {
+    if (!overflow && sync_load(wrapping(sentry_root + SENTRY_LIVE_OVERLAP)) == I64{0}) {
         hit: sentry_live_covers(start, end)
         if (hit != I64{0}) {
-            hit_begin: shared3.sync_load(hit)
-            hit_limit: shared3.sync_load(wrapping(hit + I64{8}))
-            epoch: shared3.sync_load(wrapping(shared3.root10 + REVOKE_EPOCH))
-            shared3.mutex_unlock(shared3.root10)
+            hit_begin: sync_load(hit)
+            hit_limit: sync_load(wrapping(hit + I64{8}))
+            epoch: sync_load(wrapping(sentry_root + SENTRY_REVOKE_EPOCH))
+            sync_mutex_unlock(sentry_root)
             sentry_tcb_cache_put(base, epoch, hit_begin, hit_limit)
-            return if (remainder2(start, align) != I64{0}) { I64{3} } else { I64{0} }
+            return if (sentry_remainder(start, align) != I64{0}) { I64{3} } else { I64{0} }
         }
         // Check live stack frames before falling back to fault classification.
-        frames_fast: wrapping(shared3.root10 + I64{88})
-        frame_count: shared3.sync_load(frames_fast)
+        frames_fast: wrapping(sentry_root + I64{88})
+        frame_count: sync_load(frames_fast)
         if (frame_count != I64{0}) {
-            entries_fast: shared3.sync_load(wrapping(frames_fast + I64{16}))
+            entries_fast: sync_load(wrapping(frames_fast + I64{16}))
             ^fidx: I64{0}
             loop fidx < frame_count {
-                rows_fast: wrapping(shared3.sync_load(wrapping(entries_fast + fidx * I64{8})) + I64{8})
-                data_fast: shared3.sync_load(wrapping(rows_fast + I64{16}))
+                rows_fast: wrapping(sync_load(wrapping(entries_fast + fidx * I64{8})) + I64{8})
+                data_fast: sync_load(wrapping(rows_fast + I64{16}))
                 ^fat: I64{0}
-                loop fat < shared3.sync_load(rows_fast) {
+                loop fat < sync_load(rows_fast) {
                     frow: wrapping(data_fast + fat * I64{8})
-                    fbegin: shared3.sync_load(frow)
-                    flimit: range_end(fbegin, shared3.sync_load(wrapping(frow + I64{8})))
-                    if (!shared3.unsigned_before(start, fbegin) && !shared3.unsigned_before(flimit, end)) {
-                        epoch: shared3.sync_load(wrapping(shared3.root10 + REVOKE_EPOCH))
-                        shared3.mutex_unlock(shared3.root10)
+                    fbegin: sync_load(frow)
+                    flimit: sentry_range_end(fbegin, sync_load(wrapping(frow + I64{8})))
+                    if (!world_unsigned_before(start, fbegin) && !world_unsigned_before(flimit, end)) {
+                        epoch: sync_load(wrapping(sentry_root + SENTRY_REVOKE_EPOCH))
+                        sync_mutex_unlock(sentry_root)
                         sentry_tcb_cache_put(base, epoch, fbegin, flimit)
-                        return if (remainder2(start, align) != I64{0}) { I64{3} } else { I64{0} }
+                        return if (sentry_remainder(start, align) != I64{0}) { I64{3} } else { I64{0} }
                     }
                     fat += I64{3}
                 }
@@ -1066,87 +1118,87 @@ classify: fn(start: I64, bytes: I64, alignment: I64, strict: I64) -> I64 {
             }
         }
     }
-    header: wrapping(shared3.root10 + I64{40})
-    data_value: shared3.sync_load(wrapping(header + I64{16}))
+    header: wrapping(sentry_root + I64{40})
+    data_value: sync_load(wrapping(header + I64{16}))
     ^at: I64{0}
-    loop at < shared3.sync_load(header) {
+    loop at < sync_load(header) {
         row: data_value + at * I64{8}
-        begin: shared3.sync_load(row)
-        limit: range_end(begin, shared3.sync_load(wrapping(row + I64{8})))
-        inside: !shared3.unsigned_before(start, begin)
-        if (shared3.sync_load(wrapping(row + I64{16})) != I64{0}) {
-            if inside && !shared3.unsigned_before(limit, start) {
+        begin: sync_load(row)
+        limit: sentry_range_end(begin, sync_load(wrapping(row + I64{8})))
+        inside: !world_unsigned_before(start, begin)
+        if (sync_load(wrapping(row + I64{16})) != I64{0}) {
+            if inside && !world_unsigned_before(limit, start) {
                 starts_live = true
-                if shared3.unsigned_before(live_newest, shared3.sync_load(wrapping(row + I64{32}))) {
-                    live_newest = shared3.sync_load(wrapping(row + I64{32}))
+                if world_unsigned_before(live_newest, sync_load(wrapping(row + I64{32}))) {
+                    live_newest = sync_load(wrapping(row + I64{32}))
                 }
             }
-            if inside && !overflow && !shared3.unsigned_before(limit, end) { live = true }
+            if inside && !overflow && !world_unsigned_before(limit, end) { live = true }
         } else {
-            sequence: shared3.sync_load(wrapping(row + I64{32}))
-            if (inside && shared3.unsigned_before(start, limit) && (expired == I64{0} || shared3.unsigned_before(newest, sequence))) {
+            sequence: sync_load(wrapping(row + I64{32}))
+            if (inside && world_unsigned_before(start, limit) && (expired == I64{0} || world_unsigned_before(newest, sequence))) {
                 expired = I64{2}
                 newest = sequence
             }
         }
         at += I64{5}
     }
-    frames: wrapping(shared3.root10 + I64{88})
-    entries: shared3.sync_load(wrapping(frames + I64{16}))
+    frames: wrapping(sentry_root + I64{88})
+    entries: sync_load(wrapping(frames + I64{16}))
     ^index: I64{0}
-    loop index < shared3.sync_load(frames) {
-        rows: wrapping(shared3.sync_load(wrapping(entries + index * I64{8})) + I64{8})
-        data_frame: shared3.sync_load(wrapping(rows + I64{16}))
+    loop index < sync_load(frames) {
+        rows: wrapping(sync_load(wrapping(entries + index * I64{8})) + I64{8})
+        data_frame: sync_load(wrapping(rows + I64{16}))
         at = I64{0}
-        loop at < shared3.sync_load(rows) {
+        loop at < sync_load(rows) {
             row: data_frame + at * I64{8}
-            begin: shared3.sync_load(row)
-            limit: range_end(begin, shared3.sync_load(wrapping(row + I64{8})))
-            inside: !shared3.unsigned_before(start, begin)
-            if inside && !shared3.unsigned_before(limit, start) {
+            begin: sync_load(row)
+            limit: sentry_range_end(begin, sync_load(wrapping(row + I64{8})))
+            inside: !world_unsigned_before(start, begin)
+            if inside && !world_unsigned_before(limit, start) {
                 starts_live = true
-                if shared3.unsigned_before(live_newest, shared3.sync_load(wrapping(row + I64{16}))) {
-                    live_newest = shared3.sync_load(wrapping(row + I64{16}))
+                if world_unsigned_before(live_newest, sync_load(wrapping(row + I64{16}))) {
+                    live_newest = sync_load(wrapping(row + I64{16}))
                 }
             }
-            if inside && !overflow && !shared3.unsigned_before(limit, end) { live = true }
+            if inside && !overflow && !world_unsigned_before(limit, end) { live = true }
             at += I64{3}
         }
         index += I64{1}
     }
-    expired_rows: wrapping(shared3.root10 + I64{64})
-    expired_data: shared3.sync_load(wrapping(expired_rows + I64{16}))
+    expired_rows: wrapping(sentry_root + I64{64})
+    expired_data: sync_load(wrapping(expired_rows + I64{16}))
     at = I64{0}
-    loop at < shared3.sync_load(expired_rows) {
+    loop at < sync_load(expired_rows) {
         row: expired_data + at * I64{8}
-        begin: shared3.sync_load(row)
-        limit: range_end(begin, shared3.sync_load(wrapping(row + I64{8})))
-        sequence: shared3.sync_load(wrapping(row + I64{16}))
-        if (!shared3.unsigned_before(start, begin) && shared3.unsigned_before(start, limit) && (expired == I64{0} || shared3.unsigned_before(newest, sequence))) {
+        begin: sync_load(row)
+        limit: sentry_range_end(begin, sync_load(wrapping(row + I64{8})))
+        sequence: sync_load(wrapping(row + I64{16}))
+        if (!world_unsigned_before(start, begin) && world_unsigned_before(start, limit) && (expired == I64{0} || world_unsigned_before(newest, sequence))) {
             expired = I64{4}
             newest = sequence
         }
         at += I64{3}
     }
-    shared3.mutex_unlock(shared3.root10)
+    sync_mutex_unlock(sentry_root)
     if {
-        live -> (if (remainder2(start, align) != I64{0}) { I64{3} } else { I64{0} })
-        (expired != I64{0} && !(starts_live && shared3.unsigned_before(newest, live_newest))) -> expired
-        starts_live -> (if (remainder2(start, align) != I64{0}) { I64{3} } else { I64{5} })
+        live -> (if (sentry_remainder(start, align) != I64{0}) { I64{3} } else { I64{0} })
+        (expired != I64{0} && !(starts_live && world_unsigned_before(newest, live_newest))) -> expired
+        starts_live -> (if (sentry_remainder(start, align) != I64{0}) { I64{3} } else { I64{5} })
         (strict != I64{0} || start == I64{0} || overflow) -> I64{1}
-        else -> (if (remainder2(start, align) != I64{0}) { I64{3} } else { I64{0} })
+        else -> (if (sentry_remainder(start, align) != I64{0}) { I64{3} } else { I64{0} })
     }
 }
 
 // Each detected fault is observed, even if the caller returns
 // it instead of stopping. Classification is complete and its lock is released.
-checked_fault: fn(fault: I64, start: I64, alignment: I64) -> I64 {
+sentry_checked_fault: fn(fault: I64, start: I64, alignment: I64) -> I64 {
     if (fault == I64{0}) { return fault }
-    gate: gate_name()
-    detail: detail2(fault, start, alignment)
-    shared3.sentry_ledger(fault, gate, detail)
-    shared3.via_jet_rt_string_drop(gate)
-    shared3.via_jet_rt_string_drop(detail)
+    gate: sentry_gate_name()
+    detail: sentry_detail(fault, start, alignment)
+    sentry_ledger(fault, gate, detail)
+    jet_rt_string_drop(gate)
+    jet_rt_string_drop(detail)
     fault
 }
 
@@ -1155,10 +1207,10 @@ checked_fault: fn(fault: I64, start: I64, alignment: I64) -> I64 {
 // `site_file` (`site_file_len` bytes); 0 when the caller has no source
 // location, and the report then names the gate's line alone.
 #Export(c) jet_rt_sentry_read: fn(start: I64, bytes: I64, alignment: I64, site: I64, site_file: I64, site_file_len: I64) -> I64 {
-    if (shared3.sync_load(wrapping(shared3.base2() + I64{128})) == I64{0}) { return start }
-    fault: guard3(start, bytes, alignment, I64{1}, MODE_READ)
+    if (sync_load(wrapping(thread_base() + I64{128})) == I64{0}) { return start }
+    fault: sentry_guard(start, bytes, alignment, I64{1}, SENTRY_MODE_READ)
     if (fault != I64{0}) {
-        stop3(fault, start, alignment, I64{0}, false, shared3.services_msg_sentry_read(), site, site_file, site_file_len)
+        sentry_stop(fault, start, alignment, I64{0}, false, services_msg_sentry_read(), site, site_file, site_file_len)
         return I64{0}
     }
     start
@@ -1169,10 +1221,10 @@ checked_fault: fn(fault: I64, start: I64, alignment: I64) -> I64 {
 // (SENTRY_MODE_READ and its siblings), whose fault report names the
 // operation, the static text at `operation` (`operation_len` bytes).
 #Export(c) jet_rt_sentry_access: fn(start: I64, bytes: I64, alignment: I64, operation: I64, operation_len: I64, site: I64, site_file: I64, site_file_len: I64, mode: I64) -> I64 {
-    if (shared3.sync_load(wrapping(shared3.base2() + I64{128})) == I64{0}) { return start }
-    fault: guard3(start, bytes, alignment, I64{1}, mode)
+    if (sync_load(wrapping(thread_base() + I64{128})) == I64{0}) { return start }
+    fault: sentry_guard(start, bytes, alignment, I64{1}, mode)
     if (fault != I64{0}) {
-        stop3(fault, start, alignment, I64{0}, false, shared3.rt_text_copy(operation, operation_len), site, site_file, site_file_len)
+        sentry_stop(fault, start, alignment, I64{0}, false, rt_text_copy(operation, operation_len), site, site_file, site_file_len)
         return I64{0}
     }
     start
@@ -1185,41 +1237,41 @@ checked_fault: fn(fault: I64, start: I64, alignment: I64) -> I64 {
 // fault, except from a frame entered after the lend, which reached them
 // through the lent view.
 #Export(c) jet_rt_sentry_lend: fn(start: I64, bytes: I64, alignment: I64, operation: I64, operation_len: I64, site: I64, site_file: I64, site_file_len: I64, depth: I64) -> I64 {
-    if (shared3.sync_load(wrapping(shared3.base2() + I64{128})) == I64{0}) { return start }
-    fault: guard3(start, bytes, alignment, I64{1}, MODE_WRITE)
+    if (sync_load(wrapping(thread_base() + I64{128})) == I64{0}) { return start }
+    fault: sentry_guard(start, bytes, alignment, I64{1}, SENTRY_MODE_WRITE)
     if (fault != I64{0}) {
-        stop3(fault, start, alignment, I64{0}, false, shared3.rt_text_copy(operation, operation_len), site, site_file, site_file_len)
+        sentry_stop(fault, start, alignment, I64{0}, false, rt_text_copy(operation, operation_len), site, site_file, site_file_len)
         return I64{0}
     }
-    if (watch2 == I64{0}) { return start }
-    frame: current_frame()
-    id: if (frame == I64{0}) { I64{0} } else { shared3.sync_load(frame) }
-    actor: actor2()
-    shared3.mutex_lock(shared3.root10)
-    lends: wrapping(shared3.root10 + I64{136})
-    shared3.check_own_enter()
-    shared3.words_push(lends, start)
-    shared3.words_push(lends, range_end(start, if (bytes == I64{0}) { I64{1} } else { bytes }))
-    shared3.words_push(lends, actor)
-    shared3.words_push(lends, id)
-    shared3.words_push(lends, depth)
-    shared3.check_own_leave()
-    shared3.mutex_unlock(shared3.root10)
+    if (sentry_watch == I64{0}) { return start }
+    frame: sentry_current_frame()
+    id: if (frame == I64{0}) { I64{0} } else { sync_load(frame) }
+    actor: sentry_actor()
+    sync_mutex_lock(sentry_root)
+    lends: wrapping(sentry_root + I64{136})
+    alloc_check_own_enter()
+    scheduler_words_push(lends, start)
+    scheduler_words_push(lends, sentry_range_end(start, if (bytes == I64{0}) { I64{1} } else { bytes }))
+    scheduler_words_push(lends, actor)
+    scheduler_words_push(lends, id)
+    scheduler_words_push(lends, depth)
+    alloc_check_own_leave()
+    sync_mutex_unlock(sentry_root)
     start
 }
 
 // The statement at `depth` of the running frame ends: the lends this task
 // took in it, and in the statements inside it, end with it.
 #Export(c) jet_rt_sentry_lend_end: fn(depth: I64) {
-    if (watch2 == I64{0} || shared3.sync_load(wrapping(shared3.root10 + I64{136})) == I64{0}) {
+    if (sentry_watch == I64{0} || sync_load(wrapping(sentry_root + I64{136})) == I64{0}) {
         return
     }
-    frame: current_frame()
-    id: if (frame == I64{0}) { I64{0} } else { shared3.sync_load(frame) }
-    actor: actor2()
-    shared3.mutex_lock(shared3.root10)
-    lends_end(id, actor, depth)
-    shared3.mutex_unlock(shared3.root10)
+    frame: sentry_current_frame()
+    id: if (frame == I64{0}) { I64{0} } else { sync_load(frame) }
+    actor: sentry_actor()
+    sync_mutex_lock(sentry_root)
+    sentry_lends_end(id, actor, depth)
+    sync_mutex_unlock(sentry_root)
 }
 
 // A raw pointer handed to the foreign function `operation` of the foreign
@@ -1230,11 +1282,11 @@ checked_fault: fn(fault: I64, start: I64, alignment: I64) -> I64 {
 // component owns; storage the sentry knows must be live, unlent and not
 // raced, and a read-write edge requires its bytes written before C runs.
 #Export(c) jet_rt_sentry_foreign: fn(start: I64, bytes: I64, alignment: I64, operation: I64, operation_len: I64, component: I64, component_len: I64, site: I64, site_file: I64, site_file_len: I64, mode: I64) -> I64 {
-    if (start == I64{0} || bytes <= I64{0} || shared3.sync_load(wrapping(shared3.base2() + I64{128})) == I64{0}) { return start }
-    fault: guard3(start, bytes, alignment, I64{0}, mode)
+    if (start == I64{0} || bytes <= I64{0} || sync_load(wrapping(thread_base() + I64{128})) == I64{0}) { return start }
+    fault: sentry_guard(start, bytes, alignment, I64{0}, mode)
     if (fault != I64{0}) {
-        fenced: shared3.sync_load(wrapping(shared3.root10 + I64{8})) != I64{0}
-        stop3(fault, start, alignment, shared3.rt_text_copy(component, component_len), fenced, shared3.rt_text_copy(operation, operation_len), site, site_file, site_file_len)
+        fenced: sync_load(wrapping(sentry_root + I64{8})) != I64{0}
+        sentry_stop(fault, start, alignment, rt_text_copy(component, component_len), fenced, rt_text_copy(operation, operation_len), site, site_file, site_file_len)
         return I64{0}
     }
     start
@@ -1243,30 +1295,30 @@ checked_fault: fn(fault: I64, start: I64, alignment: I64) -> I64 {
 // The checks of one raw access in `mode`: the classification of
 // jet_rt_sentry_check, a second release named as one, and under the
 // hardened profile the watched-storage checks. The fault is observed.
-guard3: fn(start: I64, bytes: I64, alignment: I64, strict: I64, mode: I64) -> I64 {
-    ^fault: classify(start, bytes, alignment, strict)
-    if (fault == I64{2} && mode == MODE_RELEASE && released_at(start)) { fault = I64{6} }
-    if (fault == I64{0} && watch2 != I64{0}) { fault = watch_access(start, bytes, mode) }
-    checked_fault(fault, start, alignment)
+sentry_guard: fn(start: I64, bytes: I64, alignment: I64, strict: I64, mode: I64) -> I64 {
+    ^fault: sentry_classify(start, bytes, alignment, strict)
+    if (fault == I64{2} && mode == SENTRY_MODE_RELEASE && sentry_released_at(start)) { fault = I64{6} }
+    if (fault == I64{0} && sentry_watch != I64{0}) { fault = sentry_watch_access(start, bytes, mode) }
+    sentry_checked_fault(fault, start, alignment)
 }
 
 // Whether released heap storage starts exactly at `start`: a release of it
 // is a second release, not a release of some other storage's inside.
-released_at: fn(start: I64) -> Bool {
+sentry_released_at: fn(start: I64) -> Bool {
     ^found: false
-    shared3.mutex_lock(shared3.root10)
-    heap: wrapping(shared3.root10 + I64{40})
-    data_value: shared3.sync_load(wrapping(heap + I64{16}))
+    sync_mutex_lock(sentry_root)
+    heap: wrapping(sentry_root + I64{40})
+    data_value: sync_load(wrapping(heap + I64{16}))
     ^at: I64{0}
-    loop at < shared3.sync_load(heap) {
+    loop at < sync_load(heap) {
         row: data_value + at * I64{8}
-        if (shared3.sync_load(row) == start && shared3.sync_load(wrapping(row + I64{16})) == I64{0}) {
+        if (sync_load(row) == start && sync_load(wrapping(row + I64{16})) == I64{0}) {
             found = true
             break
         }
         at += I64{5}
     }
-    shared3.mutex_unlock(shared3.root10)
+    sync_mutex_unlock(sentry_root)
     found
 }
 
@@ -1274,43 +1326,43 @@ released_at: fn(start: I64) -> Bool {
 // write overlapping a lent view (9), then in each watched storage it
 // overlaps, a read of bytes never written (8) and an access racing another
 // task's (7).
-watch_access: fn(start: I64, bytes: I64, mode: I64) -> I64 {
-    watch_as(start, bytes, mode, actor2())
+sentry_watch_access: fn(start: I64, bytes: I64, mode: I64) -> I64 {
+    sentry_watch_as(start, bytes, mode, sentry_actor())
 }
 
 // sentry_watch_access by task `actor`.
-watch_as: fn(start: I64, bytes: I64, mode: I64, actor: I64) -> I64 {
-    end: range_end(start, if (bytes == I64{0}) { I64{1} } else { bytes })
-    writes: mode == MODE_WRITE || mode == MODE_RELEASE || mode == MODE_READ_WRITE
+sentry_watch_as: fn(start: I64, bytes: I64, mode: I64, actor: I64) -> I64 {
+    end: sentry_range_end(start, if (bytes == I64{0}) { I64{1} } else { bytes })
+    writes: mode == SENTRY_MODE_WRITE || mode == SENTRY_MODE_RELEASE || mode == SENTRY_MODE_READ_WRITE
     ^fault: I64{0}
-    shared3.mutex_lock(shared3.root10)
-    if writes { fault = lent2(start, end) }
-    rows: wrapping(shared3.root10 + I64{112})
-    if (fault == I64{0} && shared3.sync_load(rows) != I64{0}) {
+    sync_mutex_lock(sentry_root)
+    if writes { fault = sentry_lent(start, end) }
+    rows: wrapping(sentry_root + I64{112})
+    if (fault == I64{0} && sync_load(rows) != I64{0}) {
         // The access's place in the global order of events, and the
         // newest event its task took part in.
-        at_event: shared3.sync_load(wrapping(shared3.root10 + I64{160}))
-        last: shared3.sync_load(wrapping(actor_row(actor) + I64{8}))
+        at_event: sync_load(wrapping(sentry_root + I64{160}))
+        last: sync_load(wrapping(sentry_actor_row(actor) + I64{8}))
         ^at: I64{0}
-        loop fault == I64{0} && at < shared3.sync_load(rows) {
-            row: wrapping(shared3.sync_load(wrapping(rows + I64{16})) + at * I64{8})
-            fault = shadow_access(row, start, end, actor, at_event, last, mode)
+        loop fault == I64{0} && at < sync_load(rows) {
+            row: wrapping(sync_load(wrapping(rows + I64{16})) + at * I64{8})
+            fault = sentry_shadow_access(row, start, end, actor, at_event, last, mode)
             at += I64{4}
         }
     }
-    shared3.mutex_unlock(shared3.root10)
+    sync_mutex_unlock(sentry_root)
     fault
 }
 
 // 9 when `start ..< end` overlaps a lent view that no frame entered after
 // the lend holds `start` in. Runs under the lock.
-lent2: fn(start: I64, end: I64) -> I64 {
-    lends: wrapping(shared3.root10 + I64{136})
-    data_value: shared3.sync_load(wrapping(lends + I64{16}))
+sentry_lent: fn(start: I64, end: I64) -> I64 {
+    lends: wrapping(sentry_root + I64{136})
+    data_value: sync_load(wrapping(lends + I64{16}))
     ^at: I64{0}
-    loop at < shared3.sync_load(lends) {
+    loop at < sync_load(lends) {
         row: wrapping(data_value + at * I64{8})
-        if (shared3.unsigned_before(start, shared3.sync_load(wrapping(row + I64{8}))) && shared3.unsigned_before(shared3.sync_load(row), end) && !reborrowed(start, shared3.sync_load(wrapping(row + I64{24})))) {
+        if (world_unsigned_before(start, sync_load(wrapping(row + I64{8}))) && world_unsigned_before(sync_load(row), end) && !sentry_reborrowed(start, sync_load(wrapping(row + I64{24})))) {
             return I64{9}
         }
         at += I64{5}
@@ -1320,20 +1372,20 @@ lent2: fn(start: I64, end: I64) -> I64 {
 
 // Whether a live frame entered after the frame with unique id `id` holds
 // `start` in one of its ranges. Runs under the lock.
-reborrowed: fn(start: I64, id: I64) -> Bool {
-    frames: wrapping(shared3.root10 + I64{88})
-    entries: shared3.sync_load(wrapping(frames + I64{16}))
+sentry_reborrowed: fn(start: I64, id: I64) -> Bool {
+    frames: wrapping(sentry_root + I64{88})
+    entries: sync_load(wrapping(frames + I64{16}))
     ^index: I64{0}
-    loop index < shared3.sync_load(frames) {
-        frame: shared3.sync_load(wrapping(entries + index * I64{8}))
-        if shared3.unsigned_before(id, shared3.sync_load(frame)) {
+    loop index < sync_load(frames) {
+        frame: sync_load(wrapping(entries + index * I64{8}))
+        if world_unsigned_before(id, sync_load(frame)) {
             rows: wrapping(frame + I64{8})
-            data_frame: shared3.sync_load(wrapping(rows + I64{16}))
+            data_frame: sync_load(wrapping(rows + I64{16}))
             ^at: I64{0}
-            loop at < shared3.sync_load(rows) {
+            loop at < sync_load(rows) {
                 row: data_frame + at * I64{8}
-                begin: shared3.sync_load(row)
-                if (!shared3.unsigned_before(start, begin) && shared3.unsigned_before(start, range_end(begin, shared3.sync_load(wrapping(row + I64{8}))))) { return true }
+                begin: sync_load(row)
+                if (!world_unsigned_before(start, begin) && world_unsigned_before(start, sentry_range_end(begin, sync_load(wrapping(row + I64{8}))))) { return true }
                 at += I64{3}
             }
         }
@@ -1348,42 +1400,42 @@ reborrowed: fn(start: I64, id: I64) -> Bool {
 // event `last`) that another task's access is not ordered before
 // (sentry_ordered), one of the two a write, is 7; the access becomes the
 // granule's last reader or writer. Runs under the lock.
-shadow_access: fn(row: I64, start: I64, end: I64, actor: I64, at_event: I64, last: I64, mode: I64) -> I64 {
-    from: shadow_from(row, start)
-    upto: shadow_upto(row, start, end)
+sentry_shadow_access: fn(row: I64, start: I64, end: I64, actor: I64, at_event: I64, last: I64, mode: I64) -> I64 {
+    from: sentry_shadow_from(row, start)
+    upto: sentry_shadow_upto(row, start, end)
     if (upto <= from) { return I64{0} }
-    shadow: shared3.sync_load(wrapping(row + I64{16}))
-    if (mode == MODE_READ || mode == MODE_READ_WRITE) {
+    shadow: sync_load(wrapping(row + I64{16}))
+    if (mode == SENTRY_MODE_READ || mode == SENTRY_MODE_READ_WRITE) {
         ^at: from
         loop at < upto {
-            if (shared3.byte4(wrapping(shadow + at)) == I64{0}) { return I64{8} }
+            if (trap_byte(wrapping(shadow + at)) == I64{0}) { return I64{8} }
             at += I64{1}
         }
     }
-    if (mode == MODE_WRITE || mode == MODE_READ_WRITE) { shadow_mark(row, start, end) }
-    writes: mode == MODE_WRITE || mode == MODE_RELEASE || mode == MODE_READ_WRITE
-    states: wrapping(shadow + (wrapping(shared3.sync_load(wrapping(row + I64{8})) + I64{7}) >> I64{3}) * I64{8})
+    if (mode == SENTRY_MODE_WRITE || mode == SENTRY_MODE_READ_WRITE) { sentry_shadow_mark(row, start, end) }
+    writes: mode == SENTRY_MODE_WRITE || mode == SENTRY_MODE_RELEASE || mode == SENTRY_MODE_READ_WRITE
+    states: wrapping(shadow + (wrapping(sync_load(wrapping(row + I64{8})) + I64{7}) >> I64{3}) * I64{8})
     ^granule: from >> I64{3}
     end_granule: (upto - I64{1}) >> I64{3}
     loop granule <= end_granule {
         state: wrapping(states + granule * I64{32})
-        writer: shared3.sync_load(state)
-        if (writer != I64{0} && writer != actor && !ordered2(writer, shared3.sync_load(wrapping(state + I64{8})), last)) { return I64{7} }
-        reader: shared3.sync_load(wrapping(state + I64{16}))
-        if (writes && reader != I64{0} && reader != actor && !ordered2(reader, shared3.sync_load(wrapping(state + I64{24})), last)) { return I64{7} }
+        writer: sync_load(state)
+        if (writer != I64{0} && writer != actor && !sentry_ordered(writer, sync_load(wrapping(state + I64{8})), last)) { return I64{7} }
+        reader: sync_load(wrapping(state + I64{16}))
+        if (writes && reader != I64{0} && reader != actor && !sentry_ordered(reader, sync_load(wrapping(state + I64{24})), last)) { return I64{7} }
         if writes {
-            shared3.sync_store(state, actor)
-            shared3.sync_store(wrapping(state + I64{8}), at_event)
+            sync_store(state, actor)
+            sync_store(wrapping(state + I64{8}), at_event)
         } else {
-            shared3.sync_store(wrapping(state + I64{16}), actor)
-            shared3.sync_store(wrapping(state + I64{24}), at_event)
+            sync_store(wrapping(state + I64{16}), actor)
+            sync_store(wrapping(state + I64{24}), at_event)
         }
         granule += I64{1}
     }
     I64{0}
 }
 
-remainder2: fn(value: I64, divisor: I64) -> I64 {
+sentry_remainder: fn(value: I64, divisor: I64) -> I64 {
     if ((divisor & wrapping(divisor - I64{1})) == I64{0}) {
         return value & wrapping(divisor - I64{1})
     }
@@ -1392,7 +1444,7 @@ remainder2: fn(value: I64, divisor: I64) -> I64 {
     loop {
         // Modular doubling without overflowing an unsigned machine word.
         gap: wrapping(divisor - remainder)
-        remainder = if !shared3.unsigned_before(remainder, gap) { wrapping(remainder - gap) } else { wrapping(remainder + remainder) }
+        remainder = if !world_unsigned_before(remainder, gap) { wrapping(remainder - gap) } else { wrapping(remainder + remainder) }
         bit: (value >> shift) & I64{1}
         remainder = if (remainder == wrapping(divisor - I64{1}) && bit != I64{0}) { I64{0} } else { wrapping(remainder + bit) }
         if (shift == I64{0}) { break }
@@ -1401,13 +1453,25 @@ remainder2: fn(value: I64, divisor: I64) -> I64 {
     remainder
 }
 
-hex2: fn(text: I64, value: I64) {
+sentry_append_owned: fn(text: I64, suffix: I64) {
+    jet_rt_string_builder_push(text, suffix)
+    jet_rt_string_drop(suffix)
+}
+
+sentry_append_number: fn(text: I64, number: I64) {
+    scratch: scheduler_text_new(I64{20})
+    count: world_decimal(sync_load(scratch), number)
+    sync_store(wrapping(scratch + I64{8}), count)
+    sentry_append_owned(text, scratch)
+}
+
+sentry_hex: fn(text: I64, value: I64) {
     ^shift: I64{60}
     ^started: false
     loop {
         digit: (value >> shift) & I64{15}
         if (digit != I64{0} || started || shift == I64{0}) {
-            shared3.rt_text_push_scalar(text, if (digit < I64{10}) { I64{48} + digit } else { I64{87} + digit })
+            rt_text_push_scalar(text, if (digit < I64{10}) { I64{48} + digit } else { I64{87} + digit })
             started = true
         }
         if (shift == I64{0}) { break }
@@ -1415,324 +1479,8 @@ hex2: fn(text: I64, value: I64) {
     }
 }
 
-gate_name: fn() -> I64 {
-    base: shared3.base2()
-    if (shared3.sync_load(wrapping(base + I64{168})) != I64{0}) {
-        return shared3.rt_text_copy(shared3.sync_load(wrapping(base + I64{160})), shared3.sync_load(wrapping(base + I64{168})))
-    }
-    text: shared3.rt_text_copy(shared3.sync_load(wrapping(base + I64{136})), shared3.sync_load(wrapping(base + I64{144})))
-    shared3.rt_text_push_scalar(text, I64{58})
-    shared3.append_number(text, shared3.sync_load(wrapping(base + I64{152})))
-    text
-}
-
-// `{gate}`, `{operation}`, `{detail}` and `{obligation}` fill a registry
-// template; every code but R0802 names `{detail}` (sentry_detail).
-template2: fn(text: I64, template: I64, operation: I64, gate: I64, obligation: I64, detail: I64) {
-    data_value: shared3.rt_text_data(template)
-    end: shared3.rt_text_len(template)
-    ^at: I64{0}
-    loop at < end {
-        if (shared3.byte4(wrapping(data_value + at)) == I64{123}) {
-            ^finish: at + I64{1}
-            loop finish < end && shared3.byte4(wrapping(data_value + finish)) != (I64{125}) {
-                finish += I64{1}
-            }
-            if finish < end {
-                size: finish - at - I64{1}
-                value: if (size == I64{4}) { gate } else if (size == I64{9}) { operation } else if (size == I64{6} && detail != I64{0}) { detail } else { obligation }
-                shared3.via_jet_rt_string_builder_push(text, value)
-                at = finish + I64{1}
-                skip
-            }
-        }
-        shared3.rt_text_append(text, data_value + at, I64{1})
-        at += I64{1}
-    }
-    shared3.via_jet_rt_string_drop(template)
-}
-
-// The live range an out-of-range access is measured against: the one with
-// the highest start at or below `start`, over live heap rows and live frame
-// rows. With none, the detail says no live allocation holds the address.
-// Runs on a fault only, after the check has released the lock.
-range_detail: fn(fault: I64, start: I64) -> I64 {
-    ^found: false
-    ^best: I64{0}
-    ^best_length: I64{0}
-    shared3.mutex_lock(shared3.root10)
-    header: wrapping(shared3.root10 + I64{40})
-    data_value: shared3.sync_load(wrapping(header + I64{16}))
-    ^at: I64{0}
-    loop at < shared3.sync_load(header) {
-        row: data_value + at * I64{8}
-        begin: shared3.sync_load(row)
-        if (shared3.sync_load(wrapping(row + I64{16})) != I64{0} && !shared3.unsigned_before(start, begin) && (!found || shared3.unsigned_before(best, begin))) {
-            found = true
-            best = begin
-            best_length = shared3.sync_load(wrapping(row + I64{8}))
-        }
-        at += I64{5}
-    }
-    frames: wrapping(shared3.root10 + I64{88})
-    entries: shared3.sync_load(wrapping(frames + I64{16}))
-    ^index: I64{0}
-    loop index < shared3.sync_load(frames) {
-        rows: wrapping(shared3.sync_load(wrapping(entries + index * I64{8})) + I64{8})
-        data_frame: shared3.sync_load(wrapping(rows + I64{16}))
-        at = I64{0}
-        loop at < shared3.sync_load(rows) {
-            row: data_frame + at * I64{8}
-            begin: shared3.sync_load(row)
-            if (!shared3.unsigned_before(start, begin) && (!found || shared3.unsigned_before(best, begin))) {
-                found = true
-                best = begin
-                best_length = shared3.sync_load(wrapping(row + I64{8}))
-            }
-            at += I64{3}
-        }
-        index += I64{1}
-    }
-    shared3.mutex_unlock(shared3.root10)
-    if !found { return shared3.services_msg_sentry_provenance() }
-    text: shared3.services_msg_sentry_offset()
-    shared3.append_number(text, wrapping(start - best))
-    shared3.append_owned(text, if (fault == I64{5}) { shared3.services_msg_sentry_within() } else { shared3.services_msg_sentry_nearest() })
-    hex2(text, best)
-    shared3.append_owned(text, shared3.services_msg_sentry_upto())
-    hex2(text, wrapping(best + best_length))
-    shared3.append_owned(text, shared3.services_msg_sentry_size())
-    shared3.append_number(text, best_length)
-    if (fault == I64{5}) { shared3.append_owned(text, shared3.services_msg_sentry_past()) } else {
-        shared3.append_owned(text, shared3.services_msg_sentry_bytes())
-        shared3.rt_text_push_scalar(text, I64{41})
-    }
-    text
-}
-
-// The fault's detail text: for R0801 the live range and the access's offset
-// in it, for R0803 how far the address sits past the alignment it needed,
-// which reads the same however the address space is laid out, and for the
-// hardened faults what the sentry saw.
-detail2: fn(fault: I64, start: I64, alignment: I64) -> I64 {
-    if {
-        (fault == I64{2}) -> shared3.services_msg_sentry_heap()
-        (fault == I64{4}) -> shared3.services_msg_sentry_stack()
-        (fault == I64{6}) -> shared3.services_msg_sentry_released()
-        (fault == I64{7}) -> shared3.services_msg_sentry_raced()
-        (fault == I64{8}) -> shared3.services_msg_sentry_unwritten()
-        (fault == I64{9}) -> shared3.services_msg_sentry_lent()
-        (fault == I64{3}) -> {
-            align: if (alignment == I64{0}) { I64{1} } else { alignment }
-            text: shared3.services_msg_sentry_address()
-            shared3.append_number(text, align)
-            shared3.append_owned(text, shared3.services_msg_sentry_plus())
-            shared3.append_number(text, remainder2(start, align))
-            shared3.append_owned(text, shared3.services_msg_sentry_alignment())
-            shared3.append_number(text, align)
-            shared3.append_owned(text, shared3.services_msg_sentry_bytes())
-            text
-        }
-        else -> range_detail(fault, start)
-    }
-}
-
-// The location line names the faulting access's file, line and column when
-// the caller passed its `site` (jet_rt_sentry_read), else the gate's file
-// and line; then the gate in force, which may be a caller's.
-report2: fn(fault: I64, operation: I64, obligation: I64, component: I64, fenced: Bool, gate: I64, detail: I64, site: I64, site_file: I64, site_file_len: I64) -> I64 {
-    code: shared3.code2(fault)
-    report: shared3.via_jet_rt_string_builder_new()
-    what: if {
-        (code == I64{2}) -> shared3.services_msg_sentry_r0802_what()
-        (code == I64{3}) -> shared3.services_msg_sentry_r0803_what()
-        (code == I64{4}) -> shared3.services_msg_sentry_r0804_what()
-        (code == I64{5}) -> shared3.services_msg_sentry_r0805_what()
-        (code == I64{6}) -> shared3.services_msg_sentry_r0806_what()
-        (code == I64{7}) -> shared3.services_msg_sentry_r0807_what()
-        else -> shared3.services_msg_sentry_r0801_what()
-    }
-    template2(report, what, operation, gate, obligation, detail)
-    shared3.rt_text_push_scalar(report, I64{10})
-    base: shared3.base2()
-    gate_file_len: shared3.sync_load(wrapping(base + I64{144}))
-    if (gate_file_len != I64{0}) {
-        shared3.append_owned(report, shared3.services_msg_sentry_location())
-        if (site != I64{0}) {
-            shared3.rt_text_append(report, site_file, site_file_len)
-            shared3.rt_text_push_scalar(report, I64{58})
-            shared3.append_number(report, site & I64{4294967295})
-            shared3.rt_text_push_scalar(report, I64{58})
-            shared3.append_number(report, (site >> I64{32}) & I64{4294967295})
-        } else {
-            shared3.rt_text_append(report, shared3.sync_load(wrapping(base + I64{136})), gate_file_len)
-            shared3.rt_text_push_scalar(report, I64{58})
-            shared3.append_number(report, shared3.sync_load(wrapping(base + I64{152})))
-        }
-        shared3.append_owned(report, shared3.services_msg_sentry_gate())
-        shared3.quote2(report, gate, false)
-        shared3.rt_text_push_scalar(report, I64{10})
-    }
-    shared3.append_owned(report, shared3.services_msg_sentry_why())
-    why: if {
-        (code == I64{2}) -> shared3.services_msg_sentry_r0802_why()
-        (code == I64{3}) -> shared3.services_msg_sentry_r0803_why()
-        (code == I64{4}) -> shared3.services_msg_sentry_r0804_why()
-        (code == I64{5}) -> shared3.services_msg_sentry_r0805_why()
-        (code == I64{6}) -> shared3.services_msg_sentry_r0806_why()
-        (code == I64{7}) -> shared3.services_msg_sentry_r0807_why()
-        else -> shared3.services_msg_sentry_r0801_why()
-    }
-    template2(report, why, operation, gate, obligation, detail)
-    shared3.append_owned(report, shared3.services_msg_sentry_fix())
-    fix: if {
-        (code == I64{2}) -> shared3.services_msg_sentry_r0802_fix()
-        (code == I64{3}) -> shared3.services_msg_sentry_r0803_fix()
-        (code == I64{4}) -> shared3.services_msg_sentry_r0804_fix()
-        (code == I64{5}) -> shared3.services_msg_sentry_r0805_fix()
-        (code == I64{6}) -> shared3.services_msg_sentry_r0806_fix()
-        (code == I64{7}) -> shared3.services_msg_sentry_r0807_fix()
-        else -> shared3.services_msg_sentry_r0801_fix()
-    }
-    template2(report, fix, operation, gate, obligation, detail)
-    // This seam's obligation is the native read's canonical valid_ptr fact.
-    shared3.append_owned(report, shared3.services_msg_sentry_obligation())
-    if (component != I64{0} && shared3.rt_text_len(component) != I64{0}) {
-        shared3.append_owned(report, shared3.services_msg_sentry_foreign())
-        shared3.via_jet_rt_string_builder_push(report, component)
-        shared3.append_owned(report, if fenced { shared3.services_msg_sentry_fenced() } else { shared3.services_msg_sentry_unfenced() })
-    }
-    shared3.append_owned(report, shared3.services_msg_sentry_exit())
-    shared3.append_number(report, EXIT_CODE)
-    shared3.rt_text_push_scalar(report, I64{10})
-    footer: if {
-        (code == I64{2}) -> shared3.services_msg_sentry_footer2()
-        (code == I64{3}) -> shared3.services_msg_sentry_footer3()
-        (code == I64{4}) -> shared3.services_msg_sentry_footer4()
-        (code == I64{5}) -> shared3.services_msg_sentry_footer5()
-        (code == I64{6}) -> shared3.services_msg_sentry_footer6()
-        (code == I64{7}) -> shared3.services_msg_sentry_footer7()
-        else -> shared3.services_msg_sentry_footer1()
-    }
-    shared3.append_owned(report, footer)
-    report
-}
-
-// A sentry stop records the raw fault detail (never the
-// rendered report) on every active expectation frame before it stops. The
-// report names `operation`, an owned text, and the access `site` in the
-// source at `site_file`.
-stop3: fn(fault: I64, start: I64, alignment: I64, component: I64, fenced: Bool, operation: I64, site: I64, site_file: I64, site_file_len: I64) {
-    detail: detail2(fault, start, alignment)
-    code: if {
-        (shared3.code2(fault) == I64{2}) -> shared3.R0802
-        (shared3.code2(fault) == I64{3}) -> shared3.R0803
-        (shared3.code2(fault) == I64{4}) -> shared3.R0804
-        (shared3.code2(fault) == I64{5}) -> shared3.R0805
-        (shared3.code2(fault) == I64{6}) -> shared3.R0806
-        (shared3.code2(fault) == I64{7}) -> shared3.R0807
-        else -> shared3.R0801
-    }
-    shared3.record_raw_stop(code, I64{5}, shared3.word8(detail), shared3.word8(wrapping(detail + I64{8})))
-    shared3.stop4(I64{1}, shared3.word8(detail), shared3.word8(wrapping(detail + I64{8})), I64{0}, I64{0})
-    domain: shared3.via_jet_rt_stop_domain()
-    obligation: shared3.services_msg_sentry_valid_ptr()
-    gate: gate_name()
-    report: report2(fault, operation, obligation, component, fenced, gate, detail, site, site_file, site_file_len)
-    shared3.via_jet_rt_string_drop(detail)
-    shared3.via_jet_rt_string_drop(operation)
-    shared3.via_jet_rt_string_drop(obligation)
-    shared3.via_jet_rt_string_drop(gate)
-    // A process-fatal sentry stop (scheduler_stop_fatal) takes the process
-    // edge below, unpublished.
-    fatal: shared3.stop_fatal()
-    if (domain == I64{1} && !fatal) {
-        ^_: shared3.root_publish_owned(report, EXIT_CODE)
-        return
-    }
-    if (domain == I64{2} && !fatal) {
-        shared3.rt_task_panic_publish_owned(report, I64{1})
-        return
-    }
-    shared3.stdout_drain()
-    shared3.write_handle(report)
-    shared3.via_jet_rt_string_drop(report)
-    shared3.exit2(EXIT_CODE)
-}
-
-shared3: module {
-^root10: I64{0}
-
-// The leak witness (Alloc.jet alloc_check_witness_walk) hides sentry_root
-// while scanning writable segments so sentry's bookkeeping tables do not
-// keep leaked user allocations reachable.
-witness_hide: fn() -> I64 {
-    saved: root10
-    #Raw("the leak witness runs once every task has ended and puts sentry_root back right after the segment scan") {
-        root10 = I64{0}
-    }
-    saved
-}
-
-witness_restore: fn(saved: I64) {
-    #Raw("restores sentry_root taken by sentry_witness_hide") {
-        root10 = saved
-    }
-}
-
-// A synchronization event the running task takes part in (a spawn, a task's
-// start and end, a join, a channel transfer, a guard taken or given back, a
-// condition notified, an atomic operation) under the hardened profile: the
-// next event of the global order, and the task's newest.
-sync2: fn() {
-    if (watch2 != I64{0}) { sync_as(actor2()) }
-}
-
-// A task runs under the gate in force where it was spawned, though each
-// fiber has its own TCB: the spawn copies the spawning task's gate (its
-// seven words at TCB128) into the task's state, and the run swaps them with
-// the running TCB's around the body, so the run's TCB gets its own back.
-gate_capture: fn(into: I64) {
-    base: base2()
-    if (base != I64{0} && base != detached_base()) { coll_copy(wrapping(base + I64{128}), into, I64{56}) }
-}
-
-gate_swap: fn(slot: I64) {
-    base: base2()
-    if (base == I64{0} || base == detached_base()) { return }
-    ^at: I64{0}
-    loop at < I64{56} {
-        word: sync_load(wrapping(base + I64{128} + at))
-        sync_store(wrapping(base + I64{128} + at), sync_load(wrapping(slot + at)))
-        sync_store(wrapping(slot + at), word)
-        at += I64{8}
-    }
-}
-
-thread_detach3: fn() {
-    stack: sync_load(wrapping(base2() + I64{184}))
-    if (stack == I64{0}) {
-        return
-    }
-    loop sync_load(stack) != (I64{0}) { jet_rt_sentry_frame_leave(current_frame()) }
-    words_drop(stack)
-    sync_store(wrapping(base2() + I64{184}), I64{0})
-}
-
-append_owned: fn(text: I64, suffix: I64) {
-    via_jet_rt_string_builder_push(text, suffix)
-    via_jet_rt_string_drop(suffix)
-}
-
-append_number: fn(text: I64, number: I64) {
-    scratch: text_new(I64{20})
-    count: decimal2(sync_load(scratch), number)
-    sync_store(wrapping(scratch + I64{8}), count)
-    append_owned(text, scratch)
-}
-
 // Debug quoting for source gate names; JSON quoting for ledger strings.
-quote2: fn(text: I64, value: I64, json: Bool) {
+sentry_quote: fn(text: I64, value: I64, json: Bool) {
     rt_text_push_scalar(text, I64{34})
     data_value: rt_text_data(value)
     end: rt_text_len(value)
@@ -1766,7 +1514,7 @@ quote2: fn(text: I64, value: I64, json: Bool) {
                     }
                 } else {
                     rt_text_push_scalar(text, I64{123})
-                    hex2(text, scalar)
+                    sentry_hex(text, scalar)
                     rt_text_push_scalar(text, I64{125})
                 }
             }
@@ -1776,7 +1524,44 @@ quote2: fn(text: I64, value: I64, json: Bool) {
     rt_text_push_scalar(text, I64{34})
 }
 
-code2: fn(fault: I64) -> I64 {
+sentry_gate_name: fn() -> I64 {
+    base: thread_base()
+    if (sync_load(wrapping(base + I64{168})) != I64{0}) {
+        return rt_text_copy(sync_load(wrapping(base + I64{160})), sync_load(wrapping(base + I64{168})))
+    }
+    text: rt_text_copy(sync_load(wrapping(base + I64{136})), sync_load(wrapping(base + I64{144})))
+    rt_text_push_scalar(text, I64{58})
+    sentry_append_number(text, sync_load(wrapping(base + I64{152})))
+    text
+}
+
+// `{gate}`, `{operation}`, `{detail}` and `{obligation}` fill a registry
+// template; every code but R0802 names `{detail}` (sentry_detail).
+sentry_template: fn(text: I64, template: I64, operation: I64, gate: I64, obligation: I64, detail: I64) {
+    data_value: rt_text_data(template)
+    end: rt_text_len(template)
+    ^at: I64{0}
+    loop at < end {
+        if (trap_byte(wrapping(data_value + at)) == I64{123}) {
+            ^finish: at + I64{1}
+            loop finish < end && trap_byte(wrapping(data_value + finish)) != (I64{125}) {
+                finish += I64{1}
+            }
+            if finish < end {
+                size: finish - at - I64{1}
+                value: if (size == I64{4}) { gate } else if (size == I64{9}) { operation } else if (size == I64{6} && detail != I64{0}) { detail } else { obligation }
+                jet_rt_string_builder_push(text, value)
+                at = finish + I64{1}
+                skip
+            }
+        }
+        rt_text_append(text, data_value + at, I64{1})
+        at += I64{1}
+    }
+    jet_rt_string_drop(template)
+}
+
+sentry_code: fn(fault: I64) -> I64 {
     if {
         (fault == I64{2} || fault == I64{4}) -> I64{2}
         (fault == I64{3}) -> I64{3}
@@ -1784,7 +1569,211 @@ code2: fn(fault: I64) -> I64 {
         else -> I64{1}
     }
 }
-via_jet_rt_sentry_register_allocation: fn(start: I64, bytes: I64) { jet_rt_sentry_register_allocation(start, bytes) }
-via_jet_rt_sentry_quarantine: fn(start: I64, bytes: I64) { jet_rt_sentry_quarantine(start, bytes) }
-via_jet_rt_sentry_unmap: fn(start: I64, bytes: I64) { jet_rt_sentry_unmap(start, bytes) }
+
+// The live range an out-of-range access is measured against: the one with
+// the highest start at or below `start`, over live heap rows and live frame
+// rows. With none, the detail says no live allocation holds the address.
+// Runs on a fault only, after the check has released the lock.
+sentry_range_detail: fn(fault: I64, start: I64) -> I64 {
+    ^found: false
+    ^best: I64{0}
+    ^best_length: I64{0}
+    sync_mutex_lock(sentry_root)
+    header: wrapping(sentry_root + I64{40})
+    data_value: sync_load(wrapping(header + I64{16}))
+    ^at: I64{0}
+    loop at < sync_load(header) {
+        row: data_value + at * I64{8}
+        begin: sync_load(row)
+        if (sync_load(wrapping(row + I64{16})) != I64{0} && !world_unsigned_before(start, begin) && (!found || world_unsigned_before(best, begin))) {
+            found = true
+            best = begin
+            best_length = sync_load(wrapping(row + I64{8}))
+        }
+        at += I64{5}
+    }
+    frames: wrapping(sentry_root + I64{88})
+    entries: sync_load(wrapping(frames + I64{16}))
+    ^index: I64{0}
+    loop index < sync_load(frames) {
+        rows: wrapping(sync_load(wrapping(entries + index * I64{8})) + I64{8})
+        data_frame: sync_load(wrapping(rows + I64{16}))
+        at = I64{0}
+        loop at < sync_load(rows) {
+            row: data_frame + at * I64{8}
+            begin: sync_load(row)
+            if (!world_unsigned_before(start, begin) && (!found || world_unsigned_before(best, begin))) {
+                found = true
+                best = begin
+                best_length = sync_load(wrapping(row + I64{8}))
+            }
+            at += I64{3}
+        }
+        index += I64{1}
+    }
+    sync_mutex_unlock(sentry_root)
+    if !found { return services_msg_sentry_provenance() }
+    text: services_msg_sentry_offset()
+    sentry_append_number(text, wrapping(start - best))
+    sentry_append_owned(text, if (fault == I64{5}) { services_msg_sentry_within() } else { services_msg_sentry_nearest() })
+    sentry_hex(text, best)
+    sentry_append_owned(text, services_msg_sentry_upto())
+    sentry_hex(text, wrapping(best + best_length))
+    sentry_append_owned(text, services_msg_sentry_size())
+    sentry_append_number(text, best_length)
+    if (fault == I64{5}) { sentry_append_owned(text, services_msg_sentry_past()) } else {
+        sentry_append_owned(text, services_msg_sentry_bytes())
+        rt_text_push_scalar(text, I64{41})
+    }
+    text
+}
+
+// The fault's detail text: for R0801 the live range and the access's offset
+// in it, for R0803 how far the address sits past the alignment it needed,
+// which reads the same however the address space is laid out, and for the
+// hardened faults what the sentry saw.
+sentry_detail: fn(fault: I64, start: I64, alignment: I64) -> I64 {
+    if {
+        (fault == I64{2}) -> services_msg_sentry_heap()
+        (fault == I64{4}) -> services_msg_sentry_stack()
+        (fault == I64{6}) -> services_msg_sentry_released()
+        (fault == I64{7}) -> services_msg_sentry_raced()
+        (fault == I64{8}) -> services_msg_sentry_unwritten()
+        (fault == I64{9}) -> services_msg_sentry_lent()
+        (fault == I64{3}) -> {
+            align: if (alignment == I64{0}) { I64{1} } else { alignment }
+            text: services_msg_sentry_address()
+            sentry_append_number(text, align)
+            sentry_append_owned(text, services_msg_sentry_plus())
+            sentry_append_number(text, sentry_remainder(start, align))
+            sentry_append_owned(text, services_msg_sentry_alignment())
+            sentry_append_number(text, align)
+            sentry_append_owned(text, services_msg_sentry_bytes())
+            text
+        }
+        else -> sentry_range_detail(fault, start)
+    }
+}
+
+// The location line names the faulting access's file, line and column when
+// the caller passed its `site` (jet_rt_sentry_read), else the gate's file
+// and line; then the gate in force, which may be a caller's.
+sentry_report: fn(fault: I64, operation: I64, obligation: I64, component: I64, fenced: Bool, gate: I64, detail: I64, site: I64, site_file: I64, site_file_len: I64) -> I64 {
+    code: sentry_code(fault)
+    report: jet_rt_string_builder_new()
+    what: if {
+        (code == I64{2}) -> services_msg_sentry_r0802_what()
+        (code == I64{3}) -> services_msg_sentry_r0803_what()
+        (code == I64{4}) -> services_msg_sentry_r0804_what()
+        (code == I64{5}) -> services_msg_sentry_r0805_what()
+        (code == I64{6}) -> services_msg_sentry_r0806_what()
+        (code == I64{7}) -> services_msg_sentry_r0807_what()
+        else -> services_msg_sentry_r0801_what()
+    }
+    sentry_template(report, what, operation, gate, obligation, detail)
+    rt_text_push_scalar(report, I64{10})
+    base: thread_base()
+    gate_file_len: sync_load(wrapping(base + I64{144}))
+    if (gate_file_len != I64{0}) {
+        sentry_append_owned(report, services_msg_sentry_location())
+        if (site != I64{0}) {
+            rt_text_append(report, site_file, site_file_len)
+            rt_text_push_scalar(report, I64{58})
+            sentry_append_number(report, site & I64{4294967295})
+            rt_text_push_scalar(report, I64{58})
+            sentry_append_number(report, (site >> I64{32}) & I64{4294967295})
+        } else {
+            rt_text_append(report, sync_load(wrapping(base + I64{136})), gate_file_len)
+            rt_text_push_scalar(report, I64{58})
+            sentry_append_number(report, sync_load(wrapping(base + I64{152})))
+        }
+        sentry_append_owned(report, services_msg_sentry_gate())
+        sentry_quote(report, gate, false)
+        rt_text_push_scalar(report, I64{10})
+    }
+    sentry_append_owned(report, services_msg_sentry_why())
+    why: if {
+        (code == I64{2}) -> services_msg_sentry_r0802_why()
+        (code == I64{3}) -> services_msg_sentry_r0803_why()
+        (code == I64{4}) -> services_msg_sentry_r0804_why()
+        (code == I64{5}) -> services_msg_sentry_r0805_why()
+        (code == I64{6}) -> services_msg_sentry_r0806_why()
+        (code == I64{7}) -> services_msg_sentry_r0807_why()
+        else -> services_msg_sentry_r0801_why()
+    }
+    sentry_template(report, why, operation, gate, obligation, detail)
+    sentry_append_owned(report, services_msg_sentry_fix())
+    fix: if {
+        (code == I64{2}) -> services_msg_sentry_r0802_fix()
+        (code == I64{3}) -> services_msg_sentry_r0803_fix()
+        (code == I64{4}) -> services_msg_sentry_r0804_fix()
+        (code == I64{5}) -> services_msg_sentry_r0805_fix()
+        (code == I64{6}) -> services_msg_sentry_r0806_fix()
+        (code == I64{7}) -> services_msg_sentry_r0807_fix()
+        else -> services_msg_sentry_r0801_fix()
+    }
+    sentry_template(report, fix, operation, gate, obligation, detail)
+    // This seam's obligation is the native read's canonical valid_ptr fact.
+    sentry_append_owned(report, services_msg_sentry_obligation())
+    if (component != I64{0} && rt_text_len(component) != I64{0}) {
+        sentry_append_owned(report, services_msg_sentry_foreign())
+        jet_rt_string_builder_push(report, component)
+        sentry_append_owned(report, if fenced { services_msg_sentry_fenced() } else { services_msg_sentry_unfenced() })
+    }
+    sentry_append_owned(report, services_msg_sentry_exit())
+    sentry_append_number(report, SENTRY_RUNTIME_EXIT_CODE)
+    rt_text_push_scalar(report, I64{10})
+    footer: if {
+        (code == I64{2}) -> services_msg_sentry_footer2()
+        (code == I64{3}) -> services_msg_sentry_footer3()
+        (code == I64{4}) -> services_msg_sentry_footer4()
+        (code == I64{5}) -> services_msg_sentry_footer5()
+        (code == I64{6}) -> services_msg_sentry_footer6()
+        (code == I64{7}) -> services_msg_sentry_footer7()
+        else -> services_msg_sentry_footer1()
+    }
+    sentry_append_owned(report, footer)
+    report
+}
+
+// A sentry stop records the raw fault detail (never the
+// rendered report) on every active expectation frame before it stops. The
+// report names `operation`, an owned text, and the access `site` in the
+// source at `site_file`.
+sentry_stop: fn(fault: I64, start: I64, alignment: I64, component: I64, fenced: Bool, operation: I64, site: I64, site_file: I64, site_file_len: I64) {
+    detail: sentry_detail(fault, start, alignment)
+    code: if {
+        (sentry_code(fault) == I64{2}) -> TEST_SCOPE_R0802
+        (sentry_code(fault) == I64{3}) -> TEST_SCOPE_R0803
+        (sentry_code(fault) == I64{4}) -> TEST_SCOPE_R0804
+        (sentry_code(fault) == I64{5}) -> TEST_SCOPE_R0805
+        (sentry_code(fault) == I64{6}) -> TEST_SCOPE_R0806
+        (sentry_code(fault) == I64{7}) -> TEST_SCOPE_R0807
+        else -> TEST_SCOPE_R0801
+    }
+    test_scope_record_raw_stop(code, I64{5}, trap_word(detail), trap_word(wrapping(detail + I64{8})))
+    trap_stop(I64{1}, trap_word(detail), trap_word(wrapping(detail + I64{8})), I64{0}, I64{0})
+    domain: jet_rt_stop_domain()
+    obligation: services_msg_sentry_valid_ptr()
+    gate: sentry_gate_name()
+    report: sentry_report(fault, operation, obligation, component, fenced, gate, detail, site, site_file, site_file_len)
+    jet_rt_string_drop(detail)
+    jet_rt_string_drop(operation)
+    jet_rt_string_drop(obligation)
+    jet_rt_string_drop(gate)
+    // A process-fatal sentry stop (scheduler_stop_fatal) takes the process
+    // edge below, unpublished.
+    fatal: scheduler_stop_fatal()
+    if (domain == I64{1} && !fatal) {
+        ^_: scheduler_root_publish_owned(report, SENTRY_RUNTIME_EXIT_CODE)
+        return
+    }
+    if (domain == I64{2} && !fatal) {
+        rt_task_panic_publish_owned(report, I64{1})
+        return
+    }
+    host_stdout_drain()
+    trap_write_handle(report)
+    jet_rt_string_drop(report)
+    trap_exit(SENTRY_RUNTIME_EXIT_CODE)
 }

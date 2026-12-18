@@ -47,14 +47,6 @@
 // A case result (PROPERTY_RUN_BYTES): +0 owned error text (0 on success),
 // +8 owned captured stdout, +16 whole-test skip.
 
-use {
-    alloc
-    scheduler
-    test_capture
-    test_scope
-    text_mod: text
-}
-
 PROPERTY_CASES: I64{200}
 
 PROPERTY_SHRINK_RUNS: I64{2000}
@@ -75,44 +67,44 @@ property_shr: fn(value: I64, shift: I64) -> I64 {
 }
 
 property_next: fn(ctx: I64) -> I64 {
-    state: wrapping(shared3.word8(wrapping(ctx + I64{48})) + I64{-7046029254386353131})
-    shared3.store7(wrapping(ctx + I64{48}), state)
+    state: wrapping(trap_word(wrapping(ctx + I64{48})) + I64{-7046029254386353131})
+    trap_store(wrapping(ctx + I64{48}), state)
     ^mixed: wrapping((state ~ property_shr(state, I64{30})) * I64{-4658895280553007687})
     mixed = wrapping((mixed ~ property_shr(mixed, I64{27})) * I64{-7723592293110705685})
     mixed ~ property_shr(mixed, I64{31})
 }
 
 property_words_get: fn(list: I64, index: I64) -> I64 {
-    shared3.word8(wrapping(shared3.word8(wrapping(list + I64{16})) + index * I64{8}))
+    trap_word(wrapping(trap_word(wrapping(list + I64{16})) + index * I64{8}))
 }
 
 property_words_push: fn(list: I64, value: I64) {
-    count: shared3.word8(list)
-    shared3.words_grow(list, count + I64{1})
-    shared3.store7(wrapping(shared3.word8(wrapping(list + I64{16})) + count * I64{8}), value)
-    shared3.store7(list, count + I64{1})
+    count: trap_word(list)
+    thread_words_grow(list, count + I64{1})
+    trap_store(wrapping(trap_word(wrapping(list + I64{16})) + count * I64{8}), value)
+    trap_store(list, count + I64{1})
 }
 
 // Frees the list's buffer and then its header block of `bytes`.
 property_words_free: fn(list: I64, bytes: I64) {
-    capacity: shared3.word8(wrapping(list + I64{8}))
+    capacity: trap_word(wrapping(list + I64{8}))
     if (capacity != I64{0}) {
-        alloc.jet_rt_free(shared3.word8(wrapping(list + I64{16})), capacity * I64{8}, I64{8})
+        jet_rt_free(trap_word(wrapping(list + I64{16})), capacity * I64{8}, I64{8})
     }
-    alloc.jet_rt_free(list, bytes, I64{8})
+    jet_rt_free(list, bytes, I64{8})
 }
 
 property_words_new: fn() -> I64 {
-    list: alloc.jet_rt_alloc(I64{24}, I64{8})
-    shared3.zero3(list, I64{24})
+    list: jet_rt_alloc(I64{24}, I64{8})
+    thread_zero(list, I64{24})
     list
 }
 
 // `target` becomes `source` without its `size` choices from `at`.
 property_words_copy_without: fn(target: I64, source: I64, at: I64, size: I64) {
-    shared3.store7(target, I64{0})
+    trap_store(target, I64{0})
     ^index: I64{0}
-    loop index < shared3.word8(source) {
+    loop index < trap_word(source) {
         if (index < at || index >= at + size) {
             property_words_push(target, property_words_get(source, index))
         }
@@ -122,8 +114,8 @@ property_words_copy_without: fn(target: I64, source: I64, at: I64, size: I64) {
 
 // Whether `left` is a simpler choice sequence than `right`.
 property_simpler: fn(left: I64, right: I64) -> Bool {
-    count: shared3.word8(left)
-    if (count != shared3.word8(right)) { return count < shared3.word8(right) }
+    count: trap_word(left)
+    if (count != trap_word(right)) { return count < trap_word(right) }
     ^index: I64{0}
     loop index < count {
         a: property_words_get(left, index)
@@ -137,14 +129,14 @@ property_simpler: fn(left: I64, right: I64) -> Bool {
 // A choice in 0..<bound, recorded for replay and shrinking.
 #Export(c) jet_rt_test_property_draw: fn(ctx: I64, bound: I64) -> I64 {
     ^value: I64{0}
-    mode: shared3.word8(wrapping(ctx + I64{64}))
+    mode: trap_word(wrapping(ctx + I64{64}))
     if (mode != I64{0}) {
-        at: shared3.word8(wrapping(ctx + I64{40}))
-        if (at < shared3.word8(wrapping(ctx + I64{32}))) {
-            value = shared3.word8(wrapping(shared3.word8(wrapping(ctx + I64{24})) + at * I64{8}))
+        at: trap_word(wrapping(ctx + I64{40}))
+        if (at < trap_word(wrapping(ctx + I64{32}))) {
+            value = trap_word(wrapping(trap_word(wrapping(ctx + I64{24})) + at * I64{8}))
             if (mode == I64{2} && bound > I64{0}) { value = (value & PROPERTY_SEED_LIMIT) % bound }
         } else if (mode == I64{2} && bound > I64{1}) { value = (property_next(ctx) & PROPERTY_SEED_LIMIT) % bound }
-        shared3.store7(wrapping(ctx + I64{40}), at + I64{1})
+        trap_store(wrapping(ctx + I64{40}), at + I64{1})
     } else if (bound > I64{1}) { value = (property_next(ctx) & I64{9223372036854775807}) % bound }
     if (value >= bound) { value = if (bound > I64{0}) { bound - I64{1} } else { I64{0} } }
     property_words_push(ctx, value)
@@ -178,13 +170,13 @@ property_simpler: fn(left: I64, right: I64) -> Bool {
 // `out`.
 #Export(c) jet_rt_test_property_string_into: fn(out: I64, ctx: I64) {
     length: jet_rt_test_property_draw(ctx, I64{17})
-    target: text_mod.jet_rt_string_builder_new()
+    target: jet_rt_string_builder_new()
     ^at: I64{0}
     loop at < length {
-        shared3.rt_text_push_scalar(target, jet_rt_test_property_char(ctx))
+        rt_text_push_scalar(target, jet_rt_test_property_char(ctx))
         at += I64{1}
     }
-    text_mod.jet_rt_string_builder_finish_into(out, target)
+    jet_rt_string_builder_finish_into(out, target)
 }
 
 // A finite Float: a whole part within ±2^52 and thousandths.
@@ -196,60 +188,60 @@ property_simpler: fn(left: I64, right: I64) -> Bool {
 
 // Takes `text`, the rendered inputs of the running case.
 #Export(c) jet_rt_test_property_inputs: fn(ctx: I64, text: I64) {
-    old: shared3.word8(wrapping(ctx + I64{56}))
-    if (old != I64{0}) { shared3.text_drop(old) }
-    shared3.store7(wrapping(ctx + I64{56}), text)
+    old: trap_word(wrapping(ctx + I64{56}))
+    if (old != I64{0}) { test_text_drop(old) }
+    trap_store(wrapping(ctx + I64{56}), text)
 }
 
 // The running case's inputs fail one of the property's `#Requires` clauses: the
 // case is rejected, and its body doesn't run.
-#Export(c) jet_rt_test_property_reject: fn(ctx: I64) { shared3.store7(wrapping(ctx + I64{80}), I64{1}) }
+#Export(c) jet_rt_test_property_reject: fn(ctx: I64) { trap_store(wrapping(ctx + I64{80}), I64{1}) }
 
 // One run of `invoke` over the context's current mode, as jet_rt_test_unit
 // runs a unit test: a stop is the case's failure, and a stop without a report
 // (process.exit) is published again on the enclosing root.
 property_case: fn(ctx: I64, invoke: I64, run: I64) {
-    shared3.store7(ctx, I64{0})
-    shared3.store7(wrapping(ctx + I64{40}), I64{0})
-    shared3.store7(wrapping(ctx + I64{80}), I64{0})
+    trap_store(ctx, I64{0})
+    trap_store(wrapping(ctx + I64{40}), I64{0})
+    trap_store(wrapping(ctx + I64{80}), I64{0})
     jet_rt_test_property_inputs(ctx, I64{0})
-    test_capture.jet_rt_test_capture_begin()
-    test_scope.jet_rt_testing_clear_failure()
-    save: alloc.jet_rt_alloc(I64{40}, I64{8})
-    message: alloc.jet_rt_alloc(I64{24}, I64{8})
-    root: scheduler.jet_rt_root_begin(save)
-    failed: shared3.coll_call2(invoke, ctx, message)
-    record: scheduler.jet_rt_root_take_stop(root, wrapping(save + I64{32}))
-    scheduler.jet_rt_root_leave(root, save)
-    ^error: shared3.test_invoke_error(record, failed, message)
+    jet_rt_test_capture_begin()
+    jet_rt_testing_clear_failure()
+    save: jet_rt_alloc(I64{40}, I64{8})
+    message: jet_rt_alloc(I64{24}, I64{8})
+    root: jet_rt_root_begin(save)
+    failed: coll_call2(invoke, ctx, message)
+    record: jet_rt_root_take_stop(root, wrapping(save + I64{32}))
+    jet_rt_root_leave(root, save)
+    ^error: test_invoke_error(record, failed, message)
     if (record != I64{0}) {
-        error = shared3.stop_take_message(record)
-        shared3.stop_drop(record)
+        error = scheduler_stop_take_message(record)
+        scheduler_stop_drop(record)
         if (error == I64{0}) {
-            ^_: scheduler.jet_rt_root_publish_rendered(I64{0}, I64{0}, shared3.word8(wrapping(save + I64{32})))
-            error = shared3.text_new2(I64{0})
+            ^_: jet_rt_root_publish_rendered(I64{0}, I64{0}, trap_word(wrapping(save + I64{32})))
+            error = test_text_new(I64{0})
         }
     }
-    alloc.jet_rt_free(save, I64{40}, I64{8})
-    shared3.store7(run, error)
-    shared3.store7(wrapping(run + I64{8}), test_capture.jet_rt_test_capture_take())
-    shared3.store7(wrapping(run + I64{16}), if test_scope.jet_rt_test_take_whole_skip() { I64{1} } else { I64{0} })
+    jet_rt_free(save, I64{40}, I64{8})
+    trap_store(run, error)
+    trap_store(wrapping(run + I64{8}), jet_rt_test_capture_take())
+    trap_store(wrapping(run + I64{16}), if jet_rt_test_take_whole_skip() { I64{1} } else { I64{0} })
 }
 
 property_run_drop: fn(run: I64) {
-    if (shared3.word8(run) != I64{0}) { shared3.text_drop(shared3.word8(run)) }
-    shared3.text_drop(shared3.word8(wrapping(run + I64{8})))
-    shared3.store7(run, I64{0})
-    shared3.store7(wrapping(run + I64{8}), I64{0})
+    if (trap_word(run) != I64{0}) { test_text_drop(trap_word(run)) }
+    test_text_drop(trap_word(wrapping(run + I64{8})))
+    trap_store(run, I64{0})
+    trap_store(wrapping(run + I64{8}), I64{0})
 }
 
 // Replays `candidate`; true when the replay fails (unskipped) and its
 // recorded choices are simpler than `best`, which they then replace.
 property_try: fn(ctx: I64, invoke: I64, run: I64, candidate: I64, best: I64) -> Bool {
-    shared3.store7(wrapping(ctx + I64{24}), shared3.word8(wrapping(candidate + I64{16})))
-    shared3.store7(wrapping(ctx + I64{32}), shared3.word8(candidate))
+    trap_store(wrapping(ctx + I64{24}), trap_word(wrapping(candidate + I64{16})))
+    trap_store(wrapping(ctx + I64{32}), trap_word(candidate))
     property_case(ctx, invoke, run)
-    failed: shared3.word8(run) != I64{0} && shared3.word8(wrapping(run + I64{16})) == I64{0}
+    failed: trap_word(run) != I64{0} && trap_word(wrapping(run + I64{16})) == I64{0}
     property_run_drop(run)
     if (!failed || !property_simpler(ctx, best)) { return false }
     property_words_copy_without(best, ctx, I64{0}, I64{0})
@@ -259,7 +251,7 @@ property_try: fn(ctx: I64, invoke: I64, run: I64, candidate: I64, best: I64) -> 
 // Shrinks the failing choice sequence `best` in place.
 property_shrink: fn(ctx: I64, invoke: I64, run: I64, best: I64) {
     candidate: property_words_new()
-    shared3.store7(wrapping(ctx + I64{64}), I64{1})
+    trap_store(wrapping(ctx + I64{64}), I64{1})
     ^runs: I64{0}
     ^improved: true
     loop improved && runs < PROPERTY_SHRINK_RUNS {
@@ -267,7 +259,7 @@ property_shrink: fn(ctx: I64, invoke: I64, run: I64, best: I64) {
         ^size: I64{8}
         loop size >= (I64{1}) {
             ^at: I64{0}
-            loop at + size <= shared3.word8(best) && runs < PROPERTY_SHRINK_RUNS {
+            loop at + size <= trap_word(best) && runs < PROPERTY_SHRINK_RUNS {
                 property_words_copy_without(candidate, best, at, size)
                 runs += I64{1}
                 if property_try(ctx, invoke, run, candidate, best) { improved = true } else {
@@ -277,26 +269,26 @@ property_shrink: fn(ctx: I64, invoke: I64, run: I64, best: I64) {
             size = size /% I64{2}
         }
         ^index: I64{0}
-        loop index < shared3.word8(best) && runs < PROPERTY_SHRINK_RUNS {
+        loop index < trap_word(best) && runs < PROPERTY_SHRINK_RUNS {
             current: property_words_get(best, index)
             if (current > I64{0}) {
                 property_words_copy_without(candidate, best, I64{0}, I64{0})
-                shared3.store7(wrapping(shared3.word8(wrapping(candidate + I64{16})) + index * I64{8}), I64{0})
+                trap_store(wrapping(trap_word(wrapping(candidate + I64{16})) + index * I64{8}), I64{0})
                 runs += I64{1}
                 if !property_try(ctx, invoke, run, candidate, best) {
                     ^low: I64{0}
                     ^high: current
-                    loop high - low > (I64{1}) && runs < PROPERTY_SHRINK_RUNS && index < shared3.word8(best) {
+                    loop high - low > (I64{1}) && runs < PROPERTY_SHRINK_RUNS && index < trap_word(best) {
                         middle: low + (high - low) /% I64{2}
                         property_words_copy_without(candidate, best, I64{0}, I64{0})
-                        shared3.store7(wrapping(shared3.word8(wrapping(candidate + I64{16})) + index * I64{8}), middle)
+                        trap_store(wrapping(trap_word(wrapping(candidate + I64{16})) + index * I64{8}), middle)
                         runs += I64{1}
                         if property_try(ctx, invoke, run, candidate, best) { high = middle } else {
                             low = middle
                         }
                     }
                 }
-                if (index < shared3.word8(best) && property_words_get(best, index) < current) {
+                if (index < trap_word(best) && property_words_get(best, index) < current) {
                     improved = true
                 }
             }
@@ -309,37 +301,37 @@ property_shrink: fn(ctx: I64, invoke: I64, run: I64, best: I64) {
 // The seed JET_PROP_SEED names (an integer in 0..<2^63) into `seed`; false
 // when it is not one.
 property_seed_parse: fn(text: I64, seed: I64) -> Bool {
-    data_value: shared3.rt_text_data(text)
-    length: shared3.rt_text_len(text)
+    data_value: rt_text_data(text)
+    length: rt_text_len(text)
     if (length == I64{0}) { return false }
     ^value: I64{0}
     ^at: I64{0}
     loop at < length {
-        digit: shared3.byte4(wrapping(data_value + at)) - I64{48}
+        digit: trap_byte(wrapping(data_value + at)) - I64{48}
         if (digit < I64{0} || digit > I64{9} || value > (PROPERTY_SEED_LIMIT - digit) /% I64{10}) {
             return false
         }
         value = value * I64{10} + digit
         at += I64{1}
     }
-    shared3.store7(seed, value)
+    trap_store(seed, value)
     true
 }
 
 // The run's seed into ctx+48: JET_PROP_SEED, else fresh entropy below 2^63.
 // Null on success, else the owned failure text.
 property_seed: fn(ctx: I64) -> I64 {
-    value: shared3.environment2(shared3.env_name_jet_prop_seed())
+    value: test_environment(env_name_jet_prop_seed())
     if (value != I64{0}) {
         parsed: property_seed_parse(value, wrapping(ctx + I64{48}))
-        shared3.text_drop(value)
+        test_text_drop(value)
         if parsed { return I64{0} }
-        return shared3.rt_static_text("JET_PROP_SEED must be an integer from 0 to 9223372036854775807")
+        return rt_static_text("JET_PROP_SEED must be an integer from 0 to 9223372036854775807")
     }
-    if (shared3.rt_crypto_entropy_fill(wrapping(ctx + I64{48}), I64{8}) != I64{0}) {
-        return shared3.rt_static_text("the property test could not read entropy for its seed; set JET_PROP_SEED")
+    if (rt_crypto_entropy_fill(wrapping(ctx + I64{48}), I64{8}) != I64{0}) {
+        return rt_static_text("the property test could not read entropy for its seed; set JET_PROP_SEED")
     }
-    shared3.store7(wrapping(ctx + I64{48}), shared3.word8(wrapping(ctx + I64{48})) & PROPERTY_SEED_LIMIT)
+    trap_store(wrapping(ctx + I64{48}), trap_word(wrapping(ctx + I64{48})) & PROPERTY_SEED_LIMIT)
     I64{0}
 }
 
@@ -347,110 +339,110 @@ property_seed: fn(ctx: I64) -> I64 {
 // at least 1), else PROPERTY_CASES. Null on success, else the owned failure
 // text.
 property_budget: fn(ctx: I64) -> I64 {
-    shared3.store7(wrapping(ctx + I64{72}), PROPERTY_CASES)
-    value: shared3.environment2(shared3.env_name_jet_fuzz_iterations())
+    trap_store(wrapping(ctx + I64{72}), PROPERTY_CASES)
+    value: test_environment(env_name_jet_fuzz_iterations())
     if (value == I64{0}) { return I64{0} }
     parsed: property_seed_parse(value, wrapping(ctx + I64{72}))
-    shared3.text_drop(value)
-    if (parsed && shared3.word8(wrapping(ctx + I64{72})) >= I64{1}) { return I64{0} }
-    shared3.rt_static_text("JET_FUZZ_ITERATIONS must be a whole number from 1 to 9223372036854775807")
+    test_text_drop(value)
+    if (parsed && trap_word(wrapping(ctx + I64{72})) >= I64{1}) { return I64{0} }
+    rt_static_text("JET_FUZZ_ITERATIONS must be a whole number from 1 to 9223372036854775807")
 }
 
 // The run's deadline into ctx+112: now plus JET_FUZZ_TIME_MS milliseconds (a
 // whole number of at least 1), else none (0). Null on success, else the
 // owned failure text.
 property_deadline: fn(ctx: I64) -> I64 {
-    value: shared3.environment2(shared3.env_name_jet_fuzz_time_ms())
+    value: test_environment(env_name_jet_fuzz_time_ms())
     if (value == I64{0}) { return I64{0} }
     parsed: property_seed_parse(value, wrapping(ctx + I64{112}))
-    shared3.text_drop(value)
-    limit: shared3.word8(wrapping(ctx + I64{112}))
+    test_text_drop(value)
+    limit: trap_word(wrapping(ctx + I64{112}))
     if (!parsed || limit < I64{1} || limit > PROPERTY_SEED_LIMIT /% I64{2000000}) {
-        shared3.store7(wrapping(ctx + I64{112}), I64{0})
-        return shared3.rt_static_text("JET_FUZZ_TIME_MS must be a whole number from 1 to 4611686018427")
+        trap_store(wrapping(ctx + I64{112}), I64{0})
+        return rt_static_text("JET_FUZZ_TIME_MS must be a whole number from 1 to 4611686018427")
     }
-    shared3.store7(wrapping(ctx + I64{112}), shared3.now_ns3() + limit * I64{1000000})
+    trap_store(wrapping(ctx + I64{112}), sync_now_ns() + limit * I64{1000000})
     I64{0}
 }
 
 // Whether the run's deadline (ctx+112) has passed.
 property_late: fn(ctx: I64) -> Bool {
-    deadline: shared3.word8(wrapping(ctx + I64{112}))
-    deadline != I64{0} && shared3.now_ns3() >= deadline
+    deadline: trap_word(wrapping(ctx + I64{112}))
+    deadline != I64{0} && sync_now_ns() >= deadline
 }
 
 // " of <budget>", or " within its time budget" for a run the deadline
 // bounds alone (the CLI's budget of PROPERTY_SEED_LIMIT cases).
 property_report_budget: fn(target: I64, ctx: I64) {
-    budget: shared3.word8(wrapping(ctx + I64{72}))
+    budget: trap_word(wrapping(ctx + I64{72}))
     if (budget == PROPERTY_SEED_LIMIT) {
-        text_mod.jet_rt_string_builder_push(target, shared3.rt_static_text(" within its time budget"))
+        jet_rt_string_builder_push(target, rt_static_text(" within its time budget"))
         return
     }
-    text_mod.jet_rt_string_builder_push(target, shared3.rt_static_text(" of "))
-    shared3.rt_text_push_number(target, budget)
+    jet_rt_string_builder_push(target, rt_static_text(" of "))
+    rt_text_push_number(target, budget)
 }
 
 // The failure report of the minimized case: where it failed, how to replay
 // it, its inputs and its own report (`error`, taken).
 property_report: fn(ctx: I64, failed_case: I64, seed: I64, error: I64) -> I64 {
-    target: text_mod.jet_rt_string_builder_new()
-    text_mod.jet_rt_string_builder_push(target, shared3.rt_static_text("property failed on case "))
-    shared3.rt_text_push_number(target, failed_case)
+    target: jet_rt_string_builder_new()
+    jet_rt_string_builder_push(target, rt_static_text("property failed on case "))
+    rt_text_push_number(target, failed_case)
     property_report_budget(target, ctx)
-    text_mod.jet_rt_string_builder_push(target, shared3.rt_static_text(" (seed "))
-    shared3.rt_text_push_number(target, seed)
-    text_mod.jet_rt_string_builder_push(target, shared3.rt_static_text("; replay with JET_PROP_SEED="))
-    shared3.rt_text_push_number(target, seed)
+    jet_rt_string_builder_push(target, rt_static_text(" (seed "))
+    rt_text_push_number(target, seed)
+    jet_rt_string_builder_push(target, rt_static_text("; replay with JET_PROP_SEED="))
+    rt_text_push_number(target, seed)
     property_report_rejected(target, ctx)
-    text_mod.jet_rt_string_builder_push(target, shared3.rt_static_text(")\nminimized_inputs: "))
-    inputs: shared3.word8(wrapping(ctx + I64{56}))
-    if (inputs != I64{0}) { text_mod.jet_rt_string_builder_push(target, inputs) }
-    text_mod.jet_rt_string_builder_push(target, shared3.rt_static_text("\n"))
-    text_mod.jet_rt_string_builder_push(target, error)
-    shared3.text_drop(error)
+    jet_rt_string_builder_push(target, rt_static_text(")\nminimized_inputs: "))
+    inputs: trap_word(wrapping(ctx + I64{56}))
+    if (inputs != I64{0}) { jet_rt_string_builder_push(target, inputs) }
+    jet_rt_string_builder_push(target, rt_static_text("\n"))
+    jet_rt_string_builder_push(target, error)
+    test_text_drop(error)
     target
 }
 
 // "; R rejected by `#Requires`" when the run rejected any generated case.
 property_report_rejected: fn(target: I64, ctx: I64) {
-    rejected: shared3.word8(wrapping(ctx + I64{88}))
+    rejected: trap_word(wrapping(ctx + I64{88}))
     if (rejected == I64{0}) {
         return
     }
-    text_mod.jet_rt_string_builder_push(target, shared3.rt_static_text("; "))
-    shared3.rt_text_push_number(target, rejected)
-    text_mod.jet_rt_string_builder_push(target, shared3.rt_static_text(" rejected by `#Requires`"))
+    jet_rt_string_builder_push(target, rt_static_text("; "))
+    rt_text_push_number(target, rejected)
+    jet_rt_string_builder_push(target, rt_static_text(" rejected by `#Requires`"))
 }
 
 // The verdict of a property whose `#Requires` rejected PROPERTY_REJECT_FACTOR
 // times its budget: what happened, why it fails, and the fix.
 property_rejected_verdict: fn(ctx: I64, ran: I64, seed: I64) -> I64 {
-    target: text_mod.jet_rt_string_builder_new()
-    text_mod.jet_rt_string_builder_push(target, shared3.rt_static_text("property's `#Requires` rejected "))
-    shared3.rt_text_push_number(target, shared3.word8(wrapping(ctx + I64{88})))
-    text_mod.jet_rt_string_builder_push(target, shared3.rt_static_text(" generated cases before "))
-    shared3.rt_text_push_number(target, shared3.word8(wrapping(ctx + I64{72})))
-    text_mod.jet_rt_string_builder_push(target, shared3.rt_static_text(" met it ("))
-    shared3.rt_text_push_number(target, ran)
-    text_mod.jet_rt_string_builder_push(target, shared3.rt_static_text(" did; seed "))
-    shared3.rt_text_push_number(target, seed)
-    text_mod.jet_rt_string_builder_push(target, shared3.rt_static_text("; replay with JET_PROP_SEED="))
-    shared3.rt_text_push_number(target, seed)
-    text_mod.jet_rt_string_builder_push(target, shared3.rt_static_text(")\nwhy: a rejected case doesn't count toward the case budget, and after "))
-    shared3.rt_text_push_number(target, PROPERTY_REJECT_FACTOR)
-    text_mod.jet_rt_string_builder_push(target, shared3.rt_static_text(" times the budget in rejections the generators can't reach the precondition often enough to test the property\nfix: weaken the `#Requires`, or narrow the parameter types (an inline range such as `Int(0..100)`) so most generated cases meet it"))
+    target: jet_rt_string_builder_new()
+    jet_rt_string_builder_push(target, rt_static_text("property's `#Requires` rejected "))
+    rt_text_push_number(target, trap_word(wrapping(ctx + I64{88})))
+    jet_rt_string_builder_push(target, rt_static_text(" generated cases before "))
+    rt_text_push_number(target, trap_word(wrapping(ctx + I64{72})))
+    jet_rt_string_builder_push(target, rt_static_text(" met it ("))
+    rt_text_push_number(target, ran)
+    jet_rt_string_builder_push(target, rt_static_text(" did; seed "))
+    rt_text_push_number(target, seed)
+    jet_rt_string_builder_push(target, rt_static_text("; replay with JET_PROP_SEED="))
+    rt_text_push_number(target, seed)
+    jet_rt_string_builder_push(target, rt_static_text(")\nwhy: a rejected case doesn't count toward the case budget, and after "))
+    rt_text_push_number(target, PROPERTY_REJECT_FACTOR)
+    jet_rt_string_builder_push(target, rt_static_text(" times the budget in rejections the generators can't reach the precondition often enough to test the property\nfix: weaken the `#Requires`, or narrow the parameter types (an inline range such as `Int(0..100)`) so most generated cases meet it"))
     target
 }
 
 // Whether bytes [start, end) of `data_value` are the bytes of `name`.
 property_field_is: fn(data_value: I64, start: I64, end: I64, name: I64) -> Bool {
-    length: shared3.rt_text_len(name)
+    length: rt_text_len(name)
     if (end - start != length) { return false }
-    bytes: shared3.rt_text_data(name)
+    bytes: rt_text_data(name)
     ^at: I64{0}
     loop at < length {
-        if (shared3.byte4(wrapping(data_value + start + at)) != shared3.byte4(wrapping(bytes + at))) { return false }
+        if (trap_byte(wrapping(data_value + start + at)) != trap_byte(wrapping(bytes + at))) { return false }
         at += I64{1}
     }
     true
@@ -466,7 +458,7 @@ property_choices_parse: fn(data_value: I64, start: I64, end: I64) -> I64 {
     ^digits: I64{0}
     ^at: start
     loop at <= end {
-        if (at == end || shared3.byte4(wrapping(data_value + at)) == I64{44}) {
+        if (at == end || trap_byte(wrapping(data_value + at)) == I64{44}) {
             if (digits == I64{0}) {
                 property_words_free(choices, I64{24})
                 return I64{0}
@@ -475,7 +467,7 @@ property_choices_parse: fn(data_value: I64, start: I64, end: I64) -> I64 {
             value = I64{0}
             digits = I64{0}
         } else {
-            digit: shared3.byte4(wrapping(data_value + at)) - I64{48}
+            digit: trap_byte(wrapping(data_value + at)) - I64{48}
             if (digit < I64{0} || digit > I64{9} || value > (PROPERTY_SEED_LIMIT - digit) /% I64{10}) {
                 property_words_free(choices, I64{24})
                 return I64{0}
@@ -494,48 +486,48 @@ property_choices_parse: fn(data_value: I64, start: I64, end: I64) -> I64 {
 // read; a malformed line is passed over.
 property_stored_entries: fn(name: I64) -> I64 {
     entries: property_words_new()
-    path: shared3.environment2(shared3.env_name_jet_fuzz_corpus())
+    path: test_environment(env_name_jet_fuzz_corpus())
     if (path == I64{0}) { return entries }
-    cell: alloc.jet_rt_alloc(I64{8}, I64{8})
-    shared3.store7(cell, I64{0})
-    status: shared3.env_read_file(path, cell)
-    shared3.text_drop(path)
-    text: shared3.word8(cell)
-    alloc.jet_rt_free(cell, I64{8}, I64{8})
+    cell: jet_rt_alloc(I64{8}, I64{8})
+    trap_store(cell, I64{0})
+    status: env_read_file(path, cell)
+    test_text_drop(path)
+    text: trap_word(cell)
+    jet_rt_free(cell, I64{8}, I64{8})
     if (status != I64{1}) {
-        if (status == I64{-1} && text != I64{0}) { shared3.text_drop(text) }
+        if (status == I64{-1} && text != I64{0}) { test_text_drop(text) }
         return entries
     }
-    data_value: shared3.rt_text_data(text)
-    length: shared3.rt_text_len(text)
+    data_value: rt_text_data(text)
+    length: rt_text_len(text)
     ^at: I64{0}
     loop at < length {
         ^end: at
-        loop end < length && shared3.byte4(wrapping(data_value + end)) != (I64{10}) { end += I64{1} }
+        loop end < length && trap_byte(wrapping(data_value + end)) != (I64{10}) { end += I64{1} }
         ^first: at
-        loop first < end && shared3.byte4(wrapping(data_value + first)) != (I64{9}) { first += I64{1} }
+        loop first < end && trap_byte(wrapping(data_value + first)) != (I64{9}) { first += I64{1} }
         ^second: first + I64{1}
-        loop second < end && shared3.byte4(wrapping(data_value + second)) != (I64{9}) { second += I64{1} }
+        loop second < end && trap_byte(wrapping(data_value + second)) != (I64{9}) { second += I64{1} }
         if (second < end && property_field_is(data_value, at, first, name)) {
             choices: property_choices_parse(data_value, second + I64{1}, end)
             if (choices != I64{0}) {
-                shown: text_mod.jet_rt_string_builder_new()
-                shared3.rt_text_append(shown, wrapping(data_value + first + I64{1}), second - first - I64{1})
+                shown: jet_rt_string_builder_new()
+                rt_text_append(shown, wrapping(data_value + first + I64{1}), second - first - I64{1})
                 property_words_push(entries, choices)
                 property_words_push(entries, shown)
             }
         }
         at = end + I64{1}
     }
-    shared3.text_drop(text)
+    test_text_drop(text)
     entries
 }
 
 property_stored_free: fn(entries: I64) {
     ^index: I64{0}
-    loop index + I64{1} < shared3.word8(entries) {
+    loop index + I64{1} < trap_word(entries) {
         property_words_free(property_words_get(entries, index), I64{24})
-        shared3.text_drop(property_words_get(entries, index + I64{1}))
+        test_text_drop(property_words_get(entries, index + I64{1}))
         index += I64{2}
     }
     property_words_free(entries, I64{24})
@@ -544,74 +536,74 @@ property_stored_free: fn(entries: I64) {
 // The failure of a stored input: its path, its inputs and its own report
 // (`error`, taken).
 property_stored_report: fn(ctx: I64, path: I64, error: I64) -> I64 {
-    target: text_mod.jet_rt_string_builder_new()
-    text_mod.jet_rt_string_builder_push(target, shared3.rt_static_text("property failed on the stored input "))
-    text_mod.jet_rt_string_builder_push(target, path)
-    text_mod.jet_rt_string_builder_push(target, shared3.rt_static_text("\ninputs: "))
-    inputs: shared3.word8(wrapping(ctx + I64{56}))
-    if (inputs != I64{0}) { text_mod.jet_rt_string_builder_push(target, inputs) }
-    text_mod.jet_rt_string_builder_push(target, shared3.rt_static_text("\n"))
-    text_mod.jet_rt_string_builder_push(target, error)
-    shared3.text_drop(error)
+    target: jet_rt_string_builder_new()
+    jet_rt_string_builder_push(target, rt_static_text("property failed on the stored input "))
+    jet_rt_string_builder_push(target, path)
+    jet_rt_string_builder_push(target, rt_static_text("\ninputs: "))
+    inputs: trap_word(wrapping(ctx + I64{56}))
+    if (inputs != I64{0}) { jet_rt_string_builder_push(target, inputs) }
+    jet_rt_string_builder_push(target, rt_static_text("\n"))
+    jet_rt_string_builder_push(target, error)
+    test_text_drop(error)
     target
 }
 
 // Starts a guided run when JET_FUZZ_KEEP names the keep file: its reached-arm
 // bitmap into ctx+96 and its pool into ctx+104. The owned keep path, else 0.
 property_guide: fn(ctx: I64) -> I64 {
-    keep_file: shared3.environment2(shared3.env_name_jet_fuzz_keep())
+    keep_file: test_environment(env_name_jet_fuzz_keep())
     if (keep_file == I64{0}) { return I64{0} }
-    if (shared3.rt_text_len(keep_file) == I64{0}) {
-        shared3.text_drop(keep_file)
+    if (rt_text_len(keep_file) == I64{0}) {
+        test_text_drop(keep_file)
         return I64{0}
     }
-    seen: alloc.jet_rt_alloc(shared3.BRANCH_BYTES, I64{8})
-    shared3.zero3(seen, shared3.BRANCH_BYTES)
-    shared3.store7(wrapping(ctx + I64{96}), seen)
-    shared3.store7(wrapping(ctx + I64{104}), property_words_new())
+    seen: jet_rt_alloc(COVERAGE_BRANCH_BYTES, I64{8})
+    thread_zero(seen, COVERAGE_BRANCH_BYTES)
+    trap_store(wrapping(ctx + I64{96}), seen)
+    trap_store(wrapping(ctx + I64{104}), property_words_new())
     keep_file
 }
 
 property_guide_free: fn(ctx: I64) {
-    seen: shared3.word8(wrapping(ctx + I64{96}))
+    seen: trap_word(wrapping(ctx + I64{96}))
     if (seen == I64{0}) {
         return
     }
-    alloc.jet_rt_free(seen, shared3.BRANCH_BYTES, I64{8})
-    pool: shared3.word8(wrapping(ctx + I64{104}))
+    jet_rt_free(seen, COVERAGE_BRANCH_BYTES, I64{8})
+    pool: trap_word(wrapping(ctx + I64{104}))
     ^index: I64{0}
-    loop index < shared3.word8(pool) {
+    loop index < trap_word(pool) {
         property_words_free(property_words_get(pool, index), I64{24})
         index += I64{1}
     }
     property_words_free(pool, I64{24})
-    shared3.store7(wrapping(ctx + I64{96}), I64{0})
-    shared3.store7(wrapping(ctx + I64{104}), I64{0})
+    trap_store(wrapping(ctx + I64{96}), I64{0})
+    trap_store(wrapping(ctx + I64{104}), I64{0})
 }
 
 // A guided run's pool gains a copy of the choice list `choices`.
 property_pool_add: fn(ctx: I64, choices: I64) {
     kept: property_words_new()
     property_words_copy_without(kept, choices, I64{0}, I64{0})
-    property_words_push(shared3.word8(wrapping(ctx + I64{104})), kept)
+    property_words_push(trap_word(wrapping(ctx + I64{104})), kept)
 }
 
 // A sequence of a guided run's (nonempty) pool with one to four choices
 // replaced by fresh words, or cut short at one, whose draws past its end are
 // then fresh (replay mode 2): an owned choice list.
 property_mutant: fn(ctx: I64) -> I64 {
-    pool: shared3.word8(wrapping(ctx + I64{104}))
-    source: property_words_get(pool, (property_next(ctx) & PROPERTY_SEED_LIMIT) % shared3.word8(pool))
+    pool: trap_word(wrapping(ctx + I64{104}))
+    source: property_words_get(pool, (property_next(ctx) & PROPERTY_SEED_LIMIT) % trap_word(pool))
     mutant: property_words_new()
     property_words_copy_without(mutant, source, I64{0}, I64{0})
     ^changes: I64{1} + (property_next(ctx) & PROPERTY_SEED_LIMIT) % I64{4}
-    loop changes > (I64{0}) && shared3.word8(mutant) > (I64{0}) {
-        at: (property_next(ctx) & PROPERTY_SEED_LIMIT) % shared3.word8(mutant)
+    loop changes > (I64{0}) && trap_word(mutant) > (I64{0}) {
+        at: (property_next(ctx) & PROPERTY_SEED_LIMIT) % trap_word(mutant)
         if ((property_next(ctx) & I64{3}) == I64{0}) {
-            shared3.store7(mutant, at)
+            trap_store(mutant, at)
             break
         }
-        shared3.store7(wrapping(shared3.word8(wrapping(mutant + I64{16})) + at * I64{8}), property_next(ctx) & PROPERTY_SEED_LIMIT)
+        trap_store(wrapping(trap_word(wrapping(mutant + I64{16})) + at * I64{8}), property_next(ctx) & PROPERTY_SEED_LIMIT)
         changes -= I64{1}
     }
     mutant
@@ -620,34 +612,34 @@ property_mutant: fn(ctx: I64) -> I64 {
 // Appends `<name><TAB><kind><TAB><choice>,<choice>…<LF>` for the choice list
 // `choices` to the keep file `keep_file` in one write, as coverage_append does.
 property_keep: fn(keep_file: I64, name: I64, kind: I64, choices: I64) {
-    record: text_mod.jet_rt_string_builder_new()
-    text_mod.jet_rt_string_builder_push(record, name)
-    shared3.rt_text_push_word(record, I64{9}, I64{1})
-    text_mod.jet_rt_string_builder_push(record, kind)
-    shared3.rt_text_push_word(record, I64{9}, I64{1})
+    record: jet_rt_string_builder_new()
+    jet_rt_string_builder_push(record, name)
+    rt_text_push_word(record, I64{9}, I64{1})
+    jet_rt_string_builder_push(record, kind)
+    rt_text_push_word(record, I64{9}, I64{1})
     ^index: I64{0}
-    loop index < shared3.word8(choices) {
-        if (index > I64{0}) { shared3.rt_text_push_word(record, I64{44}, I64{1}) }
-        shared3.rt_text_push_number(record, property_words_get(choices, index))
+    loop index < trap_word(choices) {
+        if (index > I64{0}) { rt_text_push_word(record, I64{44}, I64{1}) }
+        rt_text_push_number(record, property_words_get(choices, index))
         index += I64{1}
     }
-    shared3.rt_text_push_word(record, I64{10}, I64{1})
-    file: shared3.fd_c_path(keep_file)
-    fd: shared3.host_sys_open(file, shared3.OPEN, I64{384})
+    rt_text_push_word(record, I64{10}, I64{1})
+    file: fd_c_path(keep_file)
+    fd: host_sys_open(file, COVERAGE_OPEN, I64{384})
     if (fd >= I64{0}) {
-        ^_: shared3.receipt_section_write_all(fd, shared3.rt_text_data(record), shared3.rt_text_len(record))
-        ^_: shared3.host_sys_close(fd)
+        ^_: receipt_section_write_all(fd, rt_text_data(record), rt_text_len(record))
+        ^_: host_sys_close(fd)
     }
-    shared3.fd_c_path_drop(file, keep_file)
-    text_mod.jet_rt_string_drop(record)
+    fd_c_path_drop(file, keep_file)
+    jet_rt_string_drop(record)
 }
 
 // One case; in a guided run, whether it reached an arm the run had not.
 property_guided_case: fn(ctx: I64, invoke: I64, run: I64) -> Bool {
-    seen: shared3.word8(wrapping(ctx + I64{96}))
-    if (seen != I64{0}) { shared3.branches_clear() }
+    seen: trap_word(wrapping(ctx + I64{96}))
+    if (seen != I64{0}) { coverage_branches_clear() }
     property_case(ctx, invoke, run)
-    seen != I64{0} && shared3.branches_merge(seen)
+    seen != I64{0} && coverage_branches_merge(seen)
 }
 
 // The property test `name` (borrowed) over `invoke`: its owned outcome, as
@@ -658,74 +650,74 @@ property_guided_case: fn(ctx: I64, invoke: I64, run: I64) -> Bool {
 // case's stdout; a failing one reports its minimized case, or the stored
 // input that failed.
 #Export(c) jet_rt_test_property: fn(name: I64, expected: Bool, _env: I64, invoke: I64) -> I64 {
-    ctx: alloc.jet_rt_alloc(PROPERTY_CTX_BYTES, I64{8})
-    shared3.zero3(ctx, PROPERTY_CTX_BYTES)
-    run: alloc.jet_rt_alloc(PROPERTY_RUN_BYTES, I64{8})
-    shared3.zero3(run, PROPERTY_RUN_BYTES)
+    ctx: jet_rt_alloc(PROPERTY_CTX_BYTES, I64{8})
+    thread_zero(ctx, PROPERTY_CTX_BYTES)
+    run: jet_rt_alloc(PROPERTY_RUN_BYTES, I64{8})
+    thread_zero(run, PROPERTY_RUN_BYTES)
     ^error: property_seed(ctx)
     if (error == I64{0}) { error = property_budget(ctx) }
     if (error == I64{0}) { error = property_deadline(ctx) }
     keep_file: if (error == I64{0}) { property_guide(ctx) } else { I64{0} }
-    ^stdout: shared3.text_new2(I64{0})
+    ^stdout: test_text_new(I64{0})
     ^skipped: false
     ^ran: I64{0}
-    seed: shared3.word8(wrapping(ctx + I64{48}))
+    seed: trap_word(wrapping(ctx + I64{48}))
     if (error == I64{0}) {
         stored: property_stored_entries(name)
-        shared3.store7(wrapping(ctx + I64{64}), I64{1})
+        trap_store(wrapping(ctx + I64{64}), I64{1})
         ^index: I64{0}
-        loop index + I64{1} < shared3.word8(stored) {
+        loop index + I64{1} < trap_word(stored) {
             choices: property_words_get(stored, index)
             path: property_words_get(stored, index + I64{1})
             index += I64{2}
-            shared3.store7(wrapping(ctx + I64{24}), shared3.word8(wrapping(choices + I64{16})))
-            shared3.store7(wrapping(ctx + I64{32}), shared3.word8(choices))
+            trap_store(wrapping(ctx + I64{24}), trap_word(wrapping(choices + I64{16})))
+            trap_store(wrapping(ctx + I64{32}), trap_word(choices))
             ^_: property_guided_case(ctx, invoke, run)
             // An input the property's `#Requires` now rejects tests nothing.
-            if (shared3.word8(wrapping(ctx + I64{80})) != I64{0}) {
-                shared3.text_drop(shared3.word8(wrapping(run + I64{8})))
-                shared3.store7(wrapping(run + I64{8}), I64{0})
+            if (trap_word(wrapping(ctx + I64{80})) != I64{0}) {
+                test_text_drop(trap_word(wrapping(run + I64{8})))
+                trap_store(wrapping(run + I64{8}), I64{0})
                 skip
             }
             if (keep_file != I64{0}) { property_pool_add(ctx, choices) }
-            shared3.text_drop(stdout)
-            stdout = shared3.word8(wrapping(run + I64{8}))
-            shared3.store7(wrapping(run + I64{8}), I64{0})
-            if (shared3.word8(wrapping(run + I64{16})) != I64{0}) {
+            test_text_drop(stdout)
+            stdout = trap_word(wrapping(run + I64{8}))
+            trap_store(wrapping(run + I64{8}), I64{0})
+            if (trap_word(wrapping(run + I64{16})) != I64{0}) {
                 skipped = true
-                error = shared3.word8(run)
+                error = trap_word(run)
                 break
             }
-            if (shared3.word8(run) != I64{0}) {
-                error = property_stored_report(ctx, path, shared3.word8(run))
-                shared3.store7(run, I64{0})
+            if (trap_word(run) != I64{0}) {
+                error = property_stored_report(ctx, path, trap_word(run))
+                trap_store(run, I64{0})
                 break
             }
         }
-        shared3.store7(wrapping(ctx + I64{64}), I64{0})
+        trap_store(wrapping(ctx + I64{64}), I64{0})
         property_stored_free(stored)
     }
     if (error == I64{0} && !skipped) {
-        budget: shared3.word8(wrapping(ctx + I64{72}))
+        budget: trap_word(wrapping(ctx + I64{72}))
         ^fresh: I64{0}
         loop ran < budget && !property_late(ctx) {
             ^mutant: I64{0}
-            if (keep_file != I64{0} && fresh >= PROPERTY_GUIDE_WARMUP && shared3.word8(shared3.word8(wrapping(ctx + I64{104}))) > (I64{0}) && (property_next(ctx) & I64{1}) == I64{1}) {
+            if (keep_file != I64{0} && fresh >= PROPERTY_GUIDE_WARMUP && trap_word(trap_word(wrapping(ctx + I64{104}))) > (I64{0}) && (property_next(ctx) & I64{1}) == I64{1}) {
                 mutant = property_mutant(ctx)
-                shared3.store7(wrapping(ctx + I64{24}), shared3.word8(wrapping(mutant + I64{16})))
-                shared3.store7(wrapping(ctx + I64{32}), shared3.word8(mutant))
-                shared3.store7(wrapping(ctx + I64{64}), I64{2})
+                trap_store(wrapping(ctx + I64{24}), trap_word(wrapping(mutant + I64{16})))
+                trap_store(wrapping(ctx + I64{32}), trap_word(mutant))
+                trap_store(wrapping(ctx + I64{64}), I64{2})
             } else { fresh += I64{1} }
             reached: property_guided_case(ctx, invoke, run)
             if (mutant != I64{0}) {
-                shared3.store7(wrapping(ctx + I64{64}), I64{0})
+                trap_store(wrapping(ctx + I64{64}), I64{0})
                 property_words_free(mutant, I64{24})
             }
-            if (shared3.word8(wrapping(ctx + I64{80})) != I64{0}) {
-                shared3.text_drop(shared3.word8(wrapping(run + I64{8})))
-                shared3.store7(wrapping(run + I64{8}), I64{0})
-                rejected: shared3.word8(wrapping(ctx + I64{88})) + I64{1}
-                shared3.store7(wrapping(ctx + I64{88}), rejected)
+            if (trap_word(wrapping(ctx + I64{80})) != I64{0}) {
+                test_text_drop(trap_word(wrapping(run + I64{8})))
+                trap_store(wrapping(run + I64{8}), I64{0})
+                rejected: trap_word(wrapping(ctx + I64{88})) + I64{1}
+                trap_store(wrapping(ctx + I64{88}), rejected)
                 if (rejected /% PROPERTY_REJECT_FACTOR >= budget) {
                     error = property_rejected_verdict(ctx, ran, seed)
                     break
@@ -733,48 +725,46 @@ property_guided_case: fn(ctx: I64, invoke: I64, run: I64) -> Bool {
                 skip
             }
             ran += I64{1}
-            shared3.text_drop(stdout)
-            stdout = shared3.word8(wrapping(run + I64{8}))
-            shared3.store7(wrapping(run + I64{8}), I64{0})
-            if (shared3.word8(wrapping(run + I64{16})) != I64{0}) {
+            test_text_drop(stdout)
+            stdout = trap_word(wrapping(run + I64{8}))
+            trap_store(wrapping(run + I64{8}), I64{0})
+            if (trap_word(wrapping(run + I64{16})) != I64{0}) {
                 skipped = true
-                error = shared3.word8(run)
+                error = trap_word(run)
                 break
             }
-            if (shared3.word8(run) != I64{0}) {
-                shared3.text_drop(shared3.word8(run))
-                shared3.store7(run, I64{0})
+            if (trap_word(run) != I64{0}) {
+                test_text_drop(trap_word(run))
+                trap_store(run, I64{0})
                 best: property_words_new()
                 property_words_copy_without(best, ctx, I64{0}, I64{0})
                 property_shrink(ctx, invoke, run, best)
-                if (keep_file != I64{0}) { property_keep(keep_file, name, shared3.rt_static_text("failure"), best) }
-                shared3.store7(wrapping(ctx + I64{24}), shared3.word8(wrapping(best + I64{16})))
-                shared3.store7(wrapping(ctx + I64{32}), shared3.word8(best))
-                shared3.store7(wrapping(ctx + I64{64}), I64{1})
+                if (keep_file != I64{0}) { property_keep(keep_file, name, rt_static_text("failure"), best) }
+                trap_store(wrapping(ctx + I64{24}), trap_word(wrapping(best + I64{16})))
+                trap_store(wrapping(ctx + I64{32}), trap_word(best))
+                trap_store(wrapping(ctx + I64{64}), I64{1})
                 property_case(ctx, invoke, run)
                 property_words_free(best, I64{24})
-                shared3.text_drop(stdout)
-                stdout = shared3.word8(wrapping(run + I64{8}))
-                ^minimized: shared3.word8(run)
+                test_text_drop(stdout)
+                stdout = trap_word(wrapping(run + I64{8}))
+                ^minimized: trap_word(run)
                 if (minimized == I64{0}) {
-                    minimized = shared3.rt_static_text("the minimized case passed when it ran again: the property is not deterministic")
+                    minimized = rt_static_text("the minimized case passed when it ran again: the property is not deterministic")
                 }
                 error = property_report(ctx, ran, seed, minimized)
                 break
             }
             if reached {
                 property_pool_add(ctx, ctx)
-                property_keep(keep_file, name, shared3.rt_static_text("branch"), ctx)
+                property_keep(keep_file, name, rt_static_text("branch"), ctx)
             }
         }
     }
-    rejected_cases: shared3.word8(wrapping(ctx + I64{88}))
+    rejected_cases: trap_word(wrapping(ctx + I64{88}))
     jet_rt_test_property_inputs(ctx, I64{0})
     property_guide_free(ctx)
-    if (keep_file != I64{0}) { shared3.text_drop(keep_file) }
+    if (keep_file != I64{0}) { test_text_drop(keep_file) }
     property_words_free(ctx, PROPERTY_CTX_BYTES)
-    alloc.jet_rt_free(run, PROPERTY_RUN_BYTES, I64{8})
-    shared3.outcome_new(name, expected, skipped, stdout, error, ran, rejected_cases, seed)
+    jet_rt_free(run, PROPERTY_RUN_BYTES, I64{8})
+    test_outcome_new(name, expected, skipped, stdout, error, ran, rejected_cases, seed)
 }
-
-shared3: module {}

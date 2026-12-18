@@ -10,14 +10,6 @@
 // those, are neither shared by nor dropped through other descriptors of this
 // process, so the engine needs no unixInodeInfo registry.
 
-use {
-    alloc
-    host_syscalls
-    int
-    scheduler
-    text
-}
-
 DB_VFS_EINTR: I64{-4}
 
 DB_VFS_EINVAL: I64{-22}
@@ -35,7 +27,7 @@ DB_VFS_MINIMUM_FD: I64{3}
 
 // The byte leaves move packed bytes: a host whose U8 lists are not packed
 // (RT_HOST_U8_STRIDE) gets EINVAL.
-db_vfs_packed: fn() -> Bool { shared3.RT_HOST_U8_STRIDE == I64{1} }
+db_vfs_packed: fn() -> Bool { RT_HOST_U8_STRIDE == I64{1} }
 
 // A descriptor outside 0..=i32.MAX is EBADF before any call.
 db_vfs_fd_valid: fn(fd: I64) -> Bool { fd >= I64{0} && fd <= I64{2147483647} }
@@ -47,178 +39,178 @@ db_vfs_fd_valid: fn(fd: I64) -> Bool { fd >= I64{0} && fd <= I64{2147483647} }
 // With a nonzero `mode`, a new empty file whose permission bits differ (the
 // umask cut them) is fchmod(2)ed to `mode`. A path holding NUL is EINVAL.
 #Export(c) jet_db_vfs_open: fn(path: I64, flags: I64, mode: I64) -> I64 {
-    native_flags: int.jet_int_owned_to_i64(flags)
-    native_mode: int.jet_int_owned_to_i64(mode)
-    if (scheduler.jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
-    if shared3.walk_has_nul(shared3.rt_text_data(path), shared3.rt_text_len(path)) {
-        return int.jet_int_owned_from_i64(DB_VFS_EINVAL)
+    native_flags: jet_int_owned_to_i64(flags)
+    native_mode: jet_int_owned_to_i64(mode)
+    if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
+    if walk_has_nul(rt_text_data(path), rt_text_len(path)) {
+        return jet_int_owned_from_i64(DB_VFS_EINVAL)
     }
-    name: shared3.fd_c_fs_path(path)
+    name: fd_c_fs_path(path)
     create_mode: if (native_mode == I64{0}) { DB_VFS_DEFAULT_MODE } else { native_mode }
     exclusive_create: DB_VFS_O_EXCL | DB_VFS_O_CREAT
     ^fd: DB_VFS_EINTR
     loop {
-        fd = shared3.host_sys_open(name, native_flags | DB_VFS_O_CLOEXEC, create_mode)
+        fd = host_sys_open(name, native_flags | DB_VFS_O_CLOEXEC, create_mode)
         if (fd == DB_VFS_EINTR) { skip }
         if (fd < I64{0} || fd >= DB_VFS_MINIMUM_FD) { break }
         if (native_flags & exclusive_create == exclusive_create) {
-            ^_: shared3.host_sys_unlink(name)
+            ^_: host_sys_unlink(name)
         }
-        ^_: shared3.host_sys_close(fd)
+        ^_: host_sys_close(fd)
         fd = db_vfs_open_dev_null(native_mode)
         if (fd < I64{0}) { break }
     }
-    shared3.fd_c_fs_path_drop(name)
+    fd_c_fs_path_drop(name)
     if (fd >= I64{0} && native_mode != I64{0}) {
-        facts: alloc.jet_rt_alloc(I64{144}, I64{8})
-        shared3.zero3(facts, I64{144})
-        if (shared3.host_sys_fstat(fd, facts) == I64{0} && shared3.rt_text_word(wrapping(facts + I64{48})) == I64{0} && shared3.rt_text_word(wrapping(facts + I64{24})) & I64{511} != native_mode) {
-            ^_: shared3.host_sys_fchmod(fd, native_mode)
+        facts: jet_rt_alloc(I64{144}, I64{8})
+        thread_zero(facts, I64{144})
+        if (host_sys_fstat(fd, facts) == I64{0} && rt_text_word(wrapping(facts + I64{48})) == I64{0} && rt_text_word(wrapping(facts + I64{24})) & I64{511} != native_mode) {
+            ^_: host_sys_fchmod(fd, native_mode)
         }
-        alloc.jet_rt_free(facts, I64{144}, I64{8})
+        jet_rt_free(facts, I64{144}, I64{8})
     }
-    int.jet_int_owned_from_i64(fd)
+    jet_int_owned_from_i64(fd)
 }
 
 // robust_open's placeholder: open("/dev/null", O_RDONLY) into the low slot
 // it leaves taken. Its descriptor, or the negated code.
 db_vfs_open_dev_null: fn(mode: I64) -> I64 {
-    name: alloc.jet_rt_alloc(I64{16}, I64{8})
-    shared3.zero3(name, I64{16})
+    name: jet_rt_alloc(I64{16}, I64{8})
+    thread_zero(name, I64{16})
     // "/dev/nul" then "l\0", little-endian words.
-    shared3.rt_text_store(name, I64{7815273878500238383})
-    shared3.rt_text_store(wrapping(name + I64{8}), I64{108})
-    fd: shared3.host_sys_open(name, I64{0}, mode)
-    alloc.jet_rt_free(name, I64{16}, I64{8})
+    rt_text_store(name, I64{7815273878500238383})
+    rt_text_store(wrapping(name + I64{8}), I64{108})
+    fd: host_sys_open(name, I64{0}, mode)
+    jet_rt_free(name, I64{16}, I64{8})
     fd
 }
 
 // robust_close: close(2) once (Linux releases the descriptor even on EINTR).
 #Export(c) jet_db_vfs_close: fn(fd: I64) -> I64 {
-    native_fd: int.jet_int_owned_to_i64(fd)
-    if (scheduler.jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
-    if !db_vfs_fd_valid(native_fd) { return int.jet_int_owned_from_i64(I64{-9}) }
-    int.jet_int_owned_from_i64(shared3.host_sys_close(native_fd))
+    native_fd: jet_int_owned_to_i64(fd)
+    if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
+    if !db_vfs_fd_valid(native_fd) { return jet_int_owned_from_i64(I64{-9}) }
+    jet_int_owned_from_i64(host_sys_close(native_fd))
 }
 
 // seekAndRead: pread64(2) of `count` bytes at `offset` into the borrowed
 // [U8] at `header` from element `at`, continuing after a short read and
 // retrying EINTR until end of file. The bytes read, or the negated code.
 #Export(c) jet_db_vfs_read: fn(fd: I64, offset: I64, header: I64, at: I64, count: I64) -> I64 {
-    native_fd: int.jet_int_owned_to_i64(fd)
-    ^position: int.jet_int_owned_to_i64(offset)
-    start: int.jet_int_owned_to_i64(at)
-    wanted: int.jet_int_owned_to_i64(count)
-    if (scheduler.jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
-    if !db_vfs_fd_valid(native_fd) { return int.jet_int_owned_from_i64(I64{-9}) }
-    length: shared3.rt_text_word(wrapping(header + shared3.DATA_SEQUENCE_LENGTH))
+    native_fd: jet_int_owned_to_i64(fd)
+    ^position: jet_int_owned_to_i64(offset)
+    start: jet_int_owned_to_i64(at)
+    wanted: jet_int_owned_to_i64(count)
+    if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
+    if !db_vfs_fd_valid(native_fd) { return jet_int_owned_from_i64(I64{-9}) }
+    length: rt_text_word(wrapping(header + DATA_SEQUENCE_LENGTH))
     if (!db_vfs_packed() || position < I64{0} || start < I64{0} || wanted < I64{0} || start > length || wanted > length - start) {
-        return int.jet_int_owned_from_i64(DB_VFS_EINVAL)
+        return jet_int_owned_from_i64(DB_VFS_EINVAL)
     }
-    buffer: wrapping(shared3.rt_text_word(wrapping(header + shared3.DATA_SEQUENCE_DATA)) + start * shared3.RT_HOST_U8_STRIDE)
+    buffer: wrapping(rt_text_word(wrapping(header + DATA_SEQUENCE_DATA)) + start * RT_HOST_U8_STRIDE)
     ^total: I64{0}
     loop total < wanted {
-        got: shared3.host_sys_pread64(native_fd, wrapping(buffer + total), wanted - total, position)
+        got: host_sys_pread64(native_fd, wrapping(buffer + total), wanted - total, position)
         if (got == DB_VFS_EINTR) { skip }
-        if (got < I64{0}) { return int.jet_int_owned_from_i64(got) }
+        if (got < I64{0}) { return jet_int_owned_from_i64(got) }
         if (got == I64{0}) { break }
         total += got
         position += got
     }
-    int.jet_int_owned_from_i64(total)
+    jet_int_owned_from_i64(total)
 }
 
 // seekAndWriteFd: pwrite64(2) of bytes[at..][..count] at `offset`,
 // retrying EINTR and continuing after a short write (unixWrite). The bytes
 // written, or the negated code.
 #Export(c) jet_db_vfs_write: fn(fd: I64, offset: I64, data_value: I64, length: I64, at: I64, count: I64) -> I64 {
-    native_fd: int.jet_int_owned_to_i64(fd)
-    ^position: int.jet_int_owned_to_i64(offset)
-    start: int.jet_int_owned_to_i64(at)
-    wanted: int.jet_int_owned_to_i64(count)
-    if (scheduler.jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
-    if !db_vfs_fd_valid(native_fd) { return int.jet_int_owned_from_i64(I64{-9}) }
+    native_fd: jet_int_owned_to_i64(fd)
+    ^position: jet_int_owned_to_i64(offset)
+    start: jet_int_owned_to_i64(at)
+    wanted: jet_int_owned_to_i64(count)
+    if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
+    if !db_vfs_fd_valid(native_fd) { return jet_int_owned_from_i64(I64{-9}) }
     size: if (length < I64{0} || data_value == I64{0}) { I64{0} } else { length }
     if (!db_vfs_packed() || position < I64{0} || start < I64{0} || wanted < I64{0} || start > size || wanted > size - start) {
-        return int.jet_int_owned_from_i64(DB_VFS_EINVAL)
+        return jet_int_owned_from_i64(DB_VFS_EINVAL)
     }
-    source: wrapping(data_value + start * shared3.RT_HOST_U8_STRIDE)
+    source: wrapping(data_value + start * RT_HOST_U8_STRIDE)
     ^total: I64{0}
     loop total < wanted {
-        put: host_syscalls.host_sys_pwrite64(native_fd, wrapping(source + total), wanted - total, position)
+        put: host_sys_pwrite64(native_fd, wrapping(source + total), wanted - total, position)
         if (put == DB_VFS_EINTR) { skip }
-        if (put < I64{0}) { return int.jet_int_owned_from_i64(put) }
+        if (put < I64{0}) { return jet_int_owned_from_i64(put) }
         if (put == I64{0}) { break }
         total += put
         position += put
     }
-    int.jet_int_owned_from_i64(total)
+    jet_int_owned_from_i64(total)
 }
 
 // full_fsync: fsync(2) once (the vendored build has no HAVE_FDATASYNC, so
 // fdatasync is fsync).
 #Export(c) jet_db_vfs_sync: fn(fd: I64) -> I64 {
-    native_fd: int.jet_int_owned_to_i64(fd)
-    if (scheduler.jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
-    if !db_vfs_fd_valid(native_fd) { return int.jet_int_owned_from_i64(I64{-9}) }
-    int.jet_int_owned_from_i64(shared3.host_sys_fsync(native_fd))
+    native_fd: jet_int_owned_to_i64(fd)
+    if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
+    if !db_vfs_fd_valid(native_fd) { return jet_int_owned_from_i64(I64{-9}) }
+    jet_int_owned_from_i64(host_sys_fsync(native_fd))
 }
 
 // robust_ftruncate: ftruncate(2), retried after EINTR.
 #Export(c) jet_db_vfs_truncate: fn(fd: I64, size: I64) -> I64 {
-    native_fd: int.jet_int_owned_to_i64(fd)
-    native_size: int.jet_int_owned_to_i64(size)
-    if (scheduler.jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
-    if !db_vfs_fd_valid(native_fd) { return int.jet_int_owned_from_i64(I64{-9}) }
-    if (native_size < I64{0}) { return int.jet_int_owned_from_i64(DB_VFS_EINVAL) }
+    native_fd: jet_int_owned_to_i64(fd)
+    native_size: jet_int_owned_to_i64(size)
+    if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
+    if !db_vfs_fd_valid(native_fd) { return jet_int_owned_from_i64(I64{-9}) }
+    if (native_size < I64{0}) { return jet_int_owned_from_i64(DB_VFS_EINVAL) }
     ^status: DB_VFS_EINTR
-    loop status == DB_VFS_EINTR { status = shared3.host_sys_ftruncate(native_fd, native_size) }
-    int.jet_int_owned_from_i64(status)
+    loop status == DB_VFS_EINTR { status = host_sys_ftruncate(native_fd, native_size) }
+    jet_int_owned_from_i64(status)
 }
 
 // unixFileSize: fstat(2)'s st_size.
 #Export(c) jet_db_vfs_size: fn(fd: I64) -> I64 {
-    native_fd: int.jet_int_owned_to_i64(fd)
-    if (scheduler.jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
-    if !db_vfs_fd_valid(native_fd) { return int.jet_int_owned_from_i64(I64{-9}) }
-    facts: alloc.jet_rt_alloc(I64{144}, I64{8})
-    shared3.zero3(facts, I64{144})
-    status: shared3.host_sys_fstat(native_fd, facts)
-    size: if (status < I64{0}) { status } else { shared3.rt_text_word(wrapping(facts + I64{48})) }
-    alloc.jet_rt_free(facts, I64{144}, I64{8})
-    int.jet_int_owned_from_i64(size)
+    native_fd: jet_int_owned_to_i64(fd)
+    if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
+    if !db_vfs_fd_valid(native_fd) { return jet_int_owned_from_i64(I64{-9}) }
+    facts: jet_rt_alloc(I64{144}, I64{8})
+    thread_zero(facts, I64{144})
+    status: host_sys_fstat(native_fd, facts)
+    size: if (status < I64{0}) { status } else { rt_text_word(wrapping(facts + I64{48})) }
+    jet_rt_free(facts, I64{144}, I64{8})
+    jet_int_owned_from_i64(size)
 }
 
 // One word of the struct stat that stat(2) (`call` 4) or lstat(2) (6) fills
 // for the path: the word at `offset` masked by `mask`, or the negated code.
 // (struct stat: st_ino 8, st_mode 24 (u32), st_uid 28, st_gid 32, st_size 48.)
 db_vfs_path_fact: fn(path: I64, call: I64, offset: I64, mask: I64) -> I64 {
-    if shared3.walk_has_nul(shared3.rt_text_data(path), shared3.rt_text_len(path)) { return DB_VFS_EINVAL }
-    name: shared3.fd_c_fs_path(path)
-    facts: alloc.jet_rt_alloc(I64{144}, I64{8})
-    shared3.zero3(facts, I64{144})
-    status: if (call == I64{6}) { shared3.host_sys_lstat(name, facts) } else { shared3.host_sys_stat(name, facts) }
-    shared3.fd_c_fs_path_drop(name)
-    fact: if (status < I64{0}) { status } else { shared3.rt_text_word(wrapping(facts + offset)) & mask }
-    alloc.jet_rt_free(facts, I64{144}, I64{8})
+    if walk_has_nul(rt_text_data(path), rt_text_len(path)) { return DB_VFS_EINVAL }
+    name: fd_c_fs_path(path)
+    facts: jet_rt_alloc(I64{144}, I64{8})
+    thread_zero(facts, I64{144})
+    status: if (call == I64{6}) { host_sys_lstat(name, facts) } else { host_sys_stat(name, facts) }
+    fd_c_fs_path_drop(name)
+    fact: if (status < I64{0}) { status } else { rt_text_word(wrapping(facts + offset)) & mask }
+    jet_rt_free(facts, I64{144}, I64{8})
     fact
 }
 
 // getFileMode: stat(2)'s permission bits (st_mode & 0777) of the path, or
 // the negated code.
 #Export(c) jet_db_vfs_mode: fn(path: I64) -> I64 {
-    int.jet_int_owned_from_i64(db_vfs_path_fact(path, I64{4}, I64{24}, I64{511}))
+    jet_int_owned_from_i64(db_vfs_path_fact(path, I64{4}, I64{24}, I64{511}))
 }
 
 // appendOnePathElement: lstat(2)'s whole st_mode of the path (S_IFLNK
 // 0120000 under S_IFMT 0170000 marks a link), or the negated code.
 #Export(c) jet_db_vfs_lstat_mode: fn(path: I64) -> I64 {
-    int.jet_int_owned_from_i64(db_vfs_path_fact(path, I64{6}, I64{24}, I64{4294967295}))
+    jet_int_owned_from_i64(db_vfs_path_fact(path, I64{6}, I64{24}, I64{4294967295}))
 }
 
 // fileHasMoved: stat(2)'s st_ino of the path, or the negated code.
 #Export(c) jet_db_vfs_inode: fn(path: I64) -> I64 {
-    int.jet_int_owned_from_i64(db_vfs_path_fact(path, I64{4}, I64{8}, I64{-1}))
+    jet_int_owned_from_i64(db_vfs_path_fact(path, I64{4}, I64{8}, I64{-1}))
 }
 
 // robustFchown: when the process runs as root (geteuid(2) is 0), fchown(2)
@@ -226,30 +218,30 @@ db_vfs_path_fact: fn(path: I64, call: I64, offset: I64, mask: I64) -> I64 {
 // or WAL file takes its database's owner). 0 when not root, else fchown's
 // result or the negated code.
 #Export(c) jet_db_vfs_chown_like: fn(fd: I64, path: I64) -> I64 {
-    native_fd: int.jet_int_owned_to_i64(fd)
-    if (scheduler.jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
-    if !db_vfs_fd_valid(native_fd) { return int.jet_int_owned_from_i64(I64{-9}) }
-    if (shared3.host_sys_geteuid() != I64{0}) {
-        return int.jet_int_owned_from_i64(I64{0})
+    native_fd: jet_int_owned_to_i64(fd)
+    if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
+    if !db_vfs_fd_valid(native_fd) { return jet_int_owned_from_i64(I64{-9}) }
+    if (host_sys_geteuid() != I64{0}) {
+        return jet_int_owned_from_i64(I64{0})
     }
     owner: db_vfs_path_fact(path, I64{4}, I64{28}, I64{-1})
-    if (owner < I64{0}) { return int.jet_int_owned_from_i64(owner) }
+    if (owner < I64{0}) { return jet_int_owned_from_i64(owner) }
     uid: owner & I64{4294967295}
     gid: (owner /% I64{4294967296}) & I64{4294967295}
-    int.jet_int_owned_from_i64(host_syscalls.host_sys_fchown(native_fd, uid, gid))
+    jet_int_owned_from_i64(host_sys_fchown(native_fd, uid, gid))
 }
 
 // findInodeInfo: fstat(2)'s st_ino of the open file, or the negated code.
 #Export(c) jet_db_vfs_fd_inode: fn(fd: I64) -> I64 {
-    native_fd: int.jet_int_owned_to_i64(fd)
-    if (scheduler.jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
-    if !db_vfs_fd_valid(native_fd) { return int.jet_int_owned_from_i64(I64{-9}) }
-    facts: alloc.jet_rt_alloc(I64{144}, I64{8})
-    shared3.zero3(facts, I64{144})
-    status: shared3.host_sys_fstat(native_fd, facts)
-    inode: if (status < I64{0}) { status } else { shared3.rt_text_word(wrapping(facts + I64{8})) }
-    alloc.jet_rt_free(facts, I64{144}, I64{8})
-    int.jet_int_owned_from_i64(inode)
+    native_fd: jet_int_owned_to_i64(fd)
+    if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
+    if !db_vfs_fd_valid(native_fd) { return jet_int_owned_from_i64(I64{-9}) }
+    facts: jet_rt_alloc(I64{144}, I64{8})
+    thread_zero(facts, I64{144})
+    status: host_sys_fstat(native_fd, facts)
+    inode: if (status < I64{0}) { status } else { rt_text_word(wrapping(facts + I64{8})) }
+    jet_rt_free(facts, I64{144}, I64{8})
+    jet_int_owned_from_i64(inode)
 }
 
 // One fcntl(2) record-lock call over bytes [start, start+len) from the
@@ -257,68 +249,68 @@ db_vfs_path_fact: fn(path: I64, call: I64, offset: I64, mask: I64) -> I64 {
 // A set command answers 0; a get command answers the conflicting lock's
 // l_type (F_UNLCK 2 when none). Either answers the negated code on failure.
 #Export(c) jet_db_vfs_lock: fn(fd: I64, command: I64, kind: I64, start: I64, len: I64) -> I64 {
-    native_fd: int.jet_int_owned_to_i64(fd)
-    native_command: int.jet_int_owned_to_i64(command)
-    native_kind: int.jet_int_owned_to_i64(kind)
-    native_start: int.jet_int_owned_to_i64(start)
-    native_len: int.jet_int_owned_to_i64(len)
-    if (scheduler.jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
-    if !db_vfs_fd_valid(native_fd) { return int.jet_int_owned_from_i64(I64{-9}) }
+    native_fd: jet_int_owned_to_i64(fd)
+    native_command: jet_int_owned_to_i64(command)
+    native_kind: jet_int_owned_to_i64(kind)
+    native_start: jet_int_owned_to_i64(start)
+    native_len: jet_int_owned_to_i64(len)
+    if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
+    if !db_vfs_fd_valid(native_fd) { return jet_int_owned_from_i64(I64{-9}) }
     if (native_kind < I64{0} || native_kind > I64{2}) {
-        return int.jet_int_owned_from_i64(DB_VFS_EINVAL)
+        return jet_int_owned_from_i64(DB_VFS_EINVAL)
     }
-    lock: alloc.jet_rt_alloc(I64{32}, I64{8})
-    shared3.zero3(lock, I64{32})
-    shared3.rt_text_store(lock, native_kind)
-    shared3.rt_text_store(wrapping(lock + I64{8}), native_start)
-    shared3.rt_text_store(wrapping(lock + I64{16}), native_len)
-    status: shared3.host_sys_fcntl(native_fd, native_command, lock)
-    found: shared3.rt_text_word(lock) & I64{65535}
-    alloc.jet_rt_free(lock, I64{32}, I64{8})
-    if (status < I64{0}) { return int.jet_int_owned_from_i64(status) }
+    lock: jet_rt_alloc(I64{32}, I64{8})
+    thread_zero(lock, I64{32})
+    rt_text_store(lock, native_kind)
+    rt_text_store(wrapping(lock + I64{8}), native_start)
+    rt_text_store(wrapping(lock + I64{16}), native_len)
+    status: host_sys_fcntl(native_fd, native_command, lock)
+    found: rt_text_word(lock) & I64{65535}
+    jet_rt_free(lock, I64{32}, I64{8})
+    if (status < I64{0}) { return jet_int_owned_from_i64(status) }
     if (native_command == I64{36} || native_command == I64{5}) {
-        return int.jet_int_owned_from_i64(found)
+        return jet_int_owned_from_i64(found)
     }
-    int.jet_int_owned_from_i64(I64{0})
+    jet_int_owned_from_i64(I64{0})
 }
 
 // unixDelete's unlink(2).
 #Export(c) jet_db_vfs_unlink: fn(path: I64) -> I64 {
-    if shared3.walk_has_nul(shared3.rt_text_data(path), shared3.rt_text_len(path)) {
-        return int.jet_int_owned_from_i64(DB_VFS_EINVAL)
+    if walk_has_nul(rt_text_data(path), rt_text_len(path)) {
+        return jet_int_owned_from_i64(DB_VFS_EINVAL)
     }
-    name: shared3.fd_c_fs_path(path)
-    status: shared3.host_sys_unlink(name)
-    shared3.fd_c_fs_path_drop(name)
-    int.jet_int_owned_from_i64(status)
+    name: fd_c_fs_path(path)
+    status: host_sys_unlink(name)
+    fd_c_fs_path_drop(name)
+    jet_int_owned_from_i64(status)
 }
 
 // unixAccess(SQLITE_ACCESS_READWRITE): access(2) with `mode`.
 #Export(c) jet_db_vfs_access: fn(path: I64, mode: I64) -> I64 {
-    native_mode: int.jet_int_owned_to_i64(mode)
-    if (scheduler.jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
-    if shared3.walk_has_nul(shared3.rt_text_data(path), shared3.rt_text_len(path)) {
-        return int.jet_int_owned_from_i64(DB_VFS_EINVAL)
+    native_mode: jet_int_owned_to_i64(mode)
+    if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
+    if walk_has_nul(rt_text_data(path), rt_text_len(path)) {
+        return jet_int_owned_from_i64(DB_VFS_EINVAL)
     }
-    name: shared3.fd_c_fs_path(path)
-    status: shared3.host_sys_access(name, native_mode)
-    shared3.fd_c_fs_path_drop(name)
-    int.jet_int_owned_from_i64(status)
+    name: fd_c_fs_path(path)
+    status: host_sys_access(name, native_mode)
+    fd_c_fs_path_drop(name)
+    jet_int_owned_from_i64(status)
 }
 
 // unixAccess(SQLITE_ACCESS_EXISTS): stat(2) succeeds and the path is not
 // an empty regular file. With `directory`, true only for a directory
 // (unixTempFileDir's S_ISDIR test).
 #Export(c) jet_db_vfs_exists: fn(path: I64, directory: Bool) -> Bool {
-    if shared3.walk_has_nul(shared3.rt_text_data(path), shared3.rt_text_len(path)) { return false }
-    name: shared3.fd_c_fs_path(path)
-    facts: alloc.jet_rt_alloc(I64{144}, I64{8})
-    shared3.zero3(facts, I64{144})
-    status: shared3.host_sys_stat(name, facts)
-    shared3.fd_c_fs_path_drop(name)
-    kind: shared3.rt_text_word(wrapping(facts + I64{24})) & I64{61440}
-    size: shared3.rt_text_word(wrapping(facts + I64{48}))
-    alloc.jet_rt_free(facts, I64{144}, I64{8})
+    if walk_has_nul(rt_text_data(path), rt_text_len(path)) { return false }
+    name: fd_c_fs_path(path)
+    facts: jet_rt_alloc(I64{144}, I64{8})
+    thread_zero(facts, I64{144})
+    status: host_sys_stat(name, facts)
+    fd_c_fs_path_drop(name)
+    kind: rt_text_word(wrapping(facts + I64{24})) & I64{61440}
+    size: rt_text_word(wrapping(facts + I64{48}))
+    jet_rt_free(facts, I64{144}, I64{8})
     if (status < I64{0}) { return false }
     if directory { return (kind == I64{16384}) }
     (kind != I64{32768} || size > I64{0})
@@ -328,72 +320,72 @@ db_vfs_path_fact: fn(path: I64, call: I64, offset: I64, mask: I64) -> I64 {
 // when the path is not a symbolic link or cannot be read, as the String
 // value at `out`.
 #Export(c) jet_db_vfs_readlink_into: fn(out: I64, path: I64) {
-    buffer: alloc.jet_rt_alloc(I64{4097}, I64{1})
+    buffer: jet_rt_alloc(I64{4097}, I64{1})
     ^got: DB_VFS_EINVAL
-    if !shared3.walk_has_nul(shared3.rt_text_data(path), shared3.rt_text_len(path)) {
-        name: shared3.fd_c_fs_path(path)
-        got = shared3.host_sys_readlink(name, buffer, I64{4097})
-        shared3.fd_c_fs_path_drop(name)
+    if !walk_has_nul(rt_text_data(path), rt_text_len(path)) {
+        name: fd_c_fs_path(path)
+        got = host_sys_readlink(name, buffer, I64{4097})
+        fd_c_fs_path_drop(name)
     }
     length: if (got < I64{0} || got > I64{4096}) { I64{0} } else { got }
-    shared3.rt_text_lossy_into(out, buffer, length)
-    alloc.jet_rt_free(buffer, I64{4097}, I64{1})
+    rt_text_lossy_into(out, buffer, length)
+    jet_rt_free(buffer, I64{4097}, I64{1})
 }
 
 // unixFullPathname's task-context cwd (falling back to getcwd(2)), or empty
 // text when it fails, as the String value at `out`.
 #Export(c) jet_db_vfs_cwd_into: fn(out: I64) {
-    cur: shared3.dir_current()
+    cur: context_dir_current()
     if (cur != I64{0}) {
-        text.jet_rt_string_clone_into(out, cur)
+        jet_rt_string_clone_into(out, cur)
         return
     }
-    buffer: alloc.jet_rt_alloc(I64{4097}, I64{1})
-    got: shared3.host_sys_getcwd(buffer, I64{4097})
+    buffer: jet_rt_alloc(I64{4097}, I64{1})
+    got: host_sys_getcwd(buffer, I64{4097})
     length: if (got <= I64{0}) { I64{0} } else { got - I64{1} }
-    shared3.rt_text_lossy_into(out, buffer, length)
-    alloc.jet_rt_free(buffer, I64{4097}, I64{1})
+    rt_text_lossy_into(out, buffer, length)
+    jet_rt_free(buffer, I64{4097}, I64{1})
 }
 
 // unixSleep: nanosleep(2) for `micros` microseconds (HAVE_USLEEP); the
 // microseconds asked for.
 #Export(c) jet_db_vfs_sleep: fn(micros: I64) -> I64 {
-    wanted: int.jet_int_owned_to_i64(micros)
-    if (scheduler.jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
+    wanted: jet_int_owned_to_i64(micros)
+    if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
     span: if (wanted < I64{0}) { I64{0} } else { wanted }
-    request: alloc.jet_rt_alloc(I64{16}, I64{8})
-    shared3.rt_text_store(request, span /% I64{1000000})
-    shared3.rt_text_store(wrapping(request + I64{8}), (span %% I64{1000000}) * I64{1000})
-    ^_: shared3.host_sys_nanosleep(request, I64{0})
-    alloc.jet_rt_free(request, I64{16}, I64{8})
-    int.jet_int_owned_from_i64(span)
+    request: jet_rt_alloc(I64{16}, I64{8})
+    rt_text_store(request, span /% I64{1000000})
+    rt_text_store(wrapping(request + I64{8}), (span %% I64{1000000}) * I64{1000})
+    ^_: host_sys_nanosleep(request, I64{0})
+    jet_rt_free(request, I64{16}, I64{8})
+    jet_int_owned_from_i64(span)
 }
 
 // unixRandomness: fill the borrowed [U8] at `header` from getrandom(2),
 // retrying EINTR. The bytes filled, or the negated code.
 #Export(c) jet_db_vfs_random: fn(header: I64) -> I64 {
-    if !db_vfs_packed() { return int.jet_int_owned_from_i64(DB_VFS_EINVAL) }
-    length: shared3.rt_text_word(wrapping(header + shared3.DATA_SEQUENCE_LENGTH))
-    buffer: shared3.rt_text_word(wrapping(header + shared3.DATA_SEQUENCE_DATA))
+    if !db_vfs_packed() { return jet_int_owned_from_i64(DB_VFS_EINVAL) }
+    length: rt_text_word(wrapping(header + DATA_SEQUENCE_LENGTH))
+    buffer: rt_text_word(wrapping(header + DATA_SEQUENCE_DATA))
     ^total: I64{0}
     loop total < length {
-        got: shared3.host_sys_getrandom(wrapping(buffer + total), length - total, I64{0})
+        got: host_sys_getrandom(wrapping(buffer + total), length - total, I64{0})
         if (got == DB_VFS_EINTR) { skip }
-        if (got < I64{0}) { return int.jet_int_owned_from_i64(got) }
+        if (got < I64{0}) { return jet_int_owned_from_i64(got) }
         total += got
     }
-    int.jet_int_owned_from_i64(total)
+    jet_int_owned_from_i64(total)
 }
 
 // unixCurrentTimeInt64's clock: CLOCK_REALTIME in milliseconds since the
 // Unix epoch.
 #Export(c) jet_db_vfs_now_ms: fn() -> I64 {
-    clock: alloc.jet_rt_alloc(I64{16}, I64{8})
-    shared3.zero3(clock, I64{16})
-    ^_: shared3.host_sys_clock_gettime(I64{0}, clock)
-    ms: shared3.rt_text_word(clock) * I64{1000} + shared3.rt_text_word(wrapping(clock + I64{8})) /% I64{1000000}
-    alloc.jet_rt_free(clock, I64{16}, I64{8})
-    int.jet_int_owned_from_i64(ms)
+    clock: jet_rt_alloc(I64{16}, I64{8})
+    thread_zero(clock, I64{16})
+    ^_: host_sys_clock_gettime(I64{0}, clock)
+    ms: rt_text_word(clock) * I64{1000} + rt_text_word(wrapping(clock + I64{8})) /% I64{1000000}
+    jet_rt_free(clock, I64{16}, I64{8})
+    jet_int_owned_from_i64(ms)
 }
 
 ^db_vfs_trace_flag: I64{0}
@@ -409,5 +401,3 @@ db_vfs_path_fact: fn(path: I64, call: I64, offset: I64, mask: I64) -> I64 {
         db_vfs_trace_flag = if active { I64{1} } else { I64{0} }
     }
 }
-
-shared3: module {}

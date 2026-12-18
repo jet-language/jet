@@ -1,48 +1,58 @@
-use {
-    alloc
-    text_mod: text
+// Derived clone/eq. Reuse EncodingErrors raw-word/optional-int helpers; native
+// layouts are separate. An optional text field is a presence word and a
+// String value slot; an absent field's slot holds the empty value, so clone,
+// drop and equality treat the slot alike either way.
+net_optional_text_put: fn(value: I64, present: I64, field: I64, text: I64) {
+    slot: wrapping(value + field)
+    if (text == I64{0}) {
+        encoding_store(wrapping(value + present), I64{0})
+        rt_text_put_inline(slot, I64{0}, I64{0})
+        return
+    }
+    encoding_store(wrapping(value + present), I64{1})
+    jet_rt_string_clone_into(slot, text)
 }
 
 net_optional_text_input: fn(value: I64, present: I64, field: I64, pointer: I64) {
-    shared3.net_optional_text_put(value, present, field, if (pointer == I64{0}) { I64{0} } else { shared3.encoding_word(pointer) })
+    net_optional_text_put(value, present, field, if (pointer == I64{0}) { I64{0} } else { encoding_word(pointer) })
 }
 
 net_optional_text_copy: fn(result: I64, value: I64, present: I64, field: I64) {
-    shared3.encoding_store(wrapping(result + present), shared3.encoding_word(wrapping(value + present)))
-    text_mod.jet_rt_string_clone_into(wrapping(result + field), wrapping(value + field))
+    encoding_store(wrapping(result + present), encoding_word(wrapping(value + present)))
+    jet_rt_string_clone_into(wrapping(result + field), wrapping(value + field))
 }
 
 net_optional_text_eq: fn(left: I64, right: I64, present: I64, field: I64) -> Bool {
-    shared3.encoding_word(wrapping(left + present)) == shared3.encoding_word(wrapping(right + present)) && text_mod.jet_rt_string_eq(wrapping(left + field), wrapping(right + field))
+    encoding_word(wrapping(left + present)) == encoding_word(wrapping(right + present)) && jet_rt_string_eq(wrapping(left + field), wrapping(right + field))
 }
 
 net_optional_text_into: fn(out: I64, value: I64, present: I64, field: I64) -> I64 {
-    if (shared3.encoding_word(wrapping(value + present)) == I64{0}) { return I64{0} }
-    text_mod.jet_rt_string_clone_into(out, wrapping(value + field))
+    if (encoding_word(wrapping(value + present)) == I64{0}) { return I64{0} }
+    jet_rt_string_clone_into(out, wrapping(value + field))
     I64{1}
 }
 
 #Export(c) jet_rt_record_new_jet_net_error_detail: fn(operation: I64, address: I64, name: I64, message: I64, os_code: I64) -> I64 {
     // Convert optional exact Int before allocation; text pointer options borrow.
-    code: shared3.encoding_optional_input(os_code)
-    result: alloc.jet_rt_alloc(NET_DETAIL_BYTES, I64{8})
-    text_mod.jet_rt_string_clone_into(wrapping(result + NET_DETAIL_OPERATION), operation)
+    code: encoding_optional_input(os_code)
+    result: jet_rt_alloc(NET_DETAIL_BYTES, I64{8})
+    jet_rt_string_clone_into(wrapping(result + NET_DETAIL_OPERATION), operation)
     net_optional_text_input(result, NET_DETAIL_ADDRESS_PRESENT, NET_DETAIL_ADDRESS, address)
     net_optional_text_input(result, NET_DETAIL_NAME_PRESENT, NET_DETAIL_NAME, name)
-    text_mod.jet_rt_string_clone_into(wrapping(result + NET_DETAIL_MESSAGE), message)
-    shared3.encoding_store(wrapping(result + NET_DETAIL_OS_CODE_PRESENT), if (os_code == I64{0}) { I64{0} } else { I64{1} })
-    shared3.encoding_store(wrapping(result + NET_DETAIL_OS_CODE), code)
+    jet_rt_string_clone_into(wrapping(result + NET_DETAIL_MESSAGE), message)
+    encoding_store(wrapping(result + NET_DETAIL_OS_CODE_PRESENT), if (os_code == I64{0}) { I64{0} } else { I64{1} })
+    encoding_store(wrapping(result + NET_DETAIL_OS_CODE), code)
     result
 }
 
 #Export(c) jet_rt_handle_clone_jet_net_error_detail: fn(value: I64) -> I64 {
-    result: alloc.jet_rt_alloc(NET_DETAIL_BYTES, I64{8})
-    text_mod.jet_rt_string_clone_into(wrapping(result + NET_DETAIL_OPERATION), wrapping(value + NET_DETAIL_OPERATION))
+    result: jet_rt_alloc(NET_DETAIL_BYTES, I64{8})
+    jet_rt_string_clone_into(wrapping(result + NET_DETAIL_OPERATION), wrapping(value + NET_DETAIL_OPERATION))
     net_optional_text_copy(result, value, NET_DETAIL_ADDRESS_PRESENT, NET_DETAIL_ADDRESS)
     net_optional_text_copy(result, value, NET_DETAIL_NAME_PRESENT, NET_DETAIL_NAME)
-    text_mod.jet_rt_string_clone_into(wrapping(result + NET_DETAIL_MESSAGE), wrapping(value + NET_DETAIL_MESSAGE))
-    shared3.encoding_store(wrapping(result + NET_DETAIL_OS_CODE_PRESENT), shared3.encoding_word(wrapping(value + NET_DETAIL_OS_CODE_PRESENT)))
-    shared3.encoding_store(wrapping(result + NET_DETAIL_OS_CODE), shared3.encoding_word(wrapping(value + NET_DETAIL_OS_CODE)))
+    jet_rt_string_clone_into(wrapping(result + NET_DETAIL_MESSAGE), wrapping(value + NET_DETAIL_MESSAGE))
+    encoding_store(wrapping(result + NET_DETAIL_OS_CODE_PRESENT), encoding_word(wrapping(value + NET_DETAIL_OS_CODE_PRESENT)))
+    encoding_store(wrapping(result + NET_DETAIL_OS_CODE), encoding_word(wrapping(value + NET_DETAIL_OS_CODE)))
     result
 }
 
@@ -50,19 +60,19 @@ net_optional_text_into: fn(out: I64, value: I64, present: I64, field: I64) -> I6
     if (value == I64{0}) {
         return
     }
-    text_mod.jet_rt_string_drop(wrapping(value + NET_DETAIL_OPERATION))
-    text_mod.jet_rt_string_drop(wrapping(value + NET_DETAIL_ADDRESS))
-    text_mod.jet_rt_string_drop(wrapping(value + NET_DETAIL_NAME))
-    text_mod.jet_rt_string_drop(wrapping(value + NET_DETAIL_MESSAGE))
-    alloc.jet_rt_free(value, NET_DETAIL_BYTES, I64{8})
+    jet_rt_string_drop(wrapping(value + NET_DETAIL_OPERATION))
+    jet_rt_string_drop(wrapping(value + NET_DETAIL_ADDRESS))
+    jet_rt_string_drop(wrapping(value + NET_DETAIL_NAME))
+    jet_rt_string_drop(wrapping(value + NET_DETAIL_MESSAGE))
+    jet_rt_free(value, NET_DETAIL_BYTES, I64{8})
 }
 
 #Export(c) jet_rt_handle_eq_jet_net_error_detail: fn(left: I64, right: I64) -> Bool {
-    text_mod.jet_rt_string_eq(wrapping(left + NET_DETAIL_OPERATION), wrapping(right + NET_DETAIL_OPERATION)) && net_optional_text_eq(left, right, NET_DETAIL_ADDRESS_PRESENT, NET_DETAIL_ADDRESS) && net_optional_text_eq(left, right, NET_DETAIL_NAME_PRESENT, NET_DETAIL_NAME) && text_mod.jet_rt_string_eq(wrapping(left + NET_DETAIL_MESSAGE), wrapping(right + NET_DETAIL_MESSAGE)) && shared3.encoding_optional_eq(left, right, NET_DETAIL_OS_CODE_PRESENT, NET_DETAIL_OS_CODE)
+    jet_rt_string_eq(wrapping(left + NET_DETAIL_OPERATION), wrapping(right + NET_DETAIL_OPERATION)) && net_optional_text_eq(left, right, NET_DETAIL_ADDRESS_PRESENT, NET_DETAIL_ADDRESS) && net_optional_text_eq(left, right, NET_DETAIL_NAME_PRESENT, NET_DETAIL_NAME) && jet_rt_string_eq(wrapping(left + NET_DETAIL_MESSAGE), wrapping(right + NET_DETAIL_MESSAGE)) && encoding_optional_eq(left, right, NET_DETAIL_OS_CODE_PRESENT, NET_DETAIL_OS_CODE)
 }
 
 #Export(c) jet_rt_record_get_jet_net_error_detail_operation_into: fn(out: I64, value: I64) {
-    text_mod.jet_rt_string_clone_into(out, wrapping(value + NET_DETAIL_OPERATION))
+    jet_rt_string_clone_into(out, wrapping(value + NET_DETAIL_OPERATION))
 }
 
 #Export(c) jet_rt_record_get_jet_net_error_detail_address_into: fn(out: I64, value: I64) -> I64 {
@@ -74,30 +84,30 @@ net_optional_text_into: fn(out: I64, value: I64, present: I64, field: I64) -> I6
 }
 
 #Export(c) jet_rt_record_get_jet_net_error_detail_message_into: fn(out: I64, value: I64) {
-    text_mod.jet_rt_string_clone_into(out, wrapping(value + NET_DETAIL_MESSAGE))
+    jet_rt_string_clone_into(out, wrapping(value + NET_DETAIL_MESSAGE))
 }
 
 #Export(c) jet_rt_record_get_jet_net_error_detail_os_code: fn(value: I64, some: I64) -> I64 {
-    shared3.encoding_optional_get(value, NET_DETAIL_OS_CODE_PRESENT, NET_DETAIL_OS_CODE, some)
+    encoding_optional_get(value, NET_DETAIL_OS_CODE_PRESENT, NET_DETAIL_OS_CODE, some)
 }
 
 // NetDNSError: tag at NET_DNS_TAG, its name or message a String value at
 // NET_DNS_PAYLOAD, cloned from `text`.
 net_dns_new: fn(ordinal: I64, text: I64) -> I64 {
-    if (ordinal < NET_DNS_NOT_FOUND || ordinal > I64{2}) { shared3.native_index_range_stop() }
-    result: alloc.jet_rt_alloc(NET_DNS_BYTES, I64{8})
-    shared3.encoding_store(wrapping(result + NET_DNS_TAG), ordinal)
-    text_mod.jet_rt_string_clone_into(wrapping(result + NET_DNS_PAYLOAD), text)
+    if (ordinal < NET_DNS_NOT_FOUND || ordinal > I64{2}) { trap_native_index_range_stop() }
+    result: jet_rt_alloc(NET_DNS_BYTES, I64{8})
+    encoding_store(wrapping(result + NET_DNS_TAG), ordinal)
+    jet_rt_string_clone_into(wrapping(result + NET_DNS_PAYLOAD), text)
     result
 }
 
 net_dns_into: fn(out: I64, value: I64, ordinal: I64) {
-    if shared3.encoding_word(wrapping(value + NET_DNS_TAG)) != ordinal { shared3.rt_record_variant_panic() }
-    text_mod.jet_rt_string_clone_into(out, wrapping(value + NET_DNS_PAYLOAD))
+    if encoding_word(wrapping(value + NET_DNS_TAG)) != ordinal { rt_record_variant_panic() }
+    jet_rt_string_clone_into(out, wrapping(value + NET_DNS_PAYLOAD))
 }
 
 #Export(c) jet_rt_record_tag_jet_net_dns_error: fn(value: I64) -> I64 {
-    shared3.encoding_word(wrapping(value + NET_DNS_TAG))
+    encoding_word(wrapping(value + NET_DNS_TAG))
 }
 
 #Export(c) jet_rt_record_new_jet_net_dns_error_not_found: fn(text: I64) -> I64 {
@@ -125,75 +135,85 @@ net_dns_into: fn(out: I64, value: I64, ordinal: I64) {
 }
 
 #Export(c) jet_rt_handle_clone_jet_net_dns_error: fn(value: I64) -> I64 {
-    net_dns_new(shared3.encoding_word(wrapping(value + NET_DNS_TAG)), wrapping(value + NET_DNS_PAYLOAD))
+    net_dns_new(encoding_word(wrapping(value + NET_DNS_TAG)), wrapping(value + NET_DNS_PAYLOAD))
 }
 
 #Export(c) jet_rt_handle_drop_jet_net_dns_error: fn(value: I64) {
     if (value == I64{0}) {
         return
     }
-    text_mod.jet_rt_string_drop(wrapping(value + NET_DNS_PAYLOAD))
-    alloc.jet_rt_free(value, NET_DNS_BYTES, I64{8})
+    jet_rt_string_drop(wrapping(value + NET_DNS_PAYLOAD))
+    jet_rt_free(value, NET_DNS_BYTES, I64{8})
 }
 
 #Export(c) jet_rt_handle_eq_jet_net_dns_error: fn(left: I64, right: I64) -> Bool {
-    shared3.encoding_word(wrapping(left + NET_DNS_TAG)) == shared3.encoding_word(wrapping(right + NET_DNS_TAG)) && text_mod.jet_rt_string_eq(wrapping(left + NET_DNS_PAYLOAD), wrapping(right + NET_DNS_PAYLOAD))
+    encoding_word(wrapping(left + NET_DNS_TAG)) == encoding_word(wrapping(right + NET_DNS_TAG)) && jet_rt_string_eq(wrapping(left + NET_DNS_PAYLOAD), wrapping(right + NET_DNS_PAYLOAD))
+}
+
+net_error_new: fn(ordinal: I64, payload: I64) -> I64 {
+    if (ordinal < NET_ERROR_INVALID_INPUT || ordinal > NET_ERROR_DNS) {
+        trap_native_index_range_stop()
+    }
+    result: jet_rt_alloc(NET_ERROR_BYTES, I64{8})
+    encoding_store(wrapping(result + NET_ERROR_TAG), ordinal)
+    encoding_store(wrapping(result + NET_ERROR_PAYLOAD), payload)  // CAbiRoutes consumes Box.from_raw
+    result
 }
 
 net_error_get: fn(value: I64, ordinal: I64) -> I64 {
-    if shared3.encoding_word(wrapping(value + NET_ERROR_TAG)) != ordinal { shared3.rt_record_variant_panic() }
-    payload: shared3.encoding_word(wrapping(value + NET_ERROR_PAYLOAD))
+    if encoding_word(wrapping(value + NET_ERROR_TAG)) != ordinal { rt_record_variant_panic() }
+    payload: encoding_word(wrapping(value + NET_ERROR_PAYLOAD))
     if ordinal == NET_ERROR_DNS { jet_rt_handle_clone_jet_net_dns_error(payload) } else { jet_rt_handle_clone_jet_net_error_detail(payload) }
 }
 
 #Export(c) jet_rt_record_tag_jet_net_error: fn(value: I64) -> I64 {
-    shared3.encoding_word(wrapping(value + NET_ERROR_TAG))
+    encoding_word(wrapping(value + NET_ERROR_TAG))
 }
 
 #Export(c) jet_rt_handle_clone_jet_net_error: fn(value: I64) -> I64 {
-    ordinal: shared3.encoding_word(wrapping(value + NET_ERROR_TAG))
-    shared3.net_error_new(ordinal, net_error_get(value, ordinal))
+    ordinal: encoding_word(wrapping(value + NET_ERROR_TAG))
+    net_error_new(ordinal, net_error_get(value, ordinal))
 }
 
 #Export(c) jet_rt_handle_drop_jet_net_error: fn(value: I64) {
     if (value == I64{0}) {
         return
     }
-    payload: shared3.encoding_word(wrapping(value + NET_ERROR_PAYLOAD))
-    if shared3.encoding_word(wrapping(value + NET_ERROR_TAG)) == NET_ERROR_DNS {
+    payload: encoding_word(wrapping(value + NET_ERROR_PAYLOAD))
+    if encoding_word(wrapping(value + NET_ERROR_TAG)) == NET_ERROR_DNS {
         jet_rt_handle_drop_jet_net_dns_error(payload)
     } else { jet_rt_handle_drop_jet_net_error_detail(payload) }
-    alloc.jet_rt_free(value, NET_ERROR_BYTES, I64{8})
+    jet_rt_free(value, NET_ERROR_BYTES, I64{8})
 }
 
 #Export(c) jet_rt_handle_eq_jet_net_error: fn(left: I64, right: I64) -> Bool {
-    ordinal: shared3.encoding_word(wrapping(left + NET_ERROR_TAG))
-    if ordinal != shared3.encoding_word(wrapping(right + NET_ERROR_TAG)) { return false }
-    a: shared3.encoding_word(wrapping(left + NET_ERROR_PAYLOAD))
-    b: shared3.encoding_word(wrapping(right + NET_ERROR_PAYLOAD))
+    ordinal: encoding_word(wrapping(left + NET_ERROR_TAG))
+    if ordinal != encoding_word(wrapping(right + NET_ERROR_TAG)) { return false }
+    a: encoding_word(wrapping(left + NET_ERROR_PAYLOAD))
+    b: encoding_word(wrapping(right + NET_ERROR_PAYLOAD))
     if ordinal == NET_ERROR_DNS { jet_rt_handle_eq_jet_net_dns_error(a, b) } else { jet_rt_handle_eq_jet_net_error_detail(a, b) }
 }
 
 #Export(c) jet_rt_handle_show_jet_net_error_into: fn(out: I64, value: I64) {
-    ordinal: shared3.encoding_word(wrapping(value + NET_ERROR_TAG))
-    payload: shared3.encoding_word(wrapping(value + NET_ERROR_PAYLOAD))
+    ordinal: encoding_word(wrapping(value + NET_ERROR_TAG))
+    payload: encoding_word(wrapping(value + NET_ERROR_PAYLOAD))
     // Every detail is message-only; DNS Failure and Temporary are message-only.
     if ordinal != NET_ERROR_DNS {
-        text_mod.jet_rt_string_clone_into(out, wrapping(payload + NET_DETAIL_MESSAGE))
+        jet_rt_string_clone_into(out, wrapping(payload + NET_DETAIL_MESSAGE))
         return
     }
     text: wrapping(payload + NET_DNS_PAYLOAD)
-    if shared3.encoding_word(wrapping(payload + NET_DNS_TAG)) != NET_DNS_NOT_FOUND {
-        text_mod.jet_rt_string_clone_into(out, text)
+    if encoding_word(wrapping(payload + NET_DNS_TAG)) != NET_DNS_NOT_FOUND {
+        jet_rt_string_clone_into(out, text)
         return
     }
-    target: text_mod.jet_rt_string_builder_new()
-    shared3.rt_text_push_word(target, I64{7308604895908810308}, I64{8})  // "DNS name"
-    shared3.rt_text_push_word(target, I64{8462094514430897696}, I64{8})  // " not fou"
-    shared3.rt_text_push_word(target, I64{412857558126}, I64{5})  // "nd: `"
-    text_mod.jet_rt_string_builder_push(target, text)
-    shared3.rt_text_push_word(target, I64{96}, I64{1})
-    text_mod.jet_rt_string_builder_finish_into(out, target)
+    target: jet_rt_string_builder_new()
+    rt_text_push_word(target, I64{7308604895908810308}, I64{8})  // "DNS name"
+    rt_text_push_word(target, I64{8462094514430897696}, I64{8})  // " not fou"
+    rt_text_push_word(target, I64{412857558126}, I64{5})  // "nd: `"
+    jet_rt_string_builder_push(target, text)
+    rt_text_push_word(target, I64{96}, I64{1})
+    jet_rt_string_builder_finish_into(out, target)
 }
 
 #Export(c) jet_rt_handle_display_jet_net_error_into: fn(out: I64, value: I64) {
@@ -205,7 +225,7 @@ net_error_get: fn(value: I64, ordinal: I64) -> I64 {
 }
 
 #Export(c) jet_rt_record_new_jet_net_error_invalid_input: fn(payload: I64) -> I64 {
-    shared3.net_error_new(NET_ERROR_INVALID_INPUT, payload)
+    net_error_new(NET_ERROR_INVALID_INPUT, payload)
 }
 
 #Export(c) jet_rt_record_get_jet_net_error_invalid_input: fn(value: I64) -> I64 {
@@ -213,7 +233,7 @@ net_error_get: fn(value: I64, ordinal: I64) -> I64 {
 }
 
 #Export(c) jet_rt_record_new_jet_net_error_permission_denied: fn(payload: I64) -> I64 {
-    shared3.net_error_new(NET_ERROR_PERMISSION_DENIED, payload)
+    net_error_new(NET_ERROR_PERMISSION_DENIED, payload)
 }
 
 #Export(c) jet_rt_record_get_jet_net_error_permission_denied: fn(value: I64) -> I64 {
@@ -221,7 +241,7 @@ net_error_get: fn(value: I64, ordinal: I64) -> I64 {
 }
 
 #Export(c) jet_rt_record_new_jet_net_error_address_in_use: fn(payload: I64) -> I64 {
-    shared3.net_error_new(NET_ERROR_ADDRESS_IN_USE, payload)
+    net_error_new(NET_ERROR_ADDRESS_IN_USE, payload)
 }
 
 #Export(c) jet_rt_record_get_jet_net_error_address_in_use: fn(value: I64) -> I64 {
@@ -229,7 +249,7 @@ net_error_get: fn(value: I64, ordinal: I64) -> I64 {
 }
 
 #Export(c) jet_rt_record_new_jet_net_error_address_unavailable: fn(payload: I64) -> I64 {
-    shared3.net_error_new(NET_ERROR_ADDRESS_UNAVAILABLE, payload)
+    net_error_new(NET_ERROR_ADDRESS_UNAVAILABLE, payload)
 }
 
 #Export(c) jet_rt_record_get_jet_net_error_address_unavailable: fn(value: I64) -> I64 {
@@ -237,7 +257,7 @@ net_error_get: fn(value: I64, ordinal: I64) -> I64 {
 }
 
 #Export(c) jet_rt_record_new_jet_net_error_connection_refused: fn(payload: I64) -> I64 {
-    shared3.net_error_new(NET_ERROR_CONNECTION_REFUSED, payload)
+    net_error_new(NET_ERROR_CONNECTION_REFUSED, payload)
 }
 
 #Export(c) jet_rt_record_get_jet_net_error_connection_refused: fn(value: I64) -> I64 {
@@ -245,7 +265,7 @@ net_error_get: fn(value: I64, ordinal: I64) -> I64 {
 }
 
 #Export(c) jet_rt_record_new_jet_net_error_connection_reset: fn(payload: I64) -> I64 {
-    shared3.net_error_new(NET_ERROR_CONNECTION_RESET, payload)
+    net_error_new(NET_ERROR_CONNECTION_RESET, payload)
 }
 
 #Export(c) jet_rt_record_get_jet_net_error_connection_reset: fn(value: I64) -> I64 {
@@ -253,7 +273,7 @@ net_error_get: fn(value: I64, ordinal: I64) -> I64 {
 }
 
 #Export(c) jet_rt_record_new_jet_net_error_not_connected: fn(payload: I64) -> I64 {
-    shared3.net_error_new(NET_ERROR_NOT_CONNECTED, payload)
+    net_error_new(NET_ERROR_NOT_CONNECTED, payload)
 }
 
 #Export(c) jet_rt_record_get_jet_net_error_not_connected: fn(value: I64) -> I64 {
@@ -261,7 +281,7 @@ net_error_get: fn(value: I64, ordinal: I64) -> I64 {
 }
 
 #Export(c) jet_rt_record_new_jet_net_error_closed: fn(payload: I64) -> I64 {
-    shared3.net_error_new(NET_ERROR_CLOSED, payload)
+    net_error_new(NET_ERROR_CLOSED, payload)
 }
 
 #Export(c) jet_rt_record_get_jet_net_error_closed: fn(value: I64) -> I64 {
@@ -269,7 +289,7 @@ net_error_get: fn(value: I64, ordinal: I64) -> I64 {
 }
 
 #Export(c) jet_rt_record_new_jet_net_error_timeout: fn(payload: I64) -> I64 {
-    shared3.net_error_new(NET_ERROR_TIMEOUT, payload)
+    net_error_new(NET_ERROR_TIMEOUT, payload)
 }
 
 #Export(c) jet_rt_record_get_jet_net_error_timeout: fn(value: I64) -> I64 {
@@ -277,7 +297,7 @@ net_error_get: fn(value: I64, ordinal: I64) -> I64 {
 }
 
 #Export(c) jet_rt_record_new_jet_net_error_canceled: fn(payload: I64) -> I64 {
-    shared3.net_error_new(NET_ERROR_CANCELED, payload)
+    net_error_new(NET_ERROR_CANCELED, payload)
 }
 
 #Export(c) jet_rt_record_get_jet_net_error_canceled: fn(value: I64) -> I64 {
@@ -285,7 +305,7 @@ net_error_get: fn(value: I64, ordinal: I64) -> I64 {
 }
 
 #Export(c) jet_rt_record_new_jet_net_error_unsupported: fn(payload: I64) -> I64 {
-    shared3.net_error_new(NET_ERROR_UNSUPPORTED, payload)
+    net_error_new(NET_ERROR_UNSUPPORTED, payload)
 }
 
 #Export(c) jet_rt_record_get_jet_net_error_unsupported: fn(value: I64) -> I64 {
@@ -293,7 +313,7 @@ net_error_get: fn(value: I64, ordinal: I64) -> I64 {
 }
 
 #Export(c) jet_rt_record_new_jet_net_error_dns: fn(payload: I64) -> I64 {
-    shared3.net_error_new(NET_ERROR_DNS, payload)
+    net_error_new(NET_ERROR_DNS, payload)
 }
 
 #Export(c) jet_rt_record_get_jet_net_error_dns: fn(value: I64) -> I64 {
@@ -301,7 +321,7 @@ net_error_get: fn(value: I64, ordinal: I64) -> I64 {
 }
 
 #Export(c) jet_rt_record_new_jet_net_error_tls: fn(payload: I64) -> I64 {
-    shared3.net_error_new(NET_ERROR_TLS, payload)
+    net_error_new(NET_ERROR_TLS, payload)
 }
 
 #Export(c) jet_rt_record_get_jet_net_error_tls: fn(value: I64) -> I64 {
@@ -309,7 +329,7 @@ net_error_get: fn(value: I64, ordinal: I64) -> I64 {
 }
 
 #Export(c) jet_rt_record_new_jet_net_error_protocol: fn(payload: I64) -> I64 {
-    shared3.net_error_new(NET_ERROR_PROTOCOL, payload)
+    net_error_new(NET_ERROR_PROTOCOL, payload)
 }
 
 #Export(c) jet_rt_record_get_jet_net_error_protocol: fn(value: I64) -> I64 {
@@ -317,36 +337,9 @@ net_error_get: fn(value: I64, ordinal: I64) -> I64 {
 }
 
 #Export(c) jet_rt_record_new_jet_net_error_other: fn(payload: I64) -> I64 {
-    shared3.net_error_new(NET_ERROR_OTHER, payload)
+    net_error_new(NET_ERROR_OTHER, payload)
 }
 
 #Export(c) jet_rt_record_get_jet_net_error_other: fn(value: I64) -> I64 {
     net_error_get(value, NET_ERROR_OTHER)
-}
-
-shared3: module {
-// Derived clone/eq. Reuse EncodingErrors raw-word/optional-int helpers; native
-// layouts are separate. An optional text field is a presence word and a
-// String value slot; an absent field's slot holds the empty value, so clone,
-// drop and equality treat the slot alike either way.
-net_optional_text_put: fn(value: I64, present: I64, field: I64, text: I64) {
-    slot: wrapping(value + field)
-    if (text == I64{0}) {
-        encoding_store(wrapping(value + present), I64{0})
-        rt_text_put_inline(slot, I64{0}, I64{0})
-        return
-    }
-    encoding_store(wrapping(value + present), I64{1})
-    text_mod.jet_rt_string_clone_into(slot, text)
-}
-
-net_error_new: fn(ordinal: I64, payload: I64) -> I64 {
-    if (ordinal < NET_ERROR_INVALID_INPUT || ordinal > NET_ERROR_DNS) {
-        native_index_range_stop()
-    }
-    result: alloc.jet_rt_alloc(NET_ERROR_BYTES, I64{8})
-    encoding_store(wrapping(result + NET_ERROR_TAG), ordinal)
-    encoding_store(wrapping(result + NET_ERROR_PAYLOAD), payload)  // CAbiRoutes consumes Box.from_raw
-    result
-}
 }

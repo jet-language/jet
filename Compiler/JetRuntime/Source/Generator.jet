@@ -1,12 +1,3 @@
-use {
-    alloc
-    iter
-    scheduler
-    task
-    text
-    trap
-}
-
 // A generator (`f: fn() -> Stream<T>` with `yield`) is a
 // native iterator (kind 30) whose producer is a scheduler child task. The
 // consumer's pull resumes the producer and waits; the producer's `yield`
@@ -21,33 +12,33 @@ use {
 // never-started producer still holds and frees env. turn is 1 while the
 // producer owes the consumer a value; park is the producer's wait slot, the
 // consumer waits on the child task's completion park.
-BYTES4: I64{88}
+GENERATOR_BYTES: I64{88}
 
 #Export(c) jet_rt_native_generator: fn(env: I64, invoke: I64, release: I64, meta: I64, label: I64) -> I64 {
-    node: shared3.new7(I64{30}, meta)
-    state: alloc.jet_rt_alloc(BYTES4, I64{8})
-    shared3.coll_zero(state, BYTES4)
-    unit: alloc.jet_rt_alloc(I64{72}, I64{8})
-    shared3.coll_zero(unit, I64{72})
-    shared3.sync_store(state, env)
-    shared3.sync_store(wrapping(state + I64{8}), invoke)
-    shared3.sync_store(wrapping(state + I64{16}), release)
-    shared3.sync_store(wrapping(state + I64{24}), unit)
-    shared3.sync_store(wrapping(state + I64{64}), shared3.park_new())
-    shared3.sync_store(wrapping(state + I64{72}), iter.meta2(node))
-    shared3.sync_store(wrapping(state + I64{80}), label)
-    shared3.sync_store(env, state)
-    iter.hook(node, state, rt_generator_pull_address(), rt_generator_release_address())
+    node: iter_new(I64{30}, meta)
+    state: jet_rt_alloc(GENERATOR_BYTES, I64{8})
+    coll_zero(state, GENERATOR_BYTES)
+    unit: jet_rt_alloc(I64{72}, I64{8})
+    coll_zero(unit, I64{72})
+    sync_store(state, env)
+    sync_store(wrapping(state + I64{8}), invoke)
+    sync_store(wrapping(state + I64{16}), release)
+    sync_store(wrapping(state + I64{24}), unit)
+    sync_store(wrapping(state + I64{64}), sync_park_new())
+    sync_store(wrapping(state + I64{72}), iter_meta(node))
+    sync_store(wrapping(state + I64{80}), label)
+    sync_store(env, state)
+    iter_hook(node, state, rt_generator_pull_address(), rt_generator_release_address())
     node
 }
 
 // RuntimeLower resolves these checked addresses through its sole intrinsic table.
 rt_generator_pull_address: fn() -> I64 {
-    loop { trap.jet_rt_unreachable(I64{0}, I64{0}) }
+    loop { jet_rt_unreachable(I64{0}, I64{0}) }
 }
 
 rt_generator_release_address: fn() -> I64 {
-    loop { trap.jet_rt_unreachable(I64{0}, I64{0}) }
+    loop { jet_rt_unreachable(I64{0}, I64{0}) }
 }
 
 // The consumer's pull (the node's pull hook, Iter.jet): resumes (first:
@@ -58,56 +49,56 @@ rt_generator_release_address: fn() -> I64 {
 // node not done, and the consumer's stop edge drops the stream, which
 // cancels the producer and waits out its cleanup (jet_rt_native_generator_release).
 #Export(c) jet_rt_native_generator_pull: fn(node: I64, output: I64) -> I64 {
-    state: shared3.word8(wrapping(node + I64{48}))
-    shared3.sync_store(wrapping(state + I64{40}), output)
-    shared3.sync_store(wrapping(state + I64{48}), I64{1})
-    ^child: shared3.sync_load(wrapping(state + I64{32}))
+    state: trap_word(wrapping(node + I64{48}))
+    sync_store(wrapping(state + I64{40}), output)
+    sync_store(wrapping(state + I64{48}), I64{1})
+    ^child: sync_load(wrapping(state + I64{32}))
     if (child == I64{0}) {
-        child = task.state_new(I64{0}, shared3.sync_load(wrapping(state + I64{80})), shared3.sync_load(state), shared3.sync_load(wrapping(state + I64{8})), shared3.sync_load(wrapping(state + I64{16})), shared3.sync_load(wrapping(state + I64{24})), I64{0}, I64{0})
-        shared3.sync_store(wrapping(state + I64{32}), child)
-        shared3.submit(child)
-    } else { shared3.park_wake(shared3.sync_load(wrapping(state + I64{64}))) }
-    kind: shared3.scheduler_msg_yield()
-    loop shared3.sync_load(wrapping(state + I64{48})) != (I64{0}) && shared3.sync_load(wrapping(child + I64{24})) == (I64{0}) {
-        if (shared3.wait_point_cancel_check() != I64{0} || shared3.root_cancel_observed()) { break }
-        ^_: shared3.yield2(kind, shared3.sync_load(wrapping(child + I64{104})), I64{-1})
+        child = task_state_new(I64{0}, sync_load(wrapping(state + I64{80})), sync_load(state), sync_load(wrapping(state + I64{8})), sync_load(wrapping(state + I64{16})), sync_load(wrapping(state + I64{24})), I64{0}, I64{0})
+        sync_store(wrapping(state + I64{32}), child)
+        scheduler_submit(child)
+    } else { sync_park_wake(sync_load(wrapping(state + I64{64}))) }
+    kind: scheduler_msg_yield()
+    loop sync_load(wrapping(state + I64{48})) != (I64{0}) && sync_load(wrapping(child + I64{24})) == (I64{0}) {
+        if (scheduler_wait_point_cancel_check() != I64{0} || scheduler_root_cancel_observed()) { break }
+        ^_: scheduler_yield(kind, sync_load(wrapping(child + I64{104})), I64{-1})
     }
-    text.jet_rt_string_drop(kind)
-    if (shared3.sync_load(wrapping(state + I64{48})) == I64{0}) { return I64{1} }
-    if (shared3.sync_load(wrapping(child + I64{24})) == I64{0}) { return I64{0} }
-    shared3.store7(wrapping(node + I64{144}), I64{1})
-    if (shared3.sync_load(wrapping(child + I64{32})) == I64{5}) { raise2(child) }
+    jet_rt_string_drop(kind)
+    if (sync_load(wrapping(state + I64{48})) == I64{0}) { return I64{1} }
+    if (sync_load(wrapping(child + I64{24})) == I64{0}) { return I64{0} }
+    trap_store(wrapping(node + I64{144}), I64{1})
+    if (sync_load(wrapping(child + I64{32})) == I64{5}) { generator_raise(child) }
     I64{0}
 }
 
-raise2: fn(child: I64) {
-    record: shared3.sync_load(wrapping(shared3.sync_load(wrapping(child + I64{8})) + I64{40}))
-    message: task.panic_message(shared3.sync_load(wrapping(record + I64{40})))
-    trap.jet_rt_panic_message(shared3.rt_text_data(message), shared3.rt_text_len(message))
-    text.jet_rt_string_drop(message)
+generator_raise: fn(child: I64) {
+    record: sync_load(wrapping(sync_load(wrapping(child + I64{8})) + I64{40}))
+    message: task_panic_message(sync_load(wrapping(record + I64{40})))
+    jet_rt_panic_message(rt_text_data(message), rt_text_len(message))
+    jet_rt_string_drop(message)
 }
 
 // The producer's `yield`: moves the value at `value` to the consumer and
 // waits for the next pull. Once the consumer dropped the stream the value
 // is dropped and the cancel is delivered here, unless a shield holds it.
 #Export(c) jet_rt_native_generator_yield: fn(state: I64, value: I64) {
-    if (shared3.sync_load(wrapping(state + I64{56})) != I64{0}) {
-        shared3.coll_slot_drop(value, shared3.sync_load(wrapping(state + I64{72})))
-        ^_: shared3.wait_point_cancel_check()
+    if (sync_load(wrapping(state + I64{56})) != I64{0}) {
+        coll_slot_drop(value, sync_load(wrapping(state + I64{72})))
+        ^_: scheduler_wait_point_cancel_check()
         return
     }
-    shared3.coll_copy(value, shared3.sync_load(wrapping(state + I64{40})), shared3.coll_payload(shared3.sync_load(wrapping(state + I64{72}))))
-    shared3.sync_store(wrapping(state + I64{48}), I64{0})
-    shared3.park_wake(shared3.sync_load(wrapping(shared3.sync_load(wrapping(state + I64{32})) + I64{104})))
-    kind: shared3.scheduler_msg_yield()
-    loop scheduler.jet_scheduler_native_propagate() == (I64{0}) {
-        if (shared3.wait_point_cancel_check() != I64{0}) { break }
-        if (shared3.sync_load(wrapping(state + I64{48})) != I64{0} || shared3.sync_load(wrapping(state + I64{56})) != I64{0}) {
+    coll_copy(value, sync_load(wrapping(state + I64{40})), coll_payload(sync_load(wrapping(state + I64{72}))))
+    sync_store(wrapping(state + I64{48}), I64{0})
+    sync_park_wake(sync_load(wrapping(sync_load(wrapping(state + I64{32})) + I64{104})))
+    kind: scheduler_msg_yield()
+    loop jet_scheduler_native_propagate() == (I64{0}) {
+        if (scheduler_wait_point_cancel_check() != I64{0}) { break }
+        if (sync_load(wrapping(state + I64{48})) != I64{0} || sync_load(wrapping(state + I64{56})) != I64{0}) {
             break
         }
-        ^_: shared3.yield2(kind, shared3.sync_load(wrapping(state + I64{64})), I64{-1})
+        ^_: scheduler_yield(kind, sync_load(wrapping(state + I64{64})), I64{-1})
     }
-    text.jet_rt_string_drop(kind)
+    jet_rt_string_drop(kind)
 }
 
 // Dropping the stream (the node's release hook, run by jet_rt_native_iter_drop
@@ -115,20 +106,18 @@ raise2: fn(child: I64) {
 // running one is canceled and waited for, so its cleanup has run when the
 // drop returns.
 #Export(c) jet_rt_native_generator_release: fn(state: I64) -> I64 {
-    child: shared3.sync_load(wrapping(state + I64{32}))
-    if (child == I64{0}) { shared3.coll_call1_unit(shared3.sync_load(wrapping(state + I64{16})), shared3.sync_load(state)) } else {
-        if (shared3.sync_load(wrapping(child + I64{24})) == I64{0}) {
-            shared3.sync_store(wrapping(state + I64{56}), I64{1})
-            shared3.control_cancel(shared3.sync_load(wrapping(child + I64{8})))
-            shared3.park_wake(shared3.sync_load(wrapping(state + I64{64})))
-            shared3.drain2(child)
+    child: sync_load(wrapping(state + I64{32}))
+    if (child == I64{0}) { coll_call1_unit(sync_load(wrapping(state + I64{16})), sync_load(state)) } else {
+        if (sync_load(wrapping(child + I64{24})) == I64{0}) {
+            sync_store(wrapping(state + I64{56}), I64{1})
+            scheduler_control_cancel(sync_load(wrapping(child + I64{8})))
+            sync_park_wake(sync_load(wrapping(state + I64{64})))
+            task_drain(child)
         }
-        shared3.drop2(child)
+        task_drop(child)
     }
-    shared3.park_drop(shared3.sync_load(wrapping(state + I64{64})))
-    shared3.coll_meta_drop(shared3.sync_load(wrapping(state + I64{24})))
-    alloc.jet_rt_free(state, BYTES4, I64{8})
+    sync_park_drop(sync_load(wrapping(state + I64{64})))
+    coll_meta_drop(sync_load(wrapping(state + I64{24})))
+    jet_rt_free(state, GENERATOR_BYTES, I64{8})
     I64{0}
 }
-
-shared3: module {}

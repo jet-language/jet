@@ -4,22 +4,21 @@
 // interrupt handlers once per counted SIGINT. core.process.on_signal and
 // core.process.signals take their signals through the hub below.
 
-use {
-    alloc
-    channel_mod: channel
-    int
-    main
-    scheduler
-    text_mod: text
-    trap
+// Checked FunctionAddress intrinsics in the canonical RuntimeLibrary table.
+rt_process_signal_mark_address: fn() -> I64 {
+    loop { jet_rt_unreachable(I64{0}, I64{0}) }
+}
+
+rt_process_signal_restore_address: fn() -> I64 {
+    loop { jet_rt_unreachable(I64{0}, I64{0}) }
 }
 
 rt_process_signal_dispatcher_address: fn() -> I64 {
-    loop { trap.jet_rt_unreachable(I64{0}, I64{0}) }
+    loop { jet_rt_unreachable(I64{0}, I64{0}) }
 }
 
 rt_process_signal_interrupts_address: fn() -> I64 {
-    loop { trap.jet_rt_unreachable(I64{0}, I64{0}) }
+    loop { jet_rt_unreachable(I64{0}, I64{0}) }
 }
 
 // The mark handler's restorer: the handler returns here, on its signal
@@ -32,62 +31,91 @@ rt_process_signal_interrupts_address: fn() -> I64 {
     I64{0}
 }
 
+// musl's signal(signal, handler): rt_sigaction with SA_RESTART | SA_RESTORER,
+// an empty mask and the mark restorer, plus SA_ONSTACK so the handler runs on
+// the thread's alternate stack even when the interrupted stack is at its
+// guard. The handler is this runtime's one-word C-ABI export and the
+// restorer its rt_sigreturn rail. -1 when the kernel refuses.
+process_signal_install: fn(signal: I64, handler: I64) -> I64 {
+    status: os_rt_sigaction_i64(signal, handler, I64{469762048}, rt_process_signal_restore_address(), I64{0}, I64{0})
+    if (status < I64{0}) { I64{-1} } else { I64{0} }
+}
+
+// State48: pendingInterrupts0 installed8 (1 once the SIGINT mark is in)
+// installMutex16 handlersMutex24 dispatcher32 (0 unstarted, 1 running, else
+// an owned start-failure text) interruptHandlers40 (0, or the words list of
+// the on_interrupt closure boxes, under handlersMutex). Allocated once under
+// the scheduler root mutex before any handler can observe it, and never freed.
+^process_signal_state: I64{0}
+
 // The interrupt runner's code word: installed by the first on_interrupt, so a
 // program that never registers a handler links no runner.
-^interrupt_code: I64{0}
+^process_signal_interrupt_code: I64{0}
+
+process_signal_state_ensure: fn() -> I64 {
+    if (process_signal_state != I64{0}) { return process_signal_state }
+    sync_thread_lock(scheduler_root)
+    if (process_signal_state == I64{0}) {
+        state: jet_rt_alloc(I64{48}, I64{8})
+        thread_zero(state, I64{48})
+        #Raw("written under the scheduler root mutex") { process_signal_state = state }
+    }
+    sync_thread_unlock(scheduler_root)
+    process_signal_state
+}
 
 // jet_interrupt_mark: a SIGINT counts a pending interrupt.
 #Export(c) jet_rt_process_signal_mark: fn(signal: I64) -> I64 {
-    state: shared3.signal_state
+    state: process_signal_state
     if (state == I64{0}) { return I64{0} }
-    if (shared3.net_i32(signal) == I64{2}) { ^_: shared3.sync_add(state, I64{1}) }
+    if (net_i32(signal) == I64{2}) { ^_: sync_add(state, I64{1}) }
     I64{0}
 }
 
 // Writes a copy of `text` as the String value at `error`.
-signal_error: fn(error: I64, text: I64) -> I64 {
-    text_mod.jet_rt_string_clone_into(error, text)
+process_signal_error: fn(error: I64, text: I64) -> I64 {
+    jet_rt_string_clone_into(error, text)
     I64{0}
 }
 
 // Installs the SIGINT mark once.
-arm_interrupt: fn(state: I64, error: I64) -> I64 {
-    shared3.mutex_lock(wrapping(state + I64{16}))
-    if (shared3.sync_load(wrapping(state + I64{8})) == I64{0}) {
-        if (shared3.install(I64{2}, shared3.rt_process_signal_mark_address()) == I64{-1}) {
-            shared3.mutex_unlock(wrapping(state + I64{16}))
-            return signal_error(error, shared3.rt_static_text("could not install the SIGINT handler"))
+process_signal_arm_interrupt: fn(state: I64, error: I64) -> I64 {
+    sync_mutex_lock(wrapping(state + I64{16}))
+    if (sync_load(wrapping(state + I64{8})) == I64{0}) {
+        if (process_signal_install(I64{2}, rt_process_signal_mark_address()) == I64{-1}) {
+            sync_mutex_unlock(wrapping(state + I64{16}))
+            return process_signal_error(error, rt_static_text("could not install the SIGINT handler"))
         }
-        shared3.sync_store(wrapping(state + I64{8}), I64{1})
+        sync_store(wrapping(state + I64{8}), I64{1})
     }
-    shared3.mutex_unlock(wrapping(state + I64{16}))
+    sync_mutex_unlock(wrapping(state + I64{16}))
     I64{1}
 }
 
 // JET_PROCESS_SIGNAL_DISPATCHER: started once; a start failure is cached and
 // reported on every later registration.
-dispatcher_start: fn(state: I64, error: I64) -> I64 {
-    shared3.mutex_lock(wrapping(state + I64{16}))
-    ^status: shared3.sync_load(wrapping(state + I64{32}))
+process_signal_dispatcher_start: fn(state: I64, error: I64) -> I64 {
+    sync_mutex_lock(wrapping(state + I64{16}))
+    ^status: sync_load(wrapping(state + I64{32}))
     if (status == I64{0}) {
-        worker: shared3.spawn2(rt_process_signal_dispatcher_address(), state)
+        worker: thread_spawn(rt_process_signal_dispatcher_address(), state)
         if (worker < I64{0}) {
-            message: text_mod.jet_rt_string_builder_new()
-            text_mod.jet_rt_string_builder_push(message, shared3.rt_static_text("could not start interrupt dispatcher: "))
-            cause: shared3.host_errno_cause(-worker)
-            text_mod.jet_rt_string_builder_push(message, cause)
-            text_mod.jet_rt_string_drop(cause)
+            message: jet_rt_string_builder_new()
+            jet_rt_string_builder_push(message, rt_static_text("could not start interrupt dispatcher: "))
+            cause: host_errno_cause(-worker)
+            jet_rt_string_builder_push(message, cause)
+            jet_rt_string_drop(cause)
             status = message
         } else {
-            ^_: shared3.detach2(worker)
+            ^_: thread_detach(worker)
             status = I64{1}
         }
-        shared3.sync_store(wrapping(state + I64{32}), status)
+        sync_store(wrapping(state + I64{32}), status)
     }
-    shared3.mutex_unlock(wrapping(state + I64{16}))
+    sync_mutex_unlock(wrapping(state + I64{16}))
     if (status == I64{1}) { return I64{1} }
     // The cached start failure is a message handle the state keeps.
-    shared3.rt_text_settle(error, shared3.rt_text_owner_copy(status))
+    rt_text_settle(error, rt_text_owner_copy(status))
     I64{0}
 }
 
@@ -97,28 +125,28 @@ dispatcher_start: fn(state: I64, error: I64) -> I64 {
 // live task (Observe.jet observe_cancel_live_tasks), which unwinds at its
 // wait point. A server serving on the root or in a task stops accepting and
 // returns its report, so the program drains and ends.
-cancel_process: fn() {
-    control: shared3.root_task_control()
-    shared3.control_cancel(control)
-    shared3.control_drop(control)
-    if (shared3.root7 != I64{0}) { shared3.cancel_live_tasks() }
+process_signal_cancel_process: fn() {
+    control: scheduler_root_task_control()
+    scheduler_control_cancel(control)
+    scheduler_control_drop(control)
+    if (observe_root != I64{0}) { observe_cancel_live_tasks() }
 }
 
 // The "jet-process-signal" thread: sleep 10 ms, run the interrupt handlers,
 // forever. Its own control is the parent of every interrupt handler's root,
 // so a handler root never replaces the process root task control.
 #Export(c) jet_rt_process_signal_dispatcher: fn(state: I64) -> I64 {
-    shared3.sync_store(wrapping(shared3.base2() + I64{16}), shared3.control_new())
-    interval_value: alloc.jet_rt_alloc(I64{16}, I64{8})
+    sync_store(wrapping(thread_base() + I64{16}), scheduler_control_new())
+    interval_value: jet_rt_alloc(I64{16}, I64{8})
     loop {
-        shared3.store7(interval_value, I64{0})
-        shared3.store7(wrapping(interval_value + I64{8}), I64{10000000})
+        trap_store(interval_value, I64{0})
+        trap_store(wrapping(interval_value + I64{8}), I64{10000000})
         loop {
-            slept: shared3.host_sys_nanosleep(interval_value, interval_value)
+            slept: host_sys_nanosleep(interval_value, interval_value)
             if (slept != I64{-4}) { break }
         }
-        interrupts: interrupt_code
-        if (interrupts != I64{0}) { ^_: shared3.coll_call1(interrupts, state) }
+        interrupts: process_signal_interrupt_code
+        if (interrupts != I64{0}) { ^_: coll_call1(interrupts, state) }
     }
 }
 
@@ -127,25 +155,25 @@ cancel_process: fn() {
 // and its rendered report is written to stderr; a stop without a report
 // (process.exit, os.stop) ends the process. Returns the stop's exit code, or 0
 // when the handler returned.
-interrupt_run: fn(closure: I64) -> I64 {
-    save: alloc.jet_rt_alloc(I64{40}, I64{8})
-    root: scheduler.jet_rt_root_begin(save)
-    shared3.coll_call1_unit(shared3.sync_load(wrapping(closure + I64{8})), closure)
-    record: scheduler.jet_rt_root_take_stop(root, wrapping(save + I64{32}))
-    scheduler.jet_rt_root_leave(root, save)
+process_signal_interrupt_run: fn(closure: I64) -> I64 {
+    save: jet_rt_alloc(I64{40}, I64{8})
+    root: jet_rt_root_begin(save)
+    coll_call1_unit(sync_load(wrapping(closure + I64{8})), closure)
+    record: jet_rt_root_take_stop(root, wrapping(save + I64{32}))
+    jet_rt_root_leave(root, save)
     ^code: I64{0}
     if (record != I64{0}) {
-        code = shared3.word8(wrapping(save + I64{32}))
-        report: shared3.stop_take_message(record)
-        shared3.stop_drop(record)
+        code = trap_word(wrapping(save + I64{32}))
+        report: scheduler_stop_take_message(record)
+        scheduler_stop_drop(record)
         if (report == I64{0}) {
-            alloc.jet_rt_free(save, I64{40}, I64{8})
-            main.jet_rt_process_exit(code)
+            jet_rt_free(save, I64{40}, I64{8})
+            jet_rt_process_exit(code)
         }
-        shared3.write_handle(report)
-        text_mod.jet_rt_string_drop(report)
+        trap_write_handle(report)
+        jet_rt_string_drop(report)
     }
-    alloc.jet_rt_free(save, I64{40}, I64{8})
+    jet_rt_free(save, I64{40}, I64{8})
     code
 }
 
@@ -154,21 +182,21 @@ interrupt_run: fn(closure: I64) -> I64 {
 // first stopped handler's code ends the process, as that stop would on the
 // main root.
 #Export(c) jet_rt_process_signal_interrupts: fn(state: I64) -> I64 {
-    loop shared3.sync_load(state) != (I64{0}) {
-        ^_: shared3.sync_add(state, I64{-1})
+    loop sync_load(state) != (I64{0}) {
+        ^_: sync_add(state, I64{-1})
         ^failed: I64{0}
         ^at: I64{0}
         loop {
-            shared3.mutex_lock(wrapping(state + I64{24}))
-            handlers: shared3.sync_load(wrapping(state + I64{40}))
-            closure: if (at < shared3.sync_load(handlers)) { shared3.sync_load(wrapping(shared3.sync_load(wrapping(handlers + I64{16})) + at * I64{8})) } else { I64{0} }
-            shared3.mutex_unlock(wrapping(state + I64{24}))
+            sync_mutex_lock(wrapping(state + I64{24}))
+            handlers: sync_load(wrapping(state + I64{40}))
+            closure: if (at < sync_load(handlers)) { sync_load(wrapping(sync_load(wrapping(handlers + I64{16})) + at * I64{8})) } else { I64{0} }
+            sync_mutex_unlock(wrapping(state + I64{24}))
             if (closure == I64{0}) { break }
-            code: interrupt_run(closure)
+            code: process_signal_interrupt_run(closure)
             if (failed == I64{0}) { failed = code }
             at += I64{1}
         }
-        if (failed != I64{0}) { main.jet_rt_process_exit(failed) }
+        if (failed != I64{0}) { jet_rt_process_exit(failed) }
     }
     I64{0}
 }
@@ -179,32 +207,32 @@ interrupt_run: fn(closure: I64) -> I64 {
 // and starts the dispatcher; the boxes live for the process. A scope already
 // stopping drops the box, as atexit does.
 #Export(c) jet_rt_native_interrupt: fn(closure: I64) {
-    if (shared3.control_status(shared3.control_current()) != I64{0}) {
-        shared3.scheduler_cleanup_closure_drop(closure)
+    if (scheduler_control_status(scheduler_control_current()) != I64{0}) {
+        scheduler_cleanup_closure_drop(closure)
         return
     }
-    state: shared3.state_ensure()
-    shared3.mutex_lock(wrapping(state + I64{24}))
-    ^handlers: shared3.sync_load(wrapping(state + I64{40}))
+    state: process_signal_state_ensure()
+    sync_mutex_lock(wrapping(state + I64{24}))
+    ^handlers: sync_load(wrapping(state + I64{40}))
     if (handlers == I64{0}) {
-        handlers = alloc.jet_rt_alloc(I64{24}, I64{8})
-        shared3.zero3(handlers, I64{24})
-        shared3.sync_store(wrapping(state + I64{40}), handlers)
-        shared3.sync_store(state, I64{0})
+        handlers = jet_rt_alloc(I64{24}, I64{8})
+        thread_zero(handlers, I64{24})
+        sync_store(wrapping(state + I64{40}), handlers)
+        sync_store(state, I64{0})
     }
-    shared3.words_push(handlers, closure)
-    shared3.mutex_unlock(wrapping(state + I64{24}))
+    scheduler_words_push(handlers, closure)
+    sync_mutex_unlock(wrapping(state + I64{24}))
     #Raw("an idempotent install: every writer stores the same code address") {
-        interrupt_code = rt_process_signal_interrupts_address()
+        process_signal_interrupt_code = rt_process_signal_interrupts_address()
     }
-    error: alloc.jet_rt_alloc(shared3.RT_TEXT_VALUE_BYTES, I64{8})
-    if (arm_interrupt(state, error) == I64{0} || dispatcher_start(state, error) == I64{0}) {
-        trap.jet_rt_panic_message(shared3.rt_text_data(error), shared3.rt_text_len(error))
-        text_mod.jet_rt_string_drop(error)
-        alloc.jet_rt_free(error, shared3.RT_TEXT_VALUE_BYTES, I64{8})
+    error: jet_rt_alloc(RT_TEXT_VALUE_BYTES, I64{8})
+    if (process_signal_arm_interrupt(state, error) == I64{0} || process_signal_dispatcher_start(state, error) == I64{0}) {
+        jet_rt_panic_message(rt_text_data(error), rt_text_len(error))
+        jet_rt_string_drop(error)
+        jet_rt_free(error, RT_TEXT_VALUE_BYTES, I64{8})
         return
     }
-    alloc.jet_rt_free(error, shared3.RT_TEXT_VALUE_BYTES, I64{8})
+    jet_rt_free(error, RT_TEXT_VALUE_BYTES, I64{8})
 }
 
 // jet.runtime.sys on_interrupt: the handler crosses as its handed-over
@@ -226,11 +254,11 @@ interrupt_run: fn(closure: I64) -> I64 {
 // than its set) and cancels the process for an on_signal subscription.
 // Bits no subscription holds are dropped.
 rt_signal_mark_address: fn() -> I64 {
-    loop { trap.jet_rt_unreachable(I64{0}, I64{0}) }
+    loop { jet_rt_unreachable(I64{0}, I64{0}) }
 }
 
 rt_signal_dispatcher_address: fn() -> I64 {
-    loop { trap.jet_rt_unreachable(I64{0}, I64{0}) }
+    loop { jet_rt_unreachable(I64{0}, I64{0}) }
 }
 
 // Hub64: pending0 mutex8 dispatcher16 (0 unstarted, 1 running, else the
@@ -244,40 +272,40 @@ rt_signal_dispatcher_address: fn() -> I64 {
 
 signal_hub_ensure: fn() -> I64 {
     if (signal_hub != I64{0}) { return signal_hub }
-    shared3.thread_lock(shared3.root8)
+    sync_thread_lock(scheduler_root)
     if (signal_hub == I64{0}) {
-        hub: alloc.jet_rt_alloc(I64{64}, I64{8})
-        shared3.zero3(hub, I64{64})
-        subscriptions: alloc.jet_rt_alloc(I64{24}, I64{8})
-        shared3.zero3(subscriptions, I64{24})
-        shared3.sync_store(wrapping(hub + I64{24}), subscriptions)
-        holders: alloc.jet_rt_alloc(I64{512}, I64{8})
-        shared3.zero3(holders, I64{512})
-        shared3.sync_store(wrapping(hub + I64{40}), holders)
-        saved: alloc.jet_rt_alloc(I64{2048}, I64{8})
-        shared3.zero3(saved, I64{2048})
-        shared3.sync_store(wrapping(hub + I64{48}), saved)
-        meta: alloc.jet_rt_alloc(I64{72}, I64{8})
-        shared3.zero3(meta, I64{72})
-        shared3.sync_store(meta, I64{8})
-        shared3.sync_store(wrapping(hub + I64{56}), meta)
+        hub: jet_rt_alloc(I64{64}, I64{8})
+        thread_zero(hub, I64{64})
+        subscriptions: jet_rt_alloc(I64{24}, I64{8})
+        thread_zero(subscriptions, I64{24})
+        sync_store(wrapping(hub + I64{24}), subscriptions)
+        holders: jet_rt_alloc(I64{512}, I64{8})
+        thread_zero(holders, I64{512})
+        sync_store(wrapping(hub + I64{40}), holders)
+        saved: jet_rt_alloc(I64{2048}, I64{8})
+        thread_zero(saved, I64{2048})
+        sync_store(wrapping(hub + I64{48}), saved)
+        meta: jet_rt_alloc(I64{72}, I64{8})
+        thread_zero(meta, I64{72})
+        sync_store(meta, I64{8})
+        sync_store(wrapping(hub + I64{56}), meta)
         #Raw("written under the scheduler root mutex, after every word the handler and dispatcher read") {
             signal_hub = hub
         }
     }
-    shared3.thread_unlock(shared3.root8)
+    sync_thread_unlock(scheduler_root)
     signal_hub
 }
 
 #Export(c) jet_rt_signal_mark: fn(signal: I64) -> I64 {
     hub: signal_hub
     if (hub == I64{0}) { return I64{0} }
-    number: shared3.net_i32(signal)
+    number: net_i32(signal)
     if (number < I64{1} || number > I64{64}) { return I64{0} }
     bit: I64{1} << (number - I64{1})
     loop {
-        pending: shared3.sync_load(hub)
-        if (shared3.sync_cas(hub, pending, pending | bit) == pending) { break }
+        pending: sync_load(hub)
+        if (sync_cas(hub, pending, pending | bit) == pending) { break }
     }
     I64{0}
 }
@@ -296,11 +324,11 @@ signal_catchable: fn(number: I64) -> Bool {
 // and receiver endpoints) cancelsRoot24 tags32 (64 words: the ProcessSignal
 // word sent for each held signal). Under the hub lock; 0 when `id` is closed.
 signal_hub_find: fn(hub: I64, id: I64) -> I64 {
-    subscriptions: shared3.sync_load(wrapping(hub + I64{24}))
+    subscriptions: sync_load(wrapping(hub + I64{24}))
     ^at: I64{0}
-    loop at < shared3.sync_load(subscriptions) {
-        sub: shared3.sync_load(wrapping(shared3.sync_load(wrapping(subscriptions + I64{16})) + at * I64{8}))
-        if (shared3.sync_load(sub) == id) { return sub }
+    loop at < sync_load(subscriptions) {
+        sub: sync_load(wrapping(sync_load(wrapping(subscriptions + I64{16})) + at * I64{8}))
+        if (sync_load(sub) == id) { return sub }
         at += I64{1}
     }
     I64{0}
@@ -311,30 +339,30 @@ signal_hub_find: fn(hub: I64, id: I64) -> I64 {
 // signal's previous action into the hub's preallocated table. The kernel's
 // negative errno when it refuses.
 signal_hub_install: fn(hub: I64, number: I64) -> I64 {
-    saved: wrapping(shared3.sync_load(wrapping(hub + I64{48})) + (number - I64{1}) * I64{32})
-    shared3.host_sys_rt_sigaction(number, rt_signal_mark_address(), I64{469762048}, shared3.rt_process_signal_restore_address(), I64{0}, saved)
+    saved: wrapping(sync_load(wrapping(hub + I64{48})) + (number - I64{1}) * I64{32})
+    host_sys_rt_sigaction(number, rt_signal_mark_address(), I64{469762048}, rt_process_signal_restore_address(), I64{0}, saved)
 }
 
 // Under the hub lock: the action saved by signal_hub_install again.
 signal_hub_restore: fn(hub: I64, number: I64) {
-    saved: wrapping(shared3.sync_load(wrapping(hub + I64{48})) + (number - I64{1}) * I64{32})
-    ^_: shared3.host_sys_rt_sigaction(number, shared3.sync_load(saved), shared3.sync_load(wrapping(saved + I64{8})), shared3.sync_load(wrapping(saved + I64{16})), shared3.sync_load(wrapping(saved + I64{24})), I64{0})
+    saved: wrapping(sync_load(wrapping(hub + I64{48})) + (number - I64{1}) * I64{32})
+    ^_: host_sys_rt_sigaction(number, sync_load(saved), sync_load(wrapping(saved + I64{8})), sync_load(wrapping(saved + I64{16})), sync_load(wrapping(saved + I64{24})), I64{0})
 }
 
 // Started once, by the first subscribed signal; a failed start is kept and
 // answered to every later subscribe.
 signal_hub_dispatcher_start: fn(hub: I64) -> I64 {
-    shared3.mutex_lock(wrapping(hub + I64{8}))
-    ^status: shared3.sync_load(wrapping(hub + I64{16}))
+    sync_mutex_lock(wrapping(hub + I64{8}))
+    ^status: sync_load(wrapping(hub + I64{16}))
     if (status == I64{0}) {
-        worker: shared3.spawn2(rt_signal_dispatcher_address(), hub)
+        worker: thread_spawn(rt_signal_dispatcher_address(), hub)
         if (worker < I64{0}) { status = worker } else {
-            ^_: shared3.detach2(worker)
+            ^_: thread_detach(worker)
             status = I64{1}
         }
-        shared3.sync_store(wrapping(hub + I64{16}), status)
+        sync_store(wrapping(hub + I64{16}), status)
     }
-    shared3.mutex_unlock(wrapping(hub + I64{8}))
+    sync_mutex_unlock(wrapping(hub + I64{8}))
     if (status == I64{1}) { I64{0} } else { status }
 }
 
@@ -342,71 +370,71 @@ signal_hub_dispatcher_start: fn(hub: I64) -> I64 {
 // there. The channel is unbounded and the subscription holds a receiver, so
 // the send never blocks or is refused.
 signal_hub_send: fn(channel_value: I64, word: I64, meta: I64) {
-    shared3.mutex_lock(channel_value)
-    if (shared3.sync_load(wrapping(channel_value + I64{56})) == I64{0}) {
-        shared3.sync_store(wrapping(channel_value + I64{56}), shared3.coll_meta_copy(meta))
+    sync_mutex_lock(channel_value)
+    if (sync_load(wrapping(channel_value + I64{56})) == I64{0}) {
+        sync_store(wrapping(channel_value + I64{56}), coll_meta_copy(meta))
     }
-    length: shared3.sync_load(wrapping(channel_value + I64{16}))
-    capacity: shared3.sync_load(wrapping(channel_value + I64{24}))
-    head: shared3.sync_load(wrapping(channel_value + I64{40}))
-    data_value: shared3.sync_load(wrapping(channel_value + I64{32}))
+    length: sync_load(wrapping(channel_value + I64{16}))
+    capacity: sync_load(wrapping(channel_value + I64{24}))
+    head: sync_load(wrapping(channel_value + I64{40}))
+    data_value: sync_load(wrapping(channel_value + I64{32}))
     ^at: I64{0}
     loop at < length {
-        if (shared3.sync_load(wrapping(data_value + ((head + at) % capacity) * I64{8})) == word) {
-            shared3.mutex_unlock(channel_value)
+        if (sync_load(wrapping(data_value + ((head + at) % capacity) * I64{8})) == word) {
+            sync_mutex_unlock(channel_value)
             return
         }
         at += I64{1}
     }
-    shared3.grow2(channel_value, length + shared3.sync_load(wrapping(channel_value + I64{80})) + I64{1})
-    target: wrapping(shared3.sync_load(wrapping(channel_value + I64{32})) + ((shared3.sync_load(wrapping(channel_value + I64{40})) + length) % shared3.sync_load(wrapping(channel_value + I64{24}))) * I64{8})
-    shared3.sync_store(target, word)
-    shared3.sync_store(wrapping(channel_value + I64{16}), length + I64{1})
-    shared3.wake_one(channel_value, false)
-    shared3.update(channel_value)
-    shared3.mutex_unlock(channel_value)
+    channel_grow(channel_value, length + sync_load(wrapping(channel_value + I64{80})) + I64{1})
+    target: wrapping(sync_load(wrapping(channel_value + I64{32})) + ((sync_load(wrapping(channel_value + I64{40})) + length) % sync_load(wrapping(channel_value + I64{24}))) * I64{8})
+    sync_store(target, word)
+    sync_store(wrapping(channel_value + I64{16}), length + I64{1})
+    channel_wake_one(channel_value, false)
+    channel_update(channel_value)
+    sync_mutex_unlock(channel_value)
 }
 
 signal_hub_dispatch: fn(hub: I64) {
     ^taken: I64{0}
     loop {
-        taken = shared3.sync_load(hub)
+        taken = sync_load(hub)
         if (taken == I64{0}) {
             return
         }
-        if (shared3.sync_cas(hub, taken, I64{0}) == taken) { break }
+        if (sync_cas(hub, taken, I64{0}) == taken) { break }
     }
-    meta: shared3.sync_load(wrapping(hub + I64{56}))
-    shared3.mutex_lock(wrapping(hub + I64{8}))
-    subscriptions: shared3.sync_load(wrapping(hub + I64{24}))
+    meta: sync_load(wrapping(hub + I64{56}))
+    sync_mutex_lock(wrapping(hub + I64{8}))
+    subscriptions: sync_load(wrapping(hub + I64{24}))
     ^at: I64{0}
-    loop at < shared3.sync_load(subscriptions) {
-        sub: shared3.sync_load(wrapping(shared3.sync_load(wrapping(subscriptions + I64{16})) + at * I64{8}))
-        delivered: taken & shared3.sync_load(wrapping(sub + I64{8}))
+    loop at < sync_load(subscriptions) {
+        sub: sync_load(wrapping(sync_load(wrapping(subscriptions + I64{16})) + at * I64{8}))
+        delivered: taken & sync_load(wrapping(sub + I64{8}))
         if (delivered != I64{0}) {
             ^index: I64{0}
             loop index < (I64{64}) {
                 if (delivered & I64{1} << index != I64{0}) {
-                    signal_hub_send(shared3.sync_load(wrapping(sub + I64{16})), shared3.sync_load(wrapping(shared3.sync_load(wrapping(sub + I64{32})) + index * I64{8})), meta)
+                    signal_hub_send(sync_load(wrapping(sub + I64{16})), sync_load(wrapping(sync_load(wrapping(sub + I64{32})) + index * I64{8})), meta)
                 }
                 index += I64{1}
             }
-            if (shared3.sync_load(wrapping(sub + I64{24})) != I64{0}) { cancel_process() }
+            if (sync_load(wrapping(sub + I64{24})) != I64{0}) { process_signal_cancel_process() }
         }
         at += I64{1}
     }
-    shared3.mutex_unlock(wrapping(hub + I64{8}))
+    sync_mutex_unlock(wrapping(hub + I64{8}))
 }
 
 // The "jet-signal" thread: sleep 10 ms, dispatch, forever.
 #Export(c) jet_rt_signal_dispatcher: fn(hub: I64) -> I64 {
-    shared3.sync_store(wrapping(shared3.base2() + I64{16}), shared3.control_new())
-    interval_value: alloc.jet_rt_alloc(I64{16}, I64{8})
+    sync_store(wrapping(thread_base() + I64{16}), scheduler_control_new())
+    interval_value: jet_rt_alloc(I64{16}, I64{8})
     loop {
-        shared3.store7(interval_value, I64{0})
-        shared3.store7(wrapping(interval_value + I64{8}), I64{10000000})
+        trap_store(interval_value, I64{0})
+        trap_store(wrapping(interval_value + I64{8}), I64{10000000})
         loop {
-            slept: shared3.host_sys_nanosleep(interval_value, interval_value)
+            slept: host_sys_nanosleep(interval_value, interval_value)
             if (slept != I64{-4}) { break }
         }
         signal_hub_dispatch(hub)
@@ -418,78 +446,78 @@ signal_hub_dispatch: fn(hub: I64) {
 // (cancels_root) looks up the root task control here, on the subscriber.
 #Export(c) jet_process_signal_open_raw: fn(cancels_root: I64) -> I64 {
     cancels: cancels_root & I64{255} != I64{0}
-    if cancels { shared3.control_drop(shared3.root_task_control()) }
+    if cancels { scheduler_control_drop(scheduler_root_task_control()) }
     hub: signal_hub_ensure()
-    channel_value: shared3.new2(I64{-1}, I64{0}, I64{0})
-    shared3.sync_store(wrapping(channel_value + I64{120}), I64{1})
-    shared3.retain(channel_value)
-    tags: alloc.jet_rt_alloc(I64{512}, I64{8})
-    shared3.zero3(tags, I64{512})
-    sub: alloc.jet_rt_alloc(I64{40}, I64{8})
-    shared3.zero3(sub, I64{40})
-    shared3.sync_store(wrapping(sub + I64{16}), channel_value)
-    shared3.sync_store(wrapping(sub + I64{24}), if cancels { I64{1} } else { I64{0} })
-    shared3.sync_store(wrapping(sub + I64{32}), tags)
-    shared3.mutex_lock(wrapping(hub + I64{8}))
-    id: shared3.sync_load(wrapping(hub + I64{32})) + I64{1}
-    shared3.sync_store(wrapping(hub + I64{32}), id)
-    shared3.sync_store(sub, id)
-    shared3.words_push(shared3.sync_load(wrapping(hub + I64{24})), sub)
-    shared3.mutex_unlock(wrapping(hub + I64{8}))
-    int.jet_int_owned_from_i64(id)
+    channel_value: channel_new(I64{-1}, I64{0}, I64{0})
+    sync_store(wrapping(channel_value + I64{120}), I64{1})
+    channel_retain(channel_value)
+    tags: jet_rt_alloc(I64{512}, I64{8})
+    thread_zero(tags, I64{512})
+    sub: jet_rt_alloc(I64{40}, I64{8})
+    thread_zero(sub, I64{40})
+    sync_store(wrapping(sub + I64{16}), channel_value)
+    sync_store(wrapping(sub + I64{24}), if cancels { I64{1} } else { I64{0} })
+    sync_store(wrapping(sub + I64{32}), tags)
+    sync_mutex_lock(wrapping(hub + I64{8}))
+    id: sync_load(wrapping(hub + I64{32})) + I64{1}
+    sync_store(wrapping(hub + I64{32}), id)
+    sync_store(sub, id)
+    scheduler_words_push(sync_load(wrapping(hub + I64{24})), sub)
+    sync_mutex_unlock(wrapping(hub + I64{8}))
+    jet_int_owned_from_i64(id)
 }
 
 // jet.runtime.process.signal_add(id, number, signal): subscription `id` also holds
 // signal `number`, sent as the ProcessSignal word `signal`. The signal's
 // first holder saves its action and installs the mark handler.
 #Export(c) jet_process_signal_add_raw: fn(id: I64, number: I64, signal: I64, available: I64, value: I64, errno: I64) {
-    native_id: int.jet_int_owned_to_i64(id)
-    if (scheduler.jet_scheduler_native_propagate() != I64{0}) {
+    native_id: jet_int_owned_to_i64(id)
+    if (jet_scheduler_native_propagate() != I64{0}) {
         return
     }
-    native: int.jet_int_owned_to_i64(number)
-    if (scheduler.jet_scheduler_native_propagate() != I64{0}) {
+    native: jet_int_owned_to_i64(number)
+    if (jet_scheduler_native_propagate() != I64{0}) {
         return
     }
     if !signal_catchable(native) {
-        shared3.host_sample_out(I64{-22}, available, value, errno)
+        host_sample_out(I64{-22}, available, value, errno)
         return
     }
     hub: signal_hub_ensure()
-    shared3.mutex_lock(wrapping(hub + I64{8}))
+    sync_mutex_lock(wrapping(hub + I64{8}))
     sub: signal_hub_find(hub, native_id)
     ^status: if (sub == I64{0}) { I64{-22} } else { I64{0} }
     bit: I64{1} << (native - I64{1})
-    if (sub != I64{0} && shared3.sync_load(wrapping(sub + I64{8})) & bit == I64{0}) {
-        holders: wrapping(shared3.sync_load(wrapping(hub + I64{40})) + (native - I64{1}) * I64{8})
-        if (shared3.sync_load(holders) == I64{0}) { status = signal_hub_install(hub, native) }
+    if (sub != I64{0} && sync_load(wrapping(sub + I64{8})) & bit == I64{0}) {
+        holders: wrapping(sync_load(wrapping(hub + I64{40})) + (native - I64{1}) * I64{8})
+        if (sync_load(holders) == I64{0}) { status = signal_hub_install(hub, native) }
         if (status >= I64{0}) {
-            shared3.sync_store(holders, shared3.sync_load(holders) + I64{1})
-            shared3.sync_store(wrapping(shared3.sync_load(wrapping(sub + I64{32})) + (native - I64{1}) * I64{8}), signal)
-            shared3.sync_store(wrapping(sub + I64{8}), shared3.sync_load(wrapping(sub + I64{8})) | bit)
+            sync_store(holders, sync_load(holders) + I64{1})
+            sync_store(wrapping(sync_load(wrapping(sub + I64{32})) + (native - I64{1}) * I64{8}), signal)
+            sync_store(wrapping(sub + I64{8}), sync_load(wrapping(sub + I64{8})) | bit)
         }
     }
-    shared3.mutex_unlock(wrapping(hub + I64{8}))
+    sync_mutex_unlock(wrapping(hub + I64{8}))
     if (status >= I64{0}) { status = signal_hub_dispatcher_start(hub) }
-    shared3.host_sample_out(status, available, value, errno)
+    host_sample_out(status, available, value, errno)
 }
 
 // jet.runtime.process.signal_receiver(id): one more receiver of the subscription's
 // channel; of an already closed, empty channel when `id` is closed.
 #Export(c) jet_process_signal_receiver_raw: fn(id: I64) -> I64 {
-    native_id: int.jet_int_owned_to_i64(id)
-    if (scheduler.jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
+    native_id: jet_int_owned_to_i64(id)
+    if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
     hub: signal_hub_ensure()
-    shared3.mutex_lock(wrapping(hub + I64{8}))
+    sync_mutex_lock(wrapping(hub + I64{8}))
     sub: signal_hub_find(hub, native_id)
     ^channel_value: I64{0}
     if (sub != I64{0}) {
-        channel_value = channel_mod.jet_rt_native_receiver_clone(shared3.sync_load(wrapping(sub + I64{16})))
+        channel_value = jet_rt_native_receiver_clone(sync_load(wrapping(sub + I64{16})))
     }
-    shared3.mutex_unlock(wrapping(hub + I64{8}))
+    sync_mutex_unlock(wrapping(hub + I64{8}))
     if (channel_value == I64{0}) {
-        channel_value = shared3.new2(I64{-1}, I64{0}, I64{0})
-        shared3.sync_store(wrapping(channel_value + I64{88}), I64{1})
+        channel_value = channel_new(I64{-1}, I64{0}, I64{0})
+        sync_store(wrapping(channel_value + I64{88}), I64{1})
     }
     channel_value
 }
@@ -498,115 +526,75 @@ signal_hub_dispatch: fn(hub: I64) {
 // it was the last holder of gets its saved action back. Its endpoints drop,
 // so its receivers take what is queued and then end.
 #Export(c) jet_process_signal_close_raw: fn(id: I64) {
-    native_id: int.jet_int_owned_to_i64(id)
-    if (scheduler.jet_scheduler_native_propagate() != I64{0}) {
+    native_id: jet_int_owned_to_i64(id)
+    if (jet_scheduler_native_propagate() != I64{0}) {
         return
     }
     hub: signal_hub
     if (hub == I64{0}) {
         return
     }
-    shared3.mutex_lock(wrapping(hub + I64{8}))
-    subscriptions: shared3.sync_load(wrapping(hub + I64{24}))
-    data_value: shared3.sync_load(wrapping(subscriptions + I64{16}))
-    length: shared3.sync_load(subscriptions)
+    sync_mutex_lock(wrapping(hub + I64{8}))
+    subscriptions: sync_load(wrapping(hub + I64{24}))
+    data_value: sync_load(wrapping(subscriptions + I64{16}))
+    length: sync_load(subscriptions)
     ^sub: I64{0}
     ^at: I64{0}
     loop at < length {
-        candidate: shared3.sync_load(wrapping(data_value + at * I64{8}))
-        if (shared3.sync_load(candidate) == native_id) {
+        candidate: sync_load(wrapping(data_value + at * I64{8}))
+        if (sync_load(candidate) == native_id) {
             sub = candidate
-            shared3.sync_store(wrapping(data_value + at * I64{8}), shared3.sync_load(wrapping(data_value + (length - I64{1}) * I64{8})))
-            shared3.sync_store(subscriptions, length - I64{1})
+            sync_store(wrapping(data_value + at * I64{8}), sync_load(wrapping(data_value + (length - I64{1}) * I64{8})))
+            sync_store(subscriptions, length - I64{1})
             break
         }
         at += I64{1}
     }
     if (sub != I64{0}) {
-        held: shared3.sync_load(wrapping(sub + I64{8}))
+        held: sync_load(wrapping(sub + I64{8}))
         ^number: I64{1}
         loop number <= (I64{64}) {
             if (held & I64{1} << (number - I64{1}) != I64{0}) {
-                holders: wrapping(shared3.sync_load(wrapping(hub + I64{40})) + (number - I64{1}) * I64{8})
-                left: shared3.sync_load(holders) - I64{1}
-                shared3.sync_store(holders, left)
+                holders: wrapping(sync_load(wrapping(hub + I64{40})) + (number - I64{1}) * I64{8})
+                left: sync_load(holders) - I64{1}
+                sync_store(holders, left)
                 if (left == I64{0}) { signal_hub_restore(hub, number) }
             }
             number += I64{1}
         }
     }
-    shared3.mutex_unlock(wrapping(hub + I64{8}))
+    sync_mutex_unlock(wrapping(hub + I64{8}))
     if (sub == I64{0}) {
         return
     }
-    channel_value: shared3.sync_load(wrapping(sub + I64{16}))
-    channel_mod.jet_rt_native_sender_drop(channel_value)
-    channel_mod.jet_rt_native_receiver_drop(channel_value)
-    alloc.jet_rt_free(shared3.sync_load(wrapping(sub + I64{32})), I64{512}, I64{8})
-    alloc.jet_rt_free(sub, I64{40}, I64{8})
+    channel_value: sync_load(wrapping(sub + I64{16}))
+    jet_rt_native_sender_drop(channel_value)
+    jet_rt_native_receiver_drop(channel_value)
+    jet_rt_free(sync_load(wrapping(sub + I64{32})), I64{512}, I64{8})
+    jet_rt_free(sub, I64{40}, I64{8})
 }
 
 // jet.runtime.process.signal_disposition(number, ignore): SIG_IGN or SIG_DFL for
 // a signal no subscription holds; EBUSY while one does, whose last close
 // restores the action saved at its subscribe.
 #Export(c) jet_process_signal_disposition_raw: fn(number: I64, ignore: I64, available: I64, value: I64, errno: I64) {
-    native: int.jet_int_owned_to_i64(number)
-    if (scheduler.jet_scheduler_native_propagate() != I64{0}) {
+    native: jet_int_owned_to_i64(number)
+    if (jet_scheduler_native_propagate() != I64{0}) {
         return
     }
     if !signal_catchable(native) {
-        shared3.host_sample_out(I64{-22}, available, value, errno)
+        host_sample_out(I64{-22}, available, value, errno)
         return
     }
     handler: if (ignore & I64{255} != I64{0}) { I64{1} } else { I64{0} }
     hub: signal_hub_ensure()
-    shared3.mutex_lock(wrapping(hub + I64{8}))
-    status: if (shared3.sync_load(wrapping(shared3.sync_load(wrapping(hub + I64{40})) + (native - I64{1}) * I64{8})) == I64{0}) {
+    sync_mutex_lock(wrapping(hub + I64{8}))
+    status: if (sync_load(wrapping(sync_load(wrapping(hub + I64{40})) + (native - I64{1}) * I64{8})) == I64{0}) {
         // SIG_IGN or SIG_DFL.
         os_rt_sigaction_i64(native, handler, I64{0}, I64{0}, I64{0}, I64{0})
     } else {
         I64{-16}
     }
-    shared3.mutex_unlock(wrapping(hub + I64{8}))
-    shared3.host_sample_out(status, available, value, errno)
-}
-
-shared3: module {
-// Checked FunctionAddress intrinsics in the canonical RuntimeLibrary table.
-rt_process_signal_mark_address: fn() -> I64 {
-    loop { trap.jet_rt_unreachable(I64{0}, I64{0}) }
-}
-
-rt_process_signal_restore_address: fn() -> I64 {
-    loop { trap.jet_rt_unreachable(I64{0}, I64{0}) }
-}
-
-// musl's signal(signal, handler): rt_sigaction with SA_RESTART | SA_RESTORER,
-// an empty mask and the mark restorer, plus SA_ONSTACK so the handler runs on
-// the thread's alternate stack even when the interrupted stack is at its
-// guard. The handler is this runtime's one-word C-ABI export and the
-// restorer its rt_sigreturn rail. -1 when the kernel refuses.
-install: fn(signal: I64, handler: I64) -> I64 {
-    status: os_rt_sigaction_i64(signal, handler, I64{469762048}, rt_process_signal_restore_address(), I64{0}, I64{0})
-    if (status < I64{0}) { I64{-1} } else { I64{0} }
-}
-
-// State48: pendingInterrupts0 installed8 (1 once the SIGINT mark is in)
-// installMutex16 handlersMutex24 dispatcher32 (0 unstarted, 1 running, else
-// an owned start-failure text) interruptHandlers40 (0, or the words list of
-// the on_interrupt closure boxes, under handlersMutex). Allocated once under
-// the scheduler root mutex before any handler can observe it, and never freed.
-^signal_state: I64{0}
-
-state_ensure: fn() -> I64 {
-    if (signal_state != I64{0}) { return signal_state }
-    thread_lock(root8)
-    if (signal_state == I64{0}) {
-        state: alloc.jet_rt_alloc(I64{48}, I64{8})
-        zero3(state, I64{48})
-        #Raw("written under the scheduler root mutex") { signal_state = state }
-    }
-    thread_unlock(root8)
-    signal_state
-}
+    sync_mutex_unlock(wrapping(hub + I64{8}))
+    host_sample_out(status, available, value, errno)
 }

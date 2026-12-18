@@ -1,24 +1,16 @@
-use {
-    alloc
-    host_spawn
-    scheduler
-    text
-    world
-}
-
 // Native Linux process-terminal route only. TerminalSession8 owns one retained
 // HostSpawn Child104*. TerminalSize16 is the existing
 // UiCarriersBasic raw {cols,rows} record. Session aliases compare the
 // descriptor owner's identity and keep it alive independently of ProcessChild
 // handles. Explicit stream close stays shared.
 #Export(c) jet_terminal_session_from_child_raw: fn(child: I64) -> I64 {
-    session: alloc.jet_rt_alloc(I64{8}, I64{8})
-    shared3.fd_put(session, I64{0}, host_spawn.jet_process_retain_raw(child))
+    session: jet_rt_alloc(I64{8}, I64{8})
+    fd_put(session, I64{0}, jet_process_retain_raw(child))
     session
 }
 
 // The returned Child104 is borrowed for the lifetime of the session owner.
-#Export(c) jet_terminal_session_child_raw: fn(session: I64) -> I64 { shared3.fd_word(session, I64{0}) }
+#Export(c) jet_terminal_session_child_raw: fn(session: I64) -> I64 { fd_word(session, I64{0}) }
 
 #Export(c) jet_rt_handle_clone_terminal_session: fn(session: I64) -> I64 {
     jet_terminal_session_from_child_raw(jet_terminal_session_child_raw(session))
@@ -28,8 +20,8 @@ use {
     if (session == I64{0}) {
         return
     }
-    host_spawn.jet_process_drop_raw(jet_terminal_session_child_raw(session))
-    alloc.jet_rt_free(session, I64{8}, I64{8})
+    jet_process_drop_raw(jet_terminal_session_child_raw(session))
+    jet_rt_free(session, I64{8}, I64{8})
 }
 
 #Export(c) jet_rt_handle_eq_terminal_session: fn(left: I64, right: I64) -> Bool {
@@ -37,38 +29,36 @@ use {
 }
 
 terminal_process_invalid_size: fn(cols: I64, rows: I64) -> I64 {
-    cause: text.jet_rt_string_builder_new()
-    text.jet_rt_string_builder_push(cause, shared3.rt_static_text("terminal size must be between 1 and 65535, got "))
-    shared3.rt_text_push_number(cause, cols)
-    text.jet_rt_string_builder_push(cause, shared3.rt_static_text("x"))
-    shared3.rt_text_push_number(cause, rows)
+    cause: jet_rt_string_builder_new()
+    jet_rt_string_builder_push(cause, rt_static_text("terminal size must be between 1 and 65535, got "))
+    rt_text_push_number(cause, cols)
+    jet_rt_string_builder_push(cause, rt_static_text("x"))
+    rt_text_push_number(cause, rows)
     cause
 }
 
 #Export(c) jet_terminal_session_resize: fn(session: I64, size: I64, error: I64) -> I64 {
-    world.jet_rt_world_reject_uncontrolled(I64{0})
-    if (scheduler.jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
-    cols: shared3.ui_carrier_word(wrapping(size + shared3.UI_CARRIER_TERMINAL_SIZE_COLS))
-    rows: shared3.ui_carrier_word(wrapping(size + shared3.UI_CARRIER_TERMINAL_SIZE_ROWS))
+    jet_rt_world_reject_uncontrolled(I64{0})
+    if (jet_scheduler_native_propagate() != I64{0}) { return I64{0} }
+    cols: ui_carrier_word(wrapping(size + UI_CARRIER_TERMINAL_SIZE_COLS))
+    rows: ui_carrier_word(wrapping(size + UI_CARRIER_TERMINAL_SIZE_ROWS))
     // Validate the raw i64 record before borrowing the descriptor. These are
     // not tagged exact Int words, and invalid dimensions outrank EBADF.
     if (cols < I64{1} || cols > I64{65535} || rows < I64{1} || rows > I64{65535}) {
-        return shared3.io_other(shared3.HOST_IO_OP_RESOLVE, shared3.rt_static_text("process terminal"), terminal_process_invalid_size(cols, rows), error)
+        return host_io_other(HOST_IO_OP_RESOLVE, rt_static_text("process terminal"), terminal_process_invalid_size(cols, rows), error)
     }
     child: jet_terminal_session_child_raw(session)
     winsize: rows | cols << I64{16}
-    shared3.mutex_lock(child)
-    master: shared3.fd_word(child, I64{56})
+    sync_mutex_lock(child)
+    master: fd_word(child, I64{56})
     // Same lock seam as jet_process_resize_raw, without an allocated
     // ErrorOut32: this route needs only the errno result. The Child104 lock
     // keeps the master open and unrecycled until the ioctl returns.
-    result: if (master >= I64{0}) { shared3.fd_set_window_size(master, winsize) } else { I64{-9} }
-    shared3.mutex_unlock(child)
+    result: if (master >= I64{0}) { fd_set_window_size(master, winsize) } else { I64{-9} }
+    sync_mutex_unlock(child)
     if (result == I64{0}) { return I64{1} }
-    cause: text.jet_rt_string_builder_new()
-    text.jet_rt_string_builder_push(cause, shared3.rt_static_text("TIOCSWINSZ: "))
-    shared3.host_errno_cause_append(cause, wrapping(I64{0} - result))
-    shared3.io_other(shared3.HOST_IO_OP_RESOLVE, shared3.rt_static_text("process terminal"), cause, error)
+    cause: jet_rt_string_builder_new()
+    jet_rt_string_builder_push(cause, rt_static_text("TIOCSWINSZ: "))
+    host_errno_cause_append(cause, wrapping(I64{0} - result))
+    host_io_other(HOST_IO_OP_RESOLVE, rt_static_text("process terminal"), cause, error)
 }
-
-shared3: module {}

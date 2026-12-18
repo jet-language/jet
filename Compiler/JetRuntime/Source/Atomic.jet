@@ -6,113 +6,121 @@
 // store/publish MUST NOT use release-only MOV. Int is a separate exact lane:
 // never pass its tagged owner to these exports.
 
-bool_bits: fn(value: I64) -> I64 { if (value != I64{0}) { I64{1} } else { I64{0} } }
+atomic_bool_bits: fn(value: I64) -> I64 { if (value != I64{0}) { I64{1} } else { I64{0} } }
 
-u32_bits: fn(value: I64) -> I64 { value & I64{4294967295} }
+atomic_u32_bits: fn(value: I64) -> I64 { value & I64{4294967295} }
 
-i32_value: fn(value: I64) -> I64 { (value << I64{32}) >> I64{32} }
+atomic_i32_value: fn(value: I64) -> I64 { (value << I64{32}) >> I64{32} }
 
 // `place` is one aligned8 atomic word: caller-owned unpublished storage for
 // init, a live word the caller borrows for the rest. Sync.jet's atomic words
 // perform the access with the SeqCst mappings above: aligned MOV load, XCHG
 // store, LOCK CMPXCHG and LOCK XADD.
-word_init: fn(place: I64, value: I64) { shared3.sync_store(place, value) }
+atomic_word_init: fn(place: I64, value: I64) { sync_store(place, value) }
 
-word_add: fn(place: I64, delta: I64) -> I64 { shared3.sync_add(place, delta) }
+atomic_word_load: fn(place: I64) -> I64 { sync_load(place) }
+
+atomic_word_store: fn(place: I64, value: I64) { ^_: sync_swap(place, value) }
+
+atomic_word_cas: fn(place: I64, expected: I64, replacement: I64) -> Bool {
+    sync_cas(place, expected, replacement) == expected
+}
+
+atomic_word_add: fn(place: I64, delta: I64) -> I64 { sync_add(place, delta) }
 
 // and: 32-bit publications are ALWAYS zero extended, even after wrap. A 64-bit
 // XADD would leave a carry in upper32, making later scalar-equal CMPXCHG fail.
 // Keep the seed's canonical word.
 atomic32_add: fn(place: I64, delta: I64) -> I64 {
     loop {
-        previous: shared3.word_load(place)
-        next_value: u32_bits(wrapping(previous + delta))
-        if shared3.word_cas(place, previous, next_value) { return previous }
+        previous: atomic_word_load(place)
+        next_value: atomic_u32_bits(wrapping(previous + delta))
+        if atomic_word_cas(place, previous, next_value) { return previous }
     }
 }
 
 #Export(c) jet_rt_atomic_bool_init: fn(place: I64, value: I64) {
-    word_init(place, bool_bits(value))
+    atomic_word_init(place, atomic_bool_bits(value))
 }
 
 #Export(c) jet_rt_atomic_bool_load: fn(place: I64) -> I64 {
-    bool_bits(shared3.word_load(place))
+    atomic_bool_bits(atomic_word_load(place))
 }
 
 #Export(c) jet_rt_atomic_bool_store: fn(place: I64, value: I64) {
-    shared3.word_store(place, bool_bits(value))
+    atomic_word_store(place, atomic_bool_bits(value))
 }
 
 #Export(c) jet_rt_atomic_bool_compare_exchange: fn(place: I64, expected: I64, replacement: I64) -> Bool {
-    shared3.word_cas(place, bool_bits(expected), bool_bits(replacement))
+    atomic_word_cas(place, atomic_bool_bits(expected), atomic_bool_bits(replacement))
 }
 
 #Export(c) jet_rt_atomic_i32_init: fn(place: I64, value: I64) {
-    word_init(place, u32_bits(value))
+    atomic_word_init(place, atomic_u32_bits(value))
 }
 
 #Export(c) jet_rt_atomic_i32_load: fn(place: I64) -> I64 {
-    i32_value(shared3.word_load(place))
+    atomic_i32_value(atomic_word_load(place))
 }
 
 #Export(c) jet_rt_atomic_i32_store: fn(place: I64, value: I64) {
-    shared3.word_store(place, u32_bits(value))
+    atomic_word_store(place, atomic_u32_bits(value))
 }
 
 #Export(c) jet_rt_atomic_i32_add: fn(place: I64, delta: I64) -> I64 {
-    i32_value(atomic32_add(place, delta))
+    atomic_i32_value(atomic32_add(place, delta))
 }
 
 #Export(c) jet_rt_atomic_i32_compare_exchange: fn(place: I64, expected: I64, replacement: I64) -> Bool {
-    shared3.word_cas(place, u32_bits(expected), u32_bits(replacement))
+    atomic_word_cas(place, atomic_u32_bits(expected), atomic_u32_bits(replacement))
 }
 
 #Export(c) jet_rt_atomic_u32_init: fn(place: I64, value: I64) {
-    word_init(place, u32_bits(value))
+    atomic_word_init(place, atomic_u32_bits(value))
 }
 
 #Export(c) jet_rt_atomic_u32_load: fn(place: I64) -> I64 {
-    u32_bits(shared3.word_load(place))
+    atomic_u32_bits(atomic_word_load(place))
 }
 
 #Export(c) jet_rt_atomic_u32_store: fn(place: I64, value: I64) {
-    shared3.word_store(place, u32_bits(value))
+    atomic_word_store(place, atomic_u32_bits(value))
 }
 
 #Export(c) jet_rt_atomic_u32_add: fn(place: I64, delta: I64) -> I64 {
-    u32_bits(atomic32_add(place, delta))
+    atomic_u32_bits(atomic32_add(place, delta))
 }
 
 #Export(c) jet_rt_atomic_u32_compare_exchange: fn(place: I64, expected: I64, replacement: I64) -> Bool {
-    shared3.word_cas(place, u32_bits(expected), u32_bits(replacement))
+    atomic_word_cas(place, atomic_u32_bits(expected), atomic_u32_bits(replacement))
 }
 
-#Export(c) jet_rt_atomic_i64_init: fn(place: I64, value: I64) { word_init(place, value) }
+#Export(c) jet_rt_atomic_i64_init: fn(place: I64, value: I64) { atomic_word_init(place, value) }
 
-#Export(c) jet_rt_atomic_i64_load: fn(place: I64) -> I64 { shared3.word_load(place) }
+#Export(c) jet_rt_atomic_i64_load: fn(place: I64) -> I64 { atomic_word_load(place) }
 
-#Export(c) jet_rt_atomic_i64_store: fn(place: I64, value: I64) { shared3.word_store(place, value) }
+#Export(c) jet_rt_atomic_i64_store: fn(place: I64, value: I64) { atomic_word_store(place, value) }
 
 #Export(c) jet_rt_atomic_i64_add: fn(place: I64, delta: I64) -> I64 {
-    word_add(place, delta)
+    atomic_word_add(place, delta)
 }
 
 #Export(c) jet_rt_atomic_i64_compare_exchange: fn(place: I64, expected: I64, replacement: I64) -> Bool {
-    shared3.word_cas(place, expected, replacement)
+    atomic_word_cas(place, expected, replacement)
 }
 
-#Export(c) jet_rt_atomic_u64_init: fn(place: I64, value: I64) { word_init(place, value) }
+#Export(c) jet_rt_atomic_u64_init: fn(place: I64, value: I64) { atomic_word_init(place, value) }
 
-#Export(c) jet_rt_atomic_u64_load: fn(place: I64) -> I64 { shared3.word_load(place) }
+#Export(c) jet_rt_atomic_u64_load: fn(place: I64) -> I64 { atomic_word_load(place) }
 
-#Export(c) jet_rt_atomic_u64_store: fn(place: I64, value: I64) { shared3.word_store(place, value) }
+#Export(c) jet_rt_atomic_u64_store: fn(place: I64, value: I64) { atomic_word_store(place, value) }
 
 #Export(c) jet_rt_atomic_u64_add: fn(place: I64, delta: I64) -> I64 {
-    word_add(place, delta)
+    atomic_word_add(place, delta)
 }
 
 #Export(c) jet_rt_atomic_u64_compare_exchange: fn(place: I64, expected: I64, replacement: I64) -> Bool {
-    shared3.word_cas(place, expected, replacement)
+    atomic_word_cas(place, expected, replacement)
 }
 
 // core.mem.native's atomic words. `place` is the word's own storage at its own
@@ -122,44 +130,34 @@ atomic32_add: fn(place: I64, delta: I64) -> I64 {
 // never touch the bytes after it. Every order runs as these SeqCst mappings, as strong as any
 // order a word's operation admits. A compare-exchange answers the word it
 // observed, which is the expected word exactly when it exchanged.
-#Export(c) jet_rt_atomic_word64_init: fn(place: I64, value: I64) { shared3.sync_store(place, value) }
+#Export(c) jet_rt_atomic_word64_init: fn(place: I64, value: I64) { sync_store(place, value) }
 
-#Export(c) jet_rt_atomic_word64_load: fn(place: I64) -> I64 { shared3.sync_load(place) }
+#Export(c) jet_rt_atomic_word64_load: fn(place: I64) -> I64 { sync_load(place) }
 
-#Export(c) jet_rt_atomic_word64_store: fn(place: I64, value: I64) { ^_: shared3.sync_swap(place, value) }
+#Export(c) jet_rt_atomic_word64_store: fn(place: I64, value: I64) { ^_: sync_swap(place, value) }
 
-#Export(c) jet_rt_atomic_word64_swap: fn(place: I64, value: I64) -> I64 { shared3.sync_swap(place, value) }
+#Export(c) jet_rt_atomic_word64_swap: fn(place: I64, value: I64) -> I64 { sync_swap(place, value) }
 
-#Export(c) jet_rt_atomic_word64_fetch_add_relaxed: fn(place: I64, delta: I64) -> I64 { shared3.sync_add(place, delta) }
+#Export(c) jet_rt_atomic_word64_fetch_add_relaxed: fn(place: I64, delta: I64) -> I64 { sync_add(place, delta) }
 
 #Export(c) jet_rt_atomic_word64_compare_exchange: fn(place: I64, expected: I64, replacement: I64) -> I64 {
-    shared3.sync_cas(place, expected, replacement)
+    sync_cas(place, expected, replacement)
 }
 
-#Export(c) jet_rt_atomic_word32_init: fn(place: I64, value: I64) { shared3.sync_store_u32(place, u32_bits(value)) }
+#Export(c) jet_rt_atomic_word32_init: fn(place: I64, value: I64) { sync_store_u32(place, atomic_u32_bits(value)) }
 
-#Export(c) jet_rt_atomic_word32_load: fn(place: I64) -> I64 { shared3.sync_load_u32(place) }
+#Export(c) jet_rt_atomic_word32_load: fn(place: I64) -> I64 { sync_load_u32(place) }
 
-#Export(c) jet_rt_atomic_word32_store: fn(place: I64, value: I64) { ^_: shared3.sync_swap_u32(place, u32_bits(value)) }
+#Export(c) jet_rt_atomic_word32_store: fn(place: I64, value: I64) { ^_: sync_swap_u32(place, atomic_u32_bits(value)) }
 
 #Export(c) jet_rt_atomic_word32_swap: fn(place: I64, value: I64) -> I64 {
-    u32_bits(shared3.sync_swap_u32(place, u32_bits(value)))
+    atomic_u32_bits(sync_swap_u32(place, atomic_u32_bits(value)))
 }
 
 #Export(c) jet_rt_atomic_word32_fetch_add_relaxed: fn(place: I64, delta: I64) -> I64 {
-    u32_bits(shared3.sync_add_u32(place, u32_bits(delta)))
+    atomic_u32_bits(sync_add_u32(place, atomic_u32_bits(delta)))
 }
 
 #Export(c) jet_rt_atomic_word32_compare_exchange: fn(place: I64, expected: I64, replacement: I64) -> I64 {
-    u32_bits(shared3.sync_cas_u32(place, u32_bits(expected), u32_bits(replacement)))
-}
-
-shared3: module {
-word_load: fn(place: I64) -> I64 { sync_load(place) }
-
-word_store: fn(place: I64, value: I64) { ^_: sync_swap(place, value) }
-
-word_cas: fn(place: I64, expected: I64, replacement: I64) -> Bool {
-    sync_cas(place, expected, replacement) == expected
-}
+    atomic_u32_bits(sync_cas_u32(place, atomic_u32_bits(expected), atomic_u32_bits(replacement)))
 }

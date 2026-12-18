@@ -3,55 +3,49 @@
 // truncation or raw-word equality: numerical CAS holds an observed owner until
 // publication finishes.
 
-use {
-    atomic
-    int
-    int_hazard
-}
+#Export(c) jet_rt_atomic_int_init: fn(place: I64, value: I64) { atomic_word_init(place, value) }
 
-#Export(c) jet_rt_atomic_int_init: fn(place: I64, value: I64) { atomic.word_init(place, value) }
-
-#Export(c) jet_rt_atomic_int_load: fn(place: I64) -> I64 { int_hazard.jet_rt_int_clone_atomic(place) }
+#Export(c) jet_rt_atomic_int_load: fn(place: I64) -> I64 { jet_rt_int_clone_atomic(place) }
 
 #Export(c) jet_rt_atomic_int_store: fn(place: I64, value: I64) {
-    previous: shared3.sync_swap(place, value)
-    int.jet_rt_int_drop(previous)
+    previous: sync_swap(place, value)
+    jet_rt_int_drop(previous)
 }
 
-#Export(c) jet_rt_atomic_int_drop: fn(place: I64) { int.jet_rt_int_drop(shared3.sync_swap(place, I64{0})) }
+#Export(c) jet_rt_atomic_int_drop: fn(place: I64) { jet_rt_int_drop(sync_swap(place, I64{0})) }
 
 #Export(c) jet_rt_atomic_int_add: fn(place: I64, delta: I64) -> I64 {
     loop {
-        current: int_hazard.jet_rt_int_clone_atomic(place)
-        next_value: int.jet_int_add(current, delta)
-        if shared3.word_cas(place, current, next_value) {
+        current: jet_rt_int_clone_atomic(place)
+        next_value: jet_int_add(current, delta)
+        if atomic_word_cas(place, current, next_value) {
             // The cell takes next; remove its old owner. The retained current
             // stays live and transfers to the caller as the OLD return value.
-            int.jet_rt_int_drop(current)
-            int.jet_rt_int_drop(delta)
+            jet_rt_int_drop(current)
+            jet_rt_int_drop(delta)
             return current
         }
-        int.jet_rt_int_drop(next_value)
-        int.jet_rt_int_drop(current)
+        jet_rt_int_drop(next_value)
+        jet_rt_int_drop(current)
     }
 }
 
 #Export(c) jet_rt_atomic_int_compare_exchange: fn(place: I64, expected: I64, replacement: I64) -> Bool {
     loop {
-        current: int_hazard.jet_rt_int_clone_atomic(place)
-        if (int.jet_int_compare(current, expected) != I64{0}) {
-            int.jet_rt_int_drop(current)
-            int.jet_rt_int_drop(expected)
-            int.jet_rt_int_drop(replacement)
+        current: jet_rt_int_clone_atomic(place)
+        if (jet_int_compare(current, expected) != I64{0}) {
+            jet_rt_int_drop(current)
+            jet_rt_int_drop(expected)
+            jet_rt_int_drop(replacement)
             return false
         }
-        if shared3.word_cas(place, current, replacement) {
-            int.jet_rt_int_drop(current)  // removed publication owner
-            int.jet_rt_int_drop(current)  // numeric-equality/ABA guard owner
-            int.jet_rt_int_drop(expected)
+        if atomic_word_cas(place, current, replacement) {
+            jet_rt_int_drop(current)  // removed publication owner
+            jet_rt_int_drop(current)  // numeric-equality/ABA guard owner
+            jet_rt_int_drop(expected)
             return true  // replacement owner transfers into the cell
         }
-        int.jet_rt_int_drop(current)
+        jet_rt_int_drop(current)
     }
 }
 
@@ -61,24 +55,22 @@ use {
 // AllocError constructor with allocator="exact-int", never a private carrier.
 // The bytes reflect the native physical request.
 #Export(c) jet_rt_atomic_int_try_add: fn(place: I64, delta: I64, result: I64) -> Bool {
-    shared3.store4(wrapping(result + I64{24}), I64{0})
+    int_store(wrapping(result + I64{24}), I64{0})
     loop {
-        current: int_hazard.jet_rt_int_clone_atomic(place)
-        if !int.try_add(current, delta, wrapping(result + I64{16}), wrapping(result + I64{8}), wrapping(result + I64{24})) {
-            int.jet_rt_int_drop(current)
-            int.jet_rt_int_drop(delta)
+        current: jet_rt_int_clone_atomic(place)
+        if !int_try_add(current, delta, wrapping(result + I64{16}), wrapping(result + I64{8}), wrapping(result + I64{24})) {
+            jet_rt_int_drop(current)
+            jet_rt_int_drop(delta)
             return false
         }
-        next_value: shared3.load2(wrapping(result + I64{16}))
-        if shared3.word_cas(place, current, next_value) {
-            int.jet_rt_int_drop(current)
-            int.jet_rt_int_drop(delta)
-            shared3.store4(result, current)
+        next_value: int_load(wrapping(result + I64{16}))
+        if atomic_word_cas(place, current, next_value) {
+            jet_rt_int_drop(current)
+            jet_rt_int_drop(delta)
+            int_store(result, current)
             return true
         }
-        int.jet_rt_int_drop(next_value)
-        int.jet_rt_int_drop(current)
+        jet_rt_int_drop(next_value)
+        jet_rt_int_drop(current)
     }
 }
-
-shared3: module {}
